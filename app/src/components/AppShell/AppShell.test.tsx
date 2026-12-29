@@ -182,6 +182,14 @@ describe("app shell", () => {
       fireEvent.click((await screen.findByTestId("rail-report")).querySelector("button") as HTMLElement);
       expect(screen.getByTestId("panel-report")).toBeVisible();
       expect(store.getState().prefs.hidden).toEqual({ report: false });
+      // L'export du rapport, demandé alors qu'il est replié, le montre d'abord.
+      act(() => store.getState().updatePrefs({ hidden: null }));
+      expect(await screen.findByTestId("rail-report")).toBeInTheDocument();
+      expect(screen.queryByTestId("export-dialog")).toBeNull();
+      fireEvent.keyDown(window, { key: "R", code: "KeyR", ctrlKey: true, shiftKey: true });
+      expect(screen.getByTestId("panel-report")).toBeVisible();
+      expect(store.getState().prefs.hidden).toEqual({ report: false });
+      expect(screen.queryByTestId("export-dialog")).toBeNull();
       // Un lien vers un message le rouvre aussi.
       act(() => store.getState().updatePrefs({ hidden: null }));
       expect(screen.getByTestId("rail-report")).toBeInTheDocument();
@@ -560,6 +568,11 @@ describe("view export", () => {
     expect(viewToExport("transport", ctx)).toEqual({ type: "tr_summary", pids: [0x0100, 0x0101] });
     expect(viewToExport("bitrate", ctx)).toEqual({ type: "bitrates", window_ms: 100 });
     expect(viewToExport("video", ctx)).toBeNull();
+    // Timing : la fenêtre de l'onglet ; tout le fichier sans elle.
+    expect(viewToExport("timing", ctx)).toBeNull();
+    const timing = { video: SYNTHETIC_VIDEO, audio: 0x0101, window: [10, 20] as const };
+    expect(viewToExport("timing", { ...ctx, timing })).toEqual({ type: "timing", video: SYNTHETIC_VIDEO, audio: 0x0101, from: 10, to: 20 });
+    expect(viewToExport("timing", { ...ctx, timing: { video: SYNTHETIC_VIDEO, audio: null, window: null } })).toEqual({ type: "timing", video: SYNTHETIC_VIDEO });
     // Sans image courante, la syntaxe n'a rien à exporter.
     expect(viewToExport("syntax", { ...ctx, frame: null })).toBeNull();
   });

@@ -330,12 +330,12 @@ const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,p
  */
 const TR_CC_ERRORS_CSV = [
   CSV_HEADER,
-  "8,1,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5,",
-  "9,1,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10,",
-  "10,1,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3,",
-  "11,1,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2,",
-  "12,1,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4,",
-  "13,1,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1,",
+  "8,2,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5,",
+  "9,2,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10,",
+  "10,2,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3,",
+  "11,2,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2,",
+  "12,2,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4,",
+  "13,2,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1,",
   "",
 ].join("\n");
 
@@ -399,12 +399,15 @@ test("csv export keeps decimal points and text export follows the language", asy
     const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
     checkCsv(csv);
     const text = plain(await exportTo(page, join(dir, "erreurs.txt"), "text")).trimEnd().split("\n");
-    // Cinq lignes d'en-tête (la 5e : heure d'arrivée estimée, TS), une ligne vide, les six colonnes,
-    // une ligne par message.
+    // Cinq lignes d'en-tête (la 5e : heure d'arrivée estimée, TS), ce que le timing et les buffers n'ont pas
+    // contrôlé, une ligne vide, les six colonnes, une ligne par message.
     expect(text[4]).toBe("Heure d'arrivée : estimée d'après les PCR");
-    expect(text[6]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
-    expect(text).toHaveLength(7 + 6);
-    for (const line of text.slice(7)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
+    expect(text[5]).toBe("Contrôle des buffers : pas fait (il se lance à la demande)");
+    const table = text.indexOf("");
+    for (const line of text.slice(6, table)) expect(line).toMatch(/^Jugé en partie : /);
+    expect(text[table + 1]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
+    expect(text).toHaveLength(table + 2 + 6);
+    for (const line of text.slice(table + 2)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -426,8 +429,9 @@ test.describe("english interface", () => {
       checkCsv(csv);
       const text = plain(await exportTo(page, join(dir, "errors.txt"), "text")).trimEnd().split("\n");
       expect(text[4]).toBe("Arrival time: estimated from the PCRs");
-      expect(text[6]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
-      for (const line of text.slice(7)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
+      const table = text.indexOf("");
+      expect(text[table + 1]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
+      for (const line of text.slice(table + 2)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

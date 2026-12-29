@@ -27,8 +27,8 @@ test("a fault comes first, then the state of both passes", () => {
   expect(led({ ...one("error"), verdict: "error" })).toBe("err");
   expect(led({ ...one("warning"), verdict: "warning" })).toBe("warn");
   expect(led({ ...one("info") })).toBe("info");
-  // En sourdine : pas accusé, pas vert non plus.
-  expect(led({ ...one("error", null), verdict: "error" })).toBe("info");
+  // Au-delà du seuil de sourdine : pas listé au rapport, mais compté et tout aussi grave.
+  expect(led({ ...one("error", null), verdict: "error" })).toBe("err");
   expect(led({ timing: { type: "running", percent: 3 }, verdict: "pending" })).toBe("run");
   expect(led({ buffers: { type: "running", percent: 3 } })).toBe("run");
   expect(led({ timing: { type: "cancelled", percent: 3 }, verdict: "pending" })).toBe("off");

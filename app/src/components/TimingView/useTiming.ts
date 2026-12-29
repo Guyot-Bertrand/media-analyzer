@@ -69,10 +69,13 @@ export function useTimingView(session: SessionId | null, video: number | null, {
   return { view: read?.video === video ? read : null, error, retry };
 }
 
-/** Horodatages, marge et instant de l'image `idx` (rang de décodage) ; `pending` : pas encore lus. */
-export function useTimingPicture(session: SessionId | null, video: number | null, idx: number | null): { picture: PictureTiming | null; pending: boolean } {
+/**
+ * Horodatages, marge et instant de l'image `idx` (rang de décodage) ; `pending` : pas encore lus. `delay` : aussi son
+ * temps passé dans EB, que le moteur simule à nouveau.
+ */
+export function useTimingPicture(session: SessionId | null, video: number | null, idx: number | null, { delay = false } = {}): { picture: PictureTiming | null; pending: boolean } {
   const { attempt, settle } = useAttempt();
-  const q = useEngineQuery("timing_picture", session !== null && video !== null && idx !== null ? { session, video, decode_idx: idx } : null, {
+  const q = useEngineQuery("timing_picture", session !== null && video !== null && idx !== null ? { session, video, decode_idx: idx, ...(delay ? { eb_delay: true } : {}) } : null, {
     attempt,
     refreshOn: (e) => session !== null && concerns(e, session),
   });

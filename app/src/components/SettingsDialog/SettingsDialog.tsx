@@ -42,6 +42,7 @@ import {
   type SectionProps,
   type SettingsSection,
 } from "./model";
+import { TimingSection } from "./TimingSection";
 import { TrSection } from "./TrSection";
 import { VideoSection } from "./VideoSection";
 import { WorkspaceSection } from "./WorkspaceSection";
@@ -55,6 +56,7 @@ const SECTIONS: Record<SettingsSection, (p: SectionProps) => JSX.Element> = {
   tr101290: TrSection,
   video: VideoSection,
   conformance: ConformanceSection,
+  timing: TimingSection,
   network: NetworkSection,
   workspace: WorkspaceSection,
   ott: OttSection,
@@ -62,7 +64,7 @@ const SECTIONS: Record<SettingsSection, (p: SectionProps) => JSX.Element> = {
 };
 
 /** Note du pied de la fenêtre, selon la section. */
-const FOOT_NOTES: Partial<Record<SettingsSection, string>> = { tr101290: "set-tr-note", conformance: "set-conf-note", network: "set-net-note" };
+const FOOT_NOTES: Partial<Record<SettingsSection, string>> = { tr101290: "set-tr-note", conformance: "set-conf-note", timing: "set-timing-note", network: "set-net-note" };
 
 type Status =
   | { kind: "idle" }

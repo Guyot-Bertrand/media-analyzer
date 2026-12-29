@@ -312,6 +312,95 @@ for (const [width, height] of [
   });
 }
 
+for (const [width, height] of [
+  [1366, 768],
+  [1920, 1080],
+] as const) {
+  test(`report, picture data, settings and export lead to timing and back at ${width}`, async ({ app }) => {
+    covers("UI.TIMING.07", "UI.TIMING.08", "RPT.HINT.01", "EXP.TIMING.01");
+    const { page } = app;
+    await page.setViewportSize({ width, height });
+    const dir = mkdtempSync(join(tmpdir(), "ma-timing-export-"));
+    try {
+      await app.openFile("ts_drift_660.ts");
+      await openTab(page);
+      await buffersDone(page);
+      // Rapport : la sous-famille, la piste du message choisi, puis l'onglet sur son défaut.
+      await page.getByRole("tablist", { name: "Vues d’analyse" }).getByRole("tab", { name: "Vidéo" }).click();
+      if (await page.getByTestId("rail-report").isVisible()) {
+        // Replié : le raccourci de son export le montre d'abord, sans dialogue caché.
+        await page.keyboard.press("Control+Shift+R");
+        await expect(page.getByTestId("panel-report")).toBeVisible();
+        await expect(page.getByTestId("export-dialog")).toHaveCount(0);
+      }
+      await page.getByTestId("report-group").uncheck();
+      await page.getByTestId("report-family").selectOption("video");
+      await page.getByTestId("report-subfamily-menu").click();
+      await page.getByTestId("report-subfamily-list").getByRole("checkbox", { name: /^Toutes/ }).uncheck();
+      await page.getByTestId("report-subfamily-list").getByRole("checkbox", { name: /^Timing/ }).check();
+      await page.keyboard.press("Escape");
+      const row = page.getByTestId("report-row").first();
+      await expect(row).toContainText("Timing");
+      await row.click();
+      const detail = page.getByTestId("report-detail");
+      await expect(detail).toContainText("Piste possible");
+      await expect(detail).toBeInViewport({ ratio: 1 });
+      // Rien ne le recouvre, ni ligne ni bouton coupé.
+      const boxes = await Promise.all([row, detail, detail.getByTestId("report-see-timing")].map((l) => l.boundingBox()));
+      const [r, d, b] = boxes;
+      if (r == null || d == null || b == null) throw new Error("détail absent");
+      expect(d.y).toBeGreaterThanOrEqual(r.y + r.height - 1);
+      expect(b.y + b.height).toBeLessThanOrEqual(d.y + d.height + 1);
+      const second = page.getByTestId("report-row").nth(1);
+      const next = (await second.count()) === 0 ? null : await second.boundingBox();
+      if (next !== null) expect(next.y).toBeGreaterThanOrEqual(d.y + d.height - 1);
+      await shot(page, `report-detail-${width}`);
+      // Double-clic : l'image du message, que le panneau Données détaille.
+      await row.dblclick();
+      await detail.getByTestId("report-see-timing").click();
+      await expect(page.getByTestId("timing-view")).toBeVisible();
+      await expect(page.getByTestId("timing-position")).toContainText("1 / 1");
+      // Panneau Données : l'image du message, en 90 kHz.
+      const rail = page.getByTestId("rail-data");
+      if (await rail.isVisible()) await rail.getByRole("button").first().click();
+      await page.getByTestId("panel-data").getByRole("tab", { name: /Transport/ }).click();
+      const group = page.getByTestId("data-group-timing");
+      await expect(group.locator('[data-key="data-timing-dts"]')).toContainText(" s");
+      await expect(group.locator('[data-key="data-timing-delay"]')).toContainText("ms");
+      await group.scrollIntoViewIfNeeded();
+      await shot(page, `data-timing-${width}`);
+      // Export de l'onglet : une ligne par image.
+      await page.getByTestId("toolbar-export").click();
+      await page.getByRole("menuitem", { name: /Timing/ }).click();
+      await page.getByTestId("export-format-csv").check();
+      const path = join(dir, "timing.csv");
+      await page.getByTestId("export-path").fill(path);
+      await shot(page, `export-timing-${width}`);
+      await page.getByTestId("export-start").click();
+      await expect(page.getByTestId("export-dialog")).toHaveAttribute("data-state", "done", { timeout: 30_000 });
+      const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+      expect(lines[0]).toMatch(/^decode_index,picture_type,arrival_ms,dts_ms,pts_ms,margin_ms/);
+      expect(lines.length).toBeGreaterThan(10);
+      await page.getByTestId("export-dialog").getByRole("button", { name: "Fermer" }).click();
+      // Réglages : la section de l'onglet ; le trait du seuil suit sans rien relire.
+      await page.keyboard.press("Control+,");
+      const box = page.getByRole("tabpanel", { name: "Timing et buffers" });
+      await expect(box).toBeVisible();
+      await shot(page, `settings-timing-${width}`);
+      await box.getByRole("textbox").fill("0");
+      await page.getByRole("button", { name: "OK" }).click();
+      await expect(page.getByTestId("timing-threshold")).toHaveCount(0);
+      await page.keyboard.press("Control+,");
+      await box.getByRole("textbox").fill("40");
+      await page.getByRole("button", { name: "OK" }).click();
+      await expect(page.getByTestId("timing-threshold")).toContainText("40");
+      await expect(page.getByTestId("status-job-buffers")).toHaveCount(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test("a raw video stream has nothing to measure and says why", async ({ app }) => {
   covers("UI.TIMING.06");
   const { page } = app;

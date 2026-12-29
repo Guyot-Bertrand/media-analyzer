@@ -354,6 +354,31 @@
   cursor: default;
 }
 
+/* Détail du message choisi (Report.dc.html) : aligné sur la colonne Famille. */
+.rp-detail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: 4px 18px 6px 104px;
+  border-left: 2px solid var(--accent);
+  background: var(--bg-selected);
+  color: var(--text);
+  line-height: 17px;
+}
+
+.rp-detail-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.rp-detail-label {
+  color: var(--text-2);
+}
+
 .rp-error {
   background: var(--err-bg);
 }

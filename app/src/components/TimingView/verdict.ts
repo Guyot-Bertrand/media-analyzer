@@ -14,9 +14,8 @@ export const worstLed = (list: readonly EpisodeView[]): LedState | null => {
 };
 
 export function timingLed(view: TimingView): LedState {
-  // Un défaut mis en sourdine reste listé, sans accuser le fichier ni le laisser vert.
-  const heard = worstLed(view.episodes.filter((e) => e.message !== null));
-  if (heard === "err" || heard === "warn") return heard;
+  const worst = worstLed(view.episodes);
+  if (worst === "err" || worst === "warn") return worst;
   const { timing, buffers, rules } = view;
   if (timing.type === "waiting" || timing.type === "running") return "run";
   if (timing.type !== "done" || (!rules.timing && !rules.buffer)) return "off";

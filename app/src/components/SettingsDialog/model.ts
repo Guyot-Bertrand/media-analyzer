@@ -3,11 +3,12 @@
 // par section. Bornes des champs : celles du contrat (`JUMP_GOPS_MIN/MAX`,
 // `MEAN_RATE_WINDOW_S_MIN/MAX`, `CONNECT_TIMEOUT_MS_MIN/MAX`…, dites dans les infobulles) ; au-delà
 // du type, refusé à la saisie. Sections facultatives `network`, `workspace`, `ott` (ajouts M8a),
-// `mp4` (ajout M8c) et `conformance` (ajout M8e) : absentes, elles valent les défauts du moteur (`…_DEFAULT` du contrat) ; laissées absentes à
+// `mp4` (ajout M8c), `conformance` (ajout M8e) et `timing` (ajout M8f) : absentes, elles valent les défauts du moteur (`…_DEFAULT` du contrat) ; laissées absentes à
 // l'écriture tant que le dialogue n'y change rien.
 import {
   BITRATE_TOLERANCE_PCT_DEFAULT,
   CONNECT_TIMEOUT_MS_DEFAULT,
+  DRIFT_THRESHOLD_MS_DEFAULT,
   MAX_SIZE_MIB_DEFAULT,
   READ_TIMEOUT_MS_DEFAULT,
   RETRIES_DEFAULT,
@@ -18,6 +19,7 @@ import {
   type NetworkSettings,
   type OttSettings,
   type Settings,
+  type TimingSettings,
   type TrIndicatorCode,
   type WorkspaceSettings,
 } from "@contract";
@@ -29,10 +31,10 @@ import { INDICATOR_NAMES } from "../TransportView/indicators";
 import { CONFORMANCE_DEFAULTS, RULES, conformanceOf } from "../VideoSheet/check";
 
 /** Section des réglages. */
-export type SettingsSection = "display" | "logs" | "tr101290" | "video" | "conformance" | "network" | "workspace" | "ott" | "mp4";
+export type SettingsSection = "display" | "logs" | "tr101290" | "video" | "conformance" | "timing" | "network" | "workspace" | "ott" | "mp4";
 
 /** Ordre des sections (Reglages.dc.html ; MP4, ajout M8c sans maquette, en dernier). */
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video", "conformance", "network", "workspace", "ott", "mp4"];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video", "conformance", "timing", "network", "workspace", "ott", "mp4"];
 
 /**
  * Réseau quand la section est absente : `NetworkSettings::default()` du moteur (nombres tirés du
@@ -58,6 +60,9 @@ export const OTT_DEFAULTS: OttSettings = { reconstruct: true, align_tolerance_ms
 /** MP4 quand la section est absente (`Mp4Settings::default()`) : tolérance des débits de 10 %. */
 export const MP4_DEFAULTS: Mp4Settings = { bitrate_tolerance_pct: BITRATE_TOLERANCE_PCT_DEFAULT };
 
+/** Timing et buffers quand la section est absente (`TimingSettings::default()`). */
+export const TIMING_DEFAULTS: TimingSettings = { drift_threshold_ms: DRIFT_THRESHOLD_MS_DEFAULT, buffers: "on_open", timing: true, buffer: true };
+
 /** Réseau en vigueur (défauts si la section est absente). */
 export const networkOf = (s: Settings): NetworkSettings => s.network ?? NETWORK_DEFAULTS;
 /** Espace de travail en vigueur. */
@@ -66,6 +71,8 @@ export const workspaceOf = (s: Settings): WorkspaceSettings => s.workspace ?? WO
 export const ottOf = (s: Settings): OttSettings => s.ott ?? OTT_DEFAULTS;
 /** MP4 en vigueur. */
 export const mp4Of = (s: Settings): Mp4Settings => s.mp4 ?? MP4_DEFAULTS;
+/** Timing et buffers en vigueur. */
+export const timingSettingsOf = (s: Settings): TimingSettings => s.timing ?? TIMING_DEFAULTS;
 
 /** Format d'export quand la section `[logs]` est absente (`ExportFormat::default()` du moteur). */
 const DEFAULT_EXPORT_FORMAT: ExportFormat = "csv";
@@ -87,7 +94,8 @@ export type NumField =
   | "retries"
   | "max_size_mib"
   | "align_tolerance_ms"
-  | "bitrate_tolerance_pct";
+  | "bitrate_tolerance_pct"
+  | "drift_threshold_ms";
 
 /** Plus grande valeur que le type du contrat accepte (u8 ou u32) : au-delà, refusée à la saisie. */
 const U8_MAX = 255;
@@ -130,11 +138,16 @@ const NUMBERS: Record<NumField, { get: (s: Settings) => number; set: (s: Setting
     set: (s, v) => ({ ...s, mp4: { ...mp4Of(s), bitrate_tolerance_pct: v } }),
     max: U8_MAX,
   },
+  drift_threshold_ms: {
+    get: (s) => timingSettingsOf(s).drift_threshold_ms,
+    set: (s, v) => ({ ...s, timing: { ...timingSettingsOf(s), drift_threshold_ms: v } }),
+    max: U32_MAX,
+  },
 };
 
 type TrNumber = Exclude<
   NumField,
-  "jump_gops" | "mute_after" | "connect_timeout_ms" | "read_timeout_ms" | "retries" | "max_size_mib" | "align_tolerance_ms" | "bitrate_tolerance_pct"
+  "jump_gops" | "mute_after" | "connect_timeout_ms" | "read_timeout_ms" | "retries" | "max_size_mib" | "align_tolerance_ms" | "bitrate_tolerance_pct" | "drift_threshold_ms"
 >;
 
 function tr(k: TrNumber): { get: (s: Settings) => number; set: (s: Settings, v: number) => Settings; max: number } {
@@ -250,8 +263,8 @@ export function buildSettings(d: Draft, base: Settings): Settings | null {
 }
 
 /** Sections facultatives des réglages, valant leurs défauts quand elles sont absentes. */
-const OPTIONAL_SECTIONS = ["network", "workspace", "ott", "mp4", "conformance"] as const;
-const SECTION_DEFAULTS = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS, mp4: MP4_DEFAULTS, conformance: CONFORMANCE_DEFAULTS } as const;
+const OPTIONAL_SECTIONS = ["network", "workspace", "ott", "mp4", "conformance", "timing"] as const;
+const SECTION_DEFAULTS = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS, mp4: MP4_DEFAULTS, conformance: CONFORMANCE_DEFAULTS, timing: TIMING_DEFAULTS } as const;
 
 /**
  * Section `k` absente des réglages relus et laissée à ses défauts dans le dialogue : rendue telle
@@ -319,6 +332,10 @@ export function checksOf(section: SettingsSection, d: Draft): { on: boolean[]; s
         set: (v) => (x) => ({ ...x, settings: { ...x.settings, conformance: { auto: v, order: v, profile: v, level: v, output: v, systems: v, dvb: v, hdr: v } } }),
       };
     }
+    case "timing": {
+      const c = timingSettingsOf(d.settings);
+      return { on: [c.timing, c.buffer], set: (v) => (x) => ({ ...x, settings: { ...x.settings, timing: { ...timingSettingsOf(x.settings), timing: v, buffer: v } } }) };
+    }
     // Réseau : « Ignorer les erreurs de certificat » ne se coche jamais en bloc (NET.TLS.02), ni
     // « Ne pas mémoriser les identifiants dans les récents » (choix de confidentialité).
     case "network":
@@ -358,6 +375,11 @@ export function editOtt(edit: SectionProps["edit"], f: (o: OttSettings) => OttSe
 /** Modification de la section Conformité vidéo du brouillon (défauts si elle est absente). */
 export function editConformance(edit: SectionProps["edit"], change: Partial<ConformanceSettings>): void {
   editSettings(edit, (s) => ({ ...s, conformance: { ...conformanceOf(s), ...change } }));
+}
+
+/** Modification de la section Timing et buffers du brouillon (défauts si elle est absente). */
+export function editTiming(edit: SectionProps["edit"], change: Partial<TimingSettings>): void {
+  editSettings(edit, (s) => ({ ...s, timing: { ...timingSettingsOf(s), ...change } }));
 }
 
 /** Modification d'un champ numérique saisi. */

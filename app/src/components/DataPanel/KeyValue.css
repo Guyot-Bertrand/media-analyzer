@@ -64,6 +64,10 @@ button.kv-value:hover {
   color: var(--text-3);
 }
 
+.kv-bad {
+  color: var(--err);
+}
+
 .kv-text {
   flex: 1;
   min-width: 0;

@@ -113,7 +113,7 @@ export const isOf = (e: Pick<EpisodeView, "id">, m: BufferModel): boolean => m.b
 
 /** Modèles, autres que `shown`, qui ont des erreurs ou des avertissements. */
 export const faultyModels = (models: readonly BufferModel[], shown: BufferModel, episodes: readonly EpisodeView[]): BufferModel[] =>
-  models.filter((m) => m.key !== shown.key && episodes.some((e) => e.message !== null && e.severity !== "info" && isOf(e, m)));
+  models.filter((m) => m.key !== shown.key && episodes.some((e) => e.severity !== "info" && isOf(e, m)));
 
 /** Un défaut de CPB peut venir de plusieurs : la vue ne dit pas duquel. */
 export const cpbUnsure = (models: readonly BufferModel[]): boolean => models.filter((m) => m.bands.some((b) => b.id === "cpb" && b.info.faults !== 0)).length > 1;
@@ -137,8 +137,8 @@ export const bufferGaps = (list: readonly TimingUnjudged[]): TimingUnjudged[] =>
 export function shownModel(models: readonly BufferModel[], chosen: string | null, episodes: readonly EpisodeView[]): BufferModel | null {
   const usable = models.filter(applies);
   const faulty = (s: EpisodeView["severity"]): BufferModel | undefined => {
-    const heard = episodes.filter((e) => e.severity === s && e.message !== null);
-    return usable.find((m) => heard.some((e) => isOf(e, m)));
+    const found = episodes.filter((e) => e.severity === s);
+    return usable.find((m) => found.some((e) => isOf(e, m)));
   };
   return usable.find((m) => m.key === chosen) ?? faulty("error") ?? faulty("warning") ?? usable[0] ?? null;
 }

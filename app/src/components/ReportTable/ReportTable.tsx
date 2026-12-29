@@ -52,9 +52,10 @@ import { formatHex } from "../../format/pid";
 import type { StructureNode } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { CheckNotice, NoMessage } from "./CheckNotice";
-import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
+import { expandable, groupKey, layoutOf, scrollTopFor, scrollTopForDetail, windowFor } from "./pages";
 import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
 import { SubfamilyFilter, type VideoSub, videoSubFamilies } from "./SubfamilyFilter";
+import { isTiming, seeInTiming } from "./seeInTiming";
 import { useReveal } from "./useReveal";
 import "./ReportTable.css";
 
@@ -68,7 +69,7 @@ const COUNT_OF: Record<Severity, keyof Pick<ReportCounts, "errors" | "warnings" 
 };
 /** Sous-familles à libellé (`report-sub-<famille>-<nom en minuscules>`) ; les autres ont leur nom. */
 const NAMED_SUBS: Partial<Record<FamilyName, readonly string[]>> = {
-  video: ["order", "profile", "level", "output", "systems", "dvb", "hdr", "pass"],
+  video: ["timing", "buffer", "order", "profile", "level", "output", "systems", "dvb", "hdr", "pass"],
   mp4: ["Structure", "Samples", "Fragments", "Cmaf", "Declared"],
   dash: [
     "Mpd",
@@ -115,7 +116,7 @@ export interface ReportOtt {
   openManifest: (pos: ManifestPos) => void;
 }
 
-export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?: ReportOtt | null }): JSX.Element {
+export function ReportTable({ onHide, ott = null, folded = false }: { onHide?: () => void; ott?: ReportOtt | null; /** Gardé, mais replié : ses raccourcis se taisent. */ folded?: boolean }): JSX.Element {
   const t = useT();
   const msg = useMsg();
   const locale = useLocale();
@@ -315,7 +316,11 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     return rowHeightOf(scroller);
   }, [scroller, density]);
   const viewport = useViewport(scroller, (vh) => keepActive.current(vh));
-  const win = windowFor(count, rowH, scrollTop, viewport);
+  const active = activeState !== null && activeState.owner === listOwner && activeState.index < count ? activeState.index : null;
+  // Détail mesuré de la ligne active : gardé quand elle sort de la vue, pour que la liste ne saute pas.
+  const [detail, setDetail] = useState<{ owner: string; index: number; height: number } | null>(null);
+  const detailHeight = detail !== null && detail.owner === listOwner && detail.index === active ? detail.height : 0;
+  const win = windowFor(count, rowH, scrollTop, viewport, active === null || detailHeight === 0 ? null : { row: active, height: detailHeight });
 
   // Pages voulues : rangs visibles de chaque segment.
   const bySeg = new Map<string, WantedRows>();
@@ -338,7 +343,6 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   }
   const rows = useReportRows(session, `${runs}|${taken}`, [...bySeg.values()]);
 
-  const active = activeState !== null && activeState.owner === listOwner && activeState.index < count ? activeState.index : null;
   const rowId = (i: number): string => `${baseId}-row-${i}`;
   // Vue redimensionnée : la ligne active y est ramenée (arrondi vers la ligne, jamais coupée).
   const keepActiveNow = (vh: number): void => {
@@ -496,11 +500,49 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     e.preventDefault();
   };
 
+  // Piste de solution et chemin vers l'onglet Timing du message choisi (RPT.HINT.01, UI.TIMING.07).
+  const chosen = active === null ? undefined : itemAt(active);
+  const chosenRow = chosen === undefined || chosen.seg.count === 0 ? undefined : rows.row(chosen.seg, chosen.row);
+  const detailed = chosenRow !== undefined && (chosenRow.hint != null || isTiming(chosenRow)) ? chosenRow : null;
+  const [detailEl, setDetailEl] = useState<HTMLDivElement | null>(null);
+  const detailSeq = detailed?.seq ?? null;
+  useLayoutEffect(() => {
+    if (detailEl === null || active === null) return undefined;
+    // Hauteur du texte, qui dépend de la largeur ; sans mise en page (jsdom), celle d'une ligne.
+    const measure = (): void => {
+      if (!detailEl.isConnected) return;
+      const height = detailEl.offsetHeight > 0 ? detailEl.offsetHeight : ROW_H;
+      setDetail((d) => (d !== null && d.owner === listOwner && d.index === active && d.height === height ? d : { owner: listOwner, index: active, height }));
+    };
+    measure();
+    const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    watch?.observe(detailEl);
+    return () => watch?.disconnect();
+  }, [detailEl, detailSeq, listOwner, active]);
+  // Choisi au bas de la vue : le détail y entre aussi. Une fois par choix : la vue suit ensuite l'utilisateur.
+  const shownSeq = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    // Autre choix, sans détail (pas une ligne seulement hors des pages lues).
+    if (active === null || (detailed === null && (chosenRow !== undefined || chosen?.seg.count === 0))) shownSeq.current = null;
+    const el = scrollerRef.current;
+    if (el === null || active === null || detailSeq === null || detailHeight === 0 || shownSeq.current === detailSeq) return;
+    shownSeq.current = detailSeq;
+    const to = scrollTopForDetail(active, count, rowH, el.scrollTop, viewport, detailHeight);
+    if (to === el.scrollTop) return;
+    el.scrollTop = to;
+    setScrollTop(to);
+  });
+  const seeTiming = (row: ReportRow): void => {
+    if (session === null) return;
+    setNotice(null);
+    seeInTiming(client, store, session, row).catch((e: unknown) => setNotice({ session, text: failureText(asFailure(e)).message }));
+  };
+
   const canExport = session !== null;
   const openExport = (): void => {
     if (session !== null) setExporting({ session, filter, count: total, running });
   };
-  useShortcuts([{ keys: EXPORT_SHORTCUT, run: openExport, enabled: () => canExport }]);
+  useShortcuts([{ keys: EXPORT_SHORTCUT, run: openExport, enabled: () => canExport && !folded }]);
 
   const toggleSeverity = (s: Severity): void => {
     setSeverities((cur) => {
@@ -658,6 +700,39 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     );
   };
 
+  const renderDetail = (r: ReportRow, top: number): JSX.Element => (
+    <div key="detail" ref={setDetailEl} role="row" className="rp-detail" style={{ top }} data-testid="report-detail">
+      <span role="gridcell" className="rp-detail-text">
+        {r.hint != null && (
+          <>
+            <span className="rp-detail-label">{t("timing-hint")}</span> {t(r.hint)}
+          </>
+        )}
+      </span>
+      {isTiming(r) && (
+        <span role="gridcell">
+          <Tooltip content={t("report-see-timing-tip")}>
+            <button
+              type="button"
+              className="rp-button"
+              data-testid="report-see-timing"
+              onClick={() => seeTiming(r)}
+              // Entrée et Espace sont au bouton, pas à la ligne active.
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 17l5-6 4 4 6-8 3 3" />
+              </svg>
+              {t("report-see-timing")}
+            </button>
+          </Tooltip>
+        </span>
+      )}
+    </div>
+  );
+
   // Corps : jamais « aucun message » tant que la lecture est en cours ou en échec.
   let body: JSX.Element;
   const countsError = countsQ.status === "error" ? countsQ.error : null;
@@ -695,7 +770,11 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     );
   } else {
     const visible: JSX.Element[] = [];
-    for (let i = win.first; i <= win.last; i++) visible.push(renderRow(i, win.top + (i - win.first) * rowH));
+    for (let i = win.first; i <= win.last; i++) {
+      const top = win.top + (i - win.first) * rowH;
+      visible.push(renderRow(i, top + (active !== null && i > active ? detailHeight : 0)));
+      if (i === active && detailed !== null) visible.push(renderDetail(detailed, top + rowH));
+    }
     body = (
       <Tooltip content={t("report-row-tip")} hover={false}>
         <div
@@ -737,7 +816,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
             data-testid="report-scroller"
             onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
           >
-            <div role="rowgroup" className="rp-sizer" style={{ height: win.height }}>
+            <div role="rowgroup" className="rp-sizer" style={{ height: win.height + detailHeight }}>
               {visible}
             </div>
           </div>

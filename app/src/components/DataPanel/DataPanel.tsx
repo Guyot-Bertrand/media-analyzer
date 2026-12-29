@@ -24,6 +24,7 @@ import { Tooltip } from "../Tooltip/Tooltip";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 import { CopyContext, KeyValue, useCopyState } from "./KeyValue";
 import { Group, Pending } from "./Group";
+import { TimingGroup } from "./TimingGroup";
 import { EventsGroup, ManifestGroups, SegmentGroup, playlistOf } from "./OttGroups";
 import {
   AUDIO_CODEC_NAMES,
@@ -284,6 +285,7 @@ export function DataPanel({
     body = mp4 ? (
       <>
         <Mp4Group sample={picture.frame?.mp4 ?? null} error={errorOf(itemQ) ?? errorOf(frameQ)} n={n} l={l} />
+        <TimingGroup session={picture.session} video={picture.video} decodeIdx={item.decode_idx} />
         <TracksGroup alignment={alignment} error={refusal === null ? alignError : null} n={n} mp4 />
       </>
     ) : (
@@ -299,6 +301,7 @@ export function DataPanel({
           <KeyValue keyId="data-offset" tipId="data-offset-tip" value={n(item.offset)} />
           <KeyValue keyId="data-offset-hex" tipId="data-offset-hex-tip" value={`0x${item.offset.toString(16).toUpperCase()}`} />
         </Group>
+        {isTs && <TimingGroup session={picture.session} video={picture.video} decodeIdx={item.decode_idx} />}
         <TracksGroup alignment={alignment} error={refusal === null ? alignError : null} n={n} />
       </>
     );

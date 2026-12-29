@@ -301,7 +301,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                 {...frame(id)}
                 title={t("timing-drift")}
                 tip={t("timing-drift-tip")}
-                led={worstLed(episodes.filter((e) => e.message !== null && isDrift(e)))}
+                led={worstLed(episodes.filter(isDrift))}
                 tools={view !== null && <DriftTools view={view} hidden={timing.hidden} onToggle={(c) => choose({ hidden: toggled(timing.hidden, c) })} />}
                 stats={view !== null && <DriftStats view={view} series={curves.current ? (place.window === null ? curves.whole : curves.detail) : null} hidden={timing.hidden} />}
               >
@@ -340,7 +340,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                 {...frame(id)}
                 title={t("timing-buffer")}
                 tip={t("timing-buffer-tip")}
-                led={worstLed(episodes.filter((e) => e.message !== null && models.some((m) => isOf(e, m))))}
+                led={worstLed(episodes.filter((e) => models.some((m) => isOf(e, m))))}
                 tools={
                   shown !== null && (
                     <BufferTools

@@ -523,7 +523,9 @@ describe("defects", () => {
     // En sourdine : aucun message à ouvrir, et la raison.
     const muted = within(rows()[2] as HTMLElement).getByTestId("timing-message");
     expect(muted).toHaveAttribute("aria-disabled", "true");
-    expect(plain(muted.dataset["tip"])).toContain("sourdine");
+    expect(plain(muted.dataset["tip"])).toContain("Au-delà du seuil de sourdine : compté, pas listé au rapport");
+    // Il compte comme les autres : le panneau qui le montre est en erreur.
+    expect(within(fold("drift").closest("section") ?? panel("drift")).getAllByRole("img", { name: "Erreur" }).length).toBeGreaterThan(0);
     expect(within(row).getByTestId("timing-message")).not.toHaveAttribute("aria-disabled");
   });
 

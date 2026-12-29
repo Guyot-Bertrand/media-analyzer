@@ -48,14 +48,42 @@ function virtualOf(s: Scale, scrollTop: number): { st: number; vt: number } {
   return { st, vt: s.maxScroll > 0 ? (st * s.maxVirtual) / s.maxScroll : 0 };
 }
 
-/** Fenêtre des lignes visibles d'une liste de `count` lignes de `rowH` px. */
-export function windowFor(count: number, rowH: number, scrollTop: number, viewport: number): RowWindow {
+/** Détail déplié sous la ligne `row` : les lignes d'après descendent de sa hauteur (px). */
+export interface RowDetail {
+  row: number;
+  height: number;
+}
+
+/**
+ * Fenêtre des lignes visibles d'une liste de `count` lignes de `rowH` px. `detail` : le contenu a sa hauteur en plus
+ * (`height` ne la compte pas), et les lignes d'après elle sont à descendre d'autant.
+ */
+export function windowFor(count: number, rowH: number, scrollTop: number, viewport: number, detail: RowDetail | null = null): RowWindow {
   const s = scaleOf(count, rowH, viewport);
   if (count === 0) return { first: 0, last: -1, top: 0, height: 0 };
   const { st, vt } = virtualOf(s, scrollTop);
-  const first = Math.min(count - 1, Math.floor(vt / rowH));
-  const shown = Math.ceil(viewport / rowH) + 1;
+  // Fin de la liste : le défilement va plus loin de la hauteur du détail, au pixel près.
+  const seen = detail === null ? vt : vt + Math.min(Math.max(0, scrollTop - s.maxScroll), detail.height);
+  const past = detail === null ? 0 : Math.min(Math.max(0, seen - (detail.row + 1) * rowH), detail.height);
+  const partly = detail !== null && past > 0 && past < detail.height;
+  // Détail entamé par le haut de la vue : sa ligne reste rendue, c'est elle qui le porte.
+  const first = partly ? detail.row : Math.min(count - 1, Math.floor((seen - past) / rowH));
+  const shown = Math.ceil(viewport / rowH) + (partly ? 2 : 1);
   return { first, last: Math.min(count - 1, first + shown - 1), top: st - (vt - first * rowH), height: s.height };
+}
+
+/**
+ * Position de défilement qui montre en entier le détail (haut de `height` px) de la ligne `row`, sans en faire sortir
+ * la ligne ; inchangée s'il est déjà visible.
+ */
+export function scrollTopForDetail(row: number, count: number, rowH: number, scrollTop: number, viewport: number, height: number): number {
+  const s = scaleOf(count, rowH, viewport);
+  const { st, vt } = virtualOf(s, scrollTop);
+  const seen = vt + Math.max(0, scrollTop - s.maxScroll);
+  const target = Math.min((row + 1) * rowH + height - viewport, row * rowH);
+  if (target <= seen) return scrollTop;
+  if (target > s.maxVirtual) return Math.ceil(s.maxScroll + target - s.maxVirtual);
+  return Math.max(st, Math.ceil((target * s.maxScroll) / s.maxVirtual));
 }
 
 /** Position de défilement qui montre la ligne `row` (inchangée si elle est déjà visible). */
