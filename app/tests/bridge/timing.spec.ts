@@ -128,12 +128,20 @@ for (const [width, height] of [
       await shot(page, `drift-${size}-dark`);
       await theme(page, "light");
       await shot(page, `drift-${size}-light`);
-      const at = await page.getByTestId("timing-status").textContent();
-      await page.locator('[data-testid="timing-defect"][data-chosen="true"]').getByTestId("timing-picture").click();
-      await expect.poll(() => page.getByTestId("timing-status").textContent()).not.toBe(at);
-      await page.locator('[data-testid="timing-defect"][data-chosen="true"]').getByTestId("timing-graph").click();
+      // Du défaut à son graphe : la fenêtre se resserre, l'image ne change pas.
+      const chosen = page.locator('[data-testid="timing-defect"][data-chosen="true"]');
+      const status = async (): Promise<string> => plain(await page.getByTestId("timing-status").textContent());
+      const at = await status();
+      await chosen.getByTestId("timing-graph").click();
       await expect(page.getByTestId("timing-zoom-all")).not.toHaveText("tout le fichier");
-      await expect.poll(async () => plain(await page.getByTestId("timing-status").textContent())).toContain("marge");
+      expect(await status()).toBe(at);
+      // Puis à l'image : la pire de l'épisode, donc jamais avant son début.
+      const start = plain(await chosen.locator(".tm-defect-title .mono").first().textContent());
+      expect(start).toMatch(/^00:/);
+      await chosen.getByTestId("timing-picture").click();
+      await expect.poll(status).toMatch(/^00:.*marge/);
+      await expect.poll(async () => (await status()).slice(0, start.length) >= start).toBe(true);
+      await expect(page.getByTestId("timing-zoom-all")).not.toHaveText("tout le fichier");
       await expect(page.getByTestId("timing-stats")).toContainText("pente");
       await shot(page, `drift-${size}-zoom`);
       expect(await overflowing(page)).toEqual([]);
