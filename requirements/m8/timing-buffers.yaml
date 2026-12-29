@@ -434,4 +434,4 @@
     - "Un changement de fenêtre redessine les graphes en moins de 100 ms (seuil proposé)."
   levels: [measure]
   source: "conception M8f §5.5"
-  status: validated
+  status: implemented

@@ -4,6 +4,23 @@
 > Date : 2026-12-29.
 > Machine : celle de `14-mesures-m7.md` (Intel NUC, i7-10710U, 31 Gio, Ubuntu 24.04), **machine de bureau partagée** : la charge est relevée, jamais corrigée par une reprise.
 
+## 0. Campagne de clôture (2026-12-29, commit 38c159e4)
+
+C'est la campagne qui fait foi : copie de travail propre (`dirty` = faux), référence d'indexation d'avant M8f fournie, 22 minutes, charge 2,2 au début et 1,8 à la fin. Lancée sous Xvfb avec les limites des commandes lourdes (`CPUQuota=900%`, `nice -n 10`), sorties brutes conservées hors du dépôt (`task-18-mesures/`). Critères : 57 tenus, 9 publiés sans seuil, 1 échoué, 3 manquants.
+
+| Exigence | Critère | Seuil | Résultat | Verdict |
+|---|---|---|---|---|
+| PERF.TIMING.01 | durée par octet, buffers / TR 101 290 | < 2 | 0,155 | tenu |
+| PERF.TIMING.01 | indexation contre 4ccc8386 | < 1,02 | 0,965 | tenu |
+| PERF.TIMING.01 | graphes redessinés, p95 | < 100 ms | 62 ms | tenu |
+| PERF.TIMING.01 | détail de la fenêtre relu, p95 | publié | 172 ms | publié |
+| PERF.STEP.02 | `uhd_big`, pas arrière p95 | < 100 ms | 90 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'indexation, décodage logiciel | < 100 ms | 52 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'analyse, décodage logiciel | < 100 ms | **153 ms** | **échoué** |
+| PERF.NET.01 | trois critères sur partage NFS | voir l'exigence | manquant | module noyau `nfsd` absent |
+
+PERF.JOB.01 en décodage logiciel reste instable (30, 130 puis 153 ms le même jour ou la veille ; déjà 178 à 184 ms avant M8f, `14-mesures-m7.md`). Cause non recherchée ici. Les §1 et suivants décrivent les campagnes antérieures, faites sur des copies modifiées.
+
 ## 1. Campagne complète
 
 Deux campagnes complètes le même matin, `cargo xtask measure` (commits 46e6a3e5 et 57c1b34e), 17 et 23 minutes, sans incident. La première a trouvé un vrai défaut, corrigé ; la seconde a tout remesuré sur le code corrigé. **Les deux sont publiées : la seconde n'efface pas la première.** Résultats marqués `dirty` (documents et deux archives de maquettes non commités) : ils ne valent pas preuve pour la version ; la Tâche 18 rejoue.
