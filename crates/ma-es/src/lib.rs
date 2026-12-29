@@ -331,6 +331,9 @@ pub struct AuBoundary {
     pub start: u64,
     pub end: u64,
     pub meta: AuMeta,
+    /// Faux : aucune tranche lue (MPEG-2 : aucun en-tête d'image). En H.264 et HEVC, seulement après
+    /// une perte ([`AuFramer::lose`]).
+    pub start_read: bool,
 }
 
 /// Découpeur d'AU en flux.
@@ -338,6 +341,14 @@ pub trait AuFramer: Send {
     /// Pousse les octets suivants du flux ; les AU terminées sont ajoutées à `out`. Une AU est
     /// émise quand le premier NAL de la suivante est complet (au code de début d'après).
     fn push(&mut self, data: &[u8], out: &mut Vec<AuBoundary>);
+    /// Des octets manquent ici, entre ceux déjà poussés et les suivants : l'AU ouverte est entamée.
+    /// Entamée et sans tranche, elle est close au délimiteur suivant, ou à la première unité qui
+    /// ouvre une image au début d'un PES ([`AuFramer::pes_start`]) ; sinon elle le serait dans
+    /// l'image suivante.
+    fn lose(&mut self);
+    /// Un PES où une image doit commencer (il porte un PTS) commence ici. Sans effet si rien n'est
+    /// entamé. Ne pas le signaler pour un PES sans PTS : il peut continuer l'image d'avant.
+    fn pes_start(&mut self);
     /// Fin du flux : émet la dernière AU.
     fn finish(&mut self, out: &mut Vec<AuBoundary>);
     /// Événements produits depuis le dernier appel, dans l'ordre du flux. Ceux d'une AU H.264

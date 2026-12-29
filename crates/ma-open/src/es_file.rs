@@ -1436,6 +1436,7 @@ mod tests {
                 reference: picture != PictureType::B,
                 ..AuMeta::default()
             },
+            start_read: true,
         }
     }
 

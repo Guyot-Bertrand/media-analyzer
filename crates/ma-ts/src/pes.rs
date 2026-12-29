@@ -161,6 +161,11 @@ pub struct EsChunk<'a> {
     pub gap_before: bool,
     /// Avec `gap_before` : numéro du 1er paquet reçu sur le PID après la perte.
     pub loss_packet: Option<u64>,
+    /// Avec `gap_before` : paquets perdus d'après le compteur (modulo 16), au moins ; `None` :
+    /// nombre inconnu.
+    pub lost_packets: Option<u8>,
+    /// Le trou ne vient que de paquets embrouillés : rien n'est perdu, leur charge est illisible.
+    pub scrambled: bool,
 }
 
 /// Phase d'un PES.
@@ -194,6 +199,10 @@ pub struct PesAssembler {
     /// Avec `gap` : 1er paquet reçu après la perte (charge lisible : ni TEI ni brouillage),
     /// même s'il ne porte pas d'octet d'ES (en-tête PES réparti, PES abandonné).
     loss_packet: Option<u64>,
+    /// Avec `gap` : une cause au moins n'est pas l'embrouillage.
+    real: bool,
+    /// Voir [`EsChunk::lost_packets`].
+    lost_packets: Option<u8>,
     scrambled_reported: bool,
     header: Vec<u8>,
     /// Paquet qui porte le début du PES en cours d'en-tête : (offset, index).
@@ -213,6 +222,8 @@ impl PesAssembler {
             duplicate_seen: false,
             gap: false,
             loss_packet: None,
+            real: false,
+            lost_packets: None,
             scrambled_reported: false,
             header: Vec::with_capacity(MAX_PES_HEADER + 184),
             header_packet: (0, 0, false),
@@ -280,9 +291,11 @@ impl PesAssembler {
             .pid(self.pid)
     }
 
-    /// Des octets sont perdus : le PES dont l'en-tête n'est pas fini est abandonné.
-    fn lose(&mut self) {
+    /// Des octets sont perdus (`real`), ou illisibles : le PES dont l'en-tête n'est pas fini est
+    /// abandonné.
+    fn lose(&mut self, real: bool) {
         self.gap = true;
+        self.real |= real;
         if self.phase == Phase::Header {
             self.phase = Phase::Skip;
             self.header.clear();
@@ -307,7 +320,7 @@ impl PesAssembler {
             return None;
         }
         if h.tei {
-            self.lose();
+            self.lose(true);
             self.last_cc = None;
             return None;
         }
@@ -323,7 +336,12 @@ impl PesAssembler {
                         .param("expected", Param::UInt(u64::from((last + 1) & 0x0F)))
                         .param("got", Param::UInt(u64::from(h.cc))),
                 );
-                self.lose();
+                self.lose(true);
+                // Compteur répété plus d'une fois : il ne compte aucune perte.
+                let n = h.cc.wrapping_sub(last + 1) & 0x0F;
+                if h.cc != last {
+                    self.lost_packets = Some(self.lost_packets.unwrap_or(0).saturating_add(n));
+                }
             }
             _ => {}
         }
@@ -336,11 +354,11 @@ impl PesAssembler {
                 self.scrambled_reported = true;
                 sink.push(self.message(pkt, &SCRAMBLED));
             }
-            self.lose();
+            self.lose(false);
             return None;
         }
         if std::mem::take(&mut self.cut) && !h.pusi {
-            self.gap = true;
+            (self.gap, self.real) = (true, true);
         }
         // 1er paquet reçu après une perte (celui qui révèle une rupture de compteur compris).
         if self.gap {
@@ -351,7 +369,7 @@ impl PesAssembler {
             if self.phase == Phase::Header {
                 // En-tête jamais terminé : le PES précédent est perdu.
                 sink.push(self.message(pkt, &PES_INVALID));
-                self.gap = true;
+                (self.gap, self.real) = (true, true);
                 self.loss_packet.get_or_insert(pkt.index);
             }
             self.header.clear();
@@ -368,16 +386,33 @@ impl PesAssembler {
                 self.header.extend_from_slice(payload);
                 self.decode_header(pkt, before, sink)
             }
-            Phase::Data => (!payload.is_empty()).then(|| EsChunk {
-                data: payload,
-                pos: EsPos {
+            Phase::Data => {
+                let pos = EsPos {
                     packet_offset: pkt.offset,
                     skip: 0,
-                },
-                pes_start: None,
-                gap_before: std::mem::take(&mut self.gap),
-                loss_packet: self.loss_packet.take(),
-            }),
+                };
+                (!payload.is_empty()).then(|| self.chunk(payload, pos, None))
+            }
+        }
+    }
+
+    /// Chunk rendu, avec la perte constatée depuis le précédent.
+    fn chunk<'a>(
+        &mut self,
+        data: &'a [u8],
+        pos: EsPos,
+        pes_start: Option<PesStart>,
+    ) -> EsChunk<'a> {
+        let gap_before = std::mem::take(&mut self.gap);
+        let real = std::mem::take(&mut self.real);
+        EsChunk {
+            data,
+            pos,
+            pes_start,
+            gap_before,
+            loss_packet: self.loss_packet.take(),
+            lost_packets: self.lost_packets.take(),
+            scrambled: gap_before && !real,
         }
     }
 
@@ -395,7 +430,7 @@ impl PesAssembler {
                 sink.push(self.message(pkt, &PES_INVALID));
                 self.phase = Phase::Skip;
                 self.header.clear();
-                self.gap = true;
+                (self.gap, self.real) = (true, true);
                 return None;
             }
         };
@@ -409,24 +444,20 @@ impl PesAssembler {
         self.header.clear();
         // Ancrage au paquet du PUSI si l'en-tête a commencé dans un paquet précédent.
         let packet_offset = if before == 0 { pkt.offset } else { offset };
-        Some(EsChunk {
-            data,
-            pos: EsPos {
-                packet_offset,
-                skip: 0,
-            },
-            pes_start: Some(PesStart {
-                pts: parsed.pts,
-                dts: parsed.dts,
-                forbidden_stamps: parsed.forbidden_stamps,
-                trick_mode: parsed.trick_mode,
-                packet_offset: offset,
-                packet_index: index,
-                random_access,
-            }),
-            gap_before: std::mem::take(&mut self.gap),
-            loss_packet: self.loss_packet.take(),
-        })
+        let pos = EsPos {
+            packet_offset,
+            skip: 0,
+        };
+        let start = PesStart {
+            pts: parsed.pts,
+            dts: parsed.dts,
+            forbidden_stamps: parsed.forbidden_stamps,
+            trick_mode: parsed.trick_mode,
+            packet_offset: offset,
+            packet_index: index,
+            random_access,
+        };
+        Some(self.chunk(data, pos, Some(start)))
     }
 }
 

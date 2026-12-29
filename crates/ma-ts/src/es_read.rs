@@ -585,7 +585,12 @@ pub(crate) fn read_entry(
     let mut r = Replay::new(disc, (au.start, au.end), buf, Some(map));
     r.base = au.packet_index;
     r.look_past_end = au.damaged;
-    r.replay(src, format, pid)
+    r.replay(src, format, pid)?;
+    // Image au début perdu dont les octets reçus commencent juste après la perte.
+    if au.integrity.is_start_lost() && map.loss.is_none() {
+        map.loss = Some(au.packet_index);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

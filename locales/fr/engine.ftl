@@ -25,6 +25,15 @@ ts-pes-invalid = En-tête PES invalide ou incomplet sur le PID { $pid } : PES 
 ts-au-no-pts = Image sans PTS sur le PID { $pid } : PTS estimé.
 ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus que la taille maximale d'une image.
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
+ts-picture-start-lost = Début d'image perdu sur le PID { $pid } : { $bytes ->
+        [0] aucun octet reçu
+        [one] { $bytes } octet reçu
+       *[other] { $bytes } octets reçus
+    }, { $packets ->
+        [0] nombre de paquets perdus inconnu
+        [one] au moins { $packets } paquet perdu
+       *[other] au moins { $packets } paquets perdus
+    }.
 ts-pts-discontinuity = Discontinuité de PTS sur le PID { $pid } : nouveau segment de présentation.
 ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $count } images publiées sans attendre de point d'accès.
 syn-events-lost = Rapport de syntaxe incomplet : { $count } événements (fautes ou jeux de paramètres) perdus, file du découpeur pleine.

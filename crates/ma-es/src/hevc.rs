@@ -426,7 +426,11 @@ impl NalParser for Hevc {
             }
             35 | 39 => {
                 self.parse(unit, whole);
-                NalKind::Opener
+                if t == 35 {
+                    NalKind::Delimiter
+                } else {
+                    NalKind::Opener
+                }
             }
             41..=44 | 48..=55 => NalKind::Opener,
             _ => {

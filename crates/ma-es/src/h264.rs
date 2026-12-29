@@ -326,7 +326,11 @@ impl NalParser for H264 {
             }
             6 | 9 => {
                 self.parse(unit, whole);
-                NalKind::Opener
+                if ty == 9 {
+                    NalKind::Delimiter
+                } else {
+                    NalKind::Opener
+                }
             }
             14..=18 => NalKind::Opener,
             1 | 5 => {

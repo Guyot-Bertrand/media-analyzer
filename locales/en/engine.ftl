@@ -25,6 +25,15 @@ ts-pes-invalid = Invalid or incomplete PES header on PID { $pid }: PES ignored.
 ts-au-no-pts = Picture without PTS on PID { $pid }: PTS estimated.
 ts-au-too-large = Picture ignored on PID { $pid }: { $size } bytes, more than the maximum picture size.
 ts-au-unresolved = Picture ignored on PID { $pid }: position or PES not found in the stream.
+ts-picture-start-lost = Start of picture lost on PID { $pid }: { $bytes ->
+        [0] no bytes received
+        [one] { $bytes } byte received
+       *[other] { $bytes } bytes received
+    }, { $packets ->
+        [0] unknown number of packets lost
+        [one] at least { $packets } packet lost
+       *[other] at least { $packets } packets lost
+    }.
 ts-pts-discontinuity = PTS discontinuity on PID { $pid }: new presentation segment.
 ts-index-forced-publish = Too many pictures pending on PID { $pid }: { $count } pictures published without waiting for an access point.
 syn-events-lost = Incomplete syntax report: { $count } events (faults or parameter sets) lost, framer queue full.

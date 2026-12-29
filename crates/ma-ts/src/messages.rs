@@ -90,6 +90,13 @@ pub(crate) const AU_UNRESOLVED: MsgDef = MsgDef {
     params: &["pid"],
 };
 
+/// Image dont le PES est reçu et le début de tranche perdu : gardée dans l'index, sans type.
+/// `bytes` : ce qui en est reçu ; `packets` : paquets perdus, au moins ; 0, nombre inconnu.
+pub(crate) const PICTURE_START_LOST: MsgDef = MsgDef {
+    id: "ts-picture-start-lost",
+    params: &["pid", "bytes", "packets"],
+};
+
 /// Discontinuité de PTS (recul d'un RAP ou `discontinuity_indicator` du PCR) : nouveau
 /// segment de présentation.
 pub(crate) const PTS_DISCONTINUITY: MsgDef = MsgDef {
@@ -133,6 +140,7 @@ pub const MESSAGES: &[MsgDef] = &[
     AU_NO_PTS,
     AU_TOO_LARGE,
     AU_UNRESOLVED,
+    PICTURE_START_LOST,
     PTS_DISCONTINUITY,
     FORCED_PUBLISH,
     AUDIO_RESYNC,
