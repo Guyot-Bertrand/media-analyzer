@@ -7,10 +7,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use libfuzzer_sys::fuzz_target;
-use ma_core::VecSink;
+use ma_core::{Integrity, LostWhy, VecSink};
 use ma_io::testing::MemSource;
 use ma_store::{MAX_EVENT_PAYLOAD, ReadLane, StoreOptions, Workspace};
-use ma_ts::{IndexOptions, PacketFormat, TsIndex, detect_format, index};
+use ma_ts::{IndexOptions, MAX_LOST_PICTURES, PacketFormat, TsIndex, detect_format, index};
 
 fn workspace() -> &'static Arc<Workspace> {
     static W: OnceLock<Arc<Workspace>> = OnceLock::new();
@@ -67,13 +67,28 @@ fuzz_target!(|data: &[u8]| {
         let _ = out.store().pcrs(pid, 0, u64::MAX);
         let _ = out.segments(pid);
         let n = out.with_video(pid, |v| v.published()).unwrap_or(0);
+        let mut added = 0;
         for i in 0..n {
             let _ = out.with_video(pid, |v| (v.entry(i), v.decode_idx_of(i)));
             // Toute entrée publiée a son détail (traîne ou base) : jamais `None`, jamais d'erreur.
+            let Ok(Some(au)) = out.au(pid, i) else {
+                panic!("détail absent : PID {pid:#x}, entrée {i}");
+            };
+            // La cause d'une image dégradée la précède en ordre de décodage.
             assert!(
-                matches!(out.au(pid, i), Ok(Some(_))),
-                "détail absent : PID {pid:#x}, entrée {i}"
+                au.depends_on.is_none_or(|cause| cause < i),
+                "PID {pid:#x}, entrée {i} : dépend de {:?}",
+                au.depends_on
             );
+            if let Integrity::StartLost(lost) = au.integrity {
+                added += usize::from(matches!(lost.why, LostWhy::Nothing | LostWhy::PesStart));
+            }
         }
+        // Images perdues ajoutées : la borne, puis une par perte, donc une par paquet au plus.
+        let packets = data.len() / 188 + 1;
+        assert!(
+            added <= MAX_LOST_PICTURES as usize + packets,
+            "PID {pid:#x} : {added} images perdues ajoutées pour {packets} paquets"
+        );
     }
 });
