@@ -7,6 +7,9 @@
 // (`logs.export_format`, `logs.work_dir`, à défaut le dossier du fichier ouvert). L'export est une
 // tâche du moteur : sa progression et son issue viennent de ses événements ; « Annuler » l'arrête
 // (`cancel_job`), et le moteur ne touche alors pas au fichier.
+// Diagnostic (DIAG.EXPORT.01, `export_diagnostic`) : texte seulement, donc sans choix de format ; le
+// dialogue dit ce que le fichier contient, ce qu'il ne contient pas et que rien n'est envoyé. Le nom
+// proposé est fixe, jamais celui du fichier ouvert (`diagnosticName.ts`).
 import type { ExportedView, ExportFormat, JobId, ReportFilter, SessionId } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -22,6 +25,7 @@ import { useAnalyses } from "../../hooks/useAnalyses";
 import { timeText, waitText } from "../TimingView/format";
 import { useTimingView } from "../TimingView/useTiming";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { localFolder, proposeDiagnostic } from "./diagnosticName";
 import "./ExportDialog.css";
 
 const EXTENSION: Record<ExportFormat, string> = { csv: "csv", text: "txt" };
@@ -46,11 +50,13 @@ export function withExtension(path: string, format: ExportFormat): string {
 /**
  * Ce que le dialogue exporte : le rapport sous un filtre (avec le nombre de messages), ou le contenu
  * d'une vue, figé au choix de l'export. `presIdx` : rang de présentation de l'image d'une vue
- * d'image (`syntax_tree`, `frame_data`), nommé dans le dialogue.
+ * d'image (`syntax_tree`, `frame_data`), nommé dans le dialogue. Diagnostic : `presIdx` de la vidéo
+ * `video` est l'image choisie, figée à l'ouverture du dialogue ; sans elle, le début du fichier.
  */
 export type ExportSource =
   | { kind: "report"; filter: ReportFilter; count: number }
   | { kind: "view"; view: ExportedView; presIdx?: number }
+  | { kind: "diagnostic"; presIdx?: number; video?: number }
   | FrameWait;
 
 /**
@@ -72,6 +78,20 @@ const VIEW_NAME_IDS: Record<ExportedView["type"], string> = {
   tr_summary: "export-dlg-name-transport",
   bitrates: "export-dlg-name-bitrates",
   timing: "export-dlg-name-timing",
+};
+
+const TITLE_IDS: Record<ExportSource["kind"], string> = {
+  report: "export-dlg-title",
+  view: "export-dlg-view-title",
+  frame: "export-dlg-view-title",
+  diagnostic: "export-dlg-diag-title",
+};
+
+const DONE_IDS: Record<ExportSource["kind"], string> = {
+  report: "export-dlg-done",
+  view: "export-dlg-view-done",
+  frame: "export-dlg-view-done",
+  diagnostic: "export-dlg-diag-done",
 };
 
 type Phase =
@@ -121,6 +141,7 @@ export function ExportDialog({
   session,
   source,
   running = false,
+  folder = null,
   onClose,
 }: {
   session: SessionId;
@@ -131,6 +152,8 @@ export function ExportDialog({
    * d'une vue remplie par l'analyse du transport (Transport, Débits), que ce qui est déjà mesuré.
    */
   running?: boolean;
+  /** Diagnostic : dossier du fichier ouvert, même en échec (`null` : inconnu, ou une URL). */
+  folder?: string | null;
   onClose: () => void;
 }): JSX.Element {
   useModal();
@@ -151,12 +174,22 @@ export function ExportDialog({
   const empty = count === 0;
   // Vue d'image sans rang de décodage (en lecture ou illisible) : rien à lancer.
   const frameWait = source.kind === "frame" ? source : null;
-  const blocked = empty || frameWait !== null;
   const file = useApp((s) => s.session?.file ?? null);
   const currentSession = useApp((s) => s.sessionId);
   const current = currentSession === session;
   const [format, setFormat] = useState<ExportFormat>(() => logs?.export_format ?? "csv");
+  const diagnostic = source.kind === "diagnostic";
+  /** Dossier du diagnostic : celui des réglages, à défaut celui du fichier ouvert (figé à l'ouverture). */
+  const [diagFolder] = useState(() => {
+    const work = logs?.work_dir?.trim() ?? "";
+    return work === "" ? folder : localFolder(`${work.replace(/\/+$/, "")}/`) ?? folder;
+  });
+  /** Diagnostic : le premier nom libre se cherche encore (rien n'est lancé sans lui, ou sans saisie). */
+  const [naming, setNaming] = useState(diagnostic);
+  const typed = useRef(false);
+  const blocked = empty || frameWait !== null || naming;
   const [path, setPath] = useState(() => {
+    if (diagnostic) return `${diagFolder ?? "/"}diagnostic.txt`;
     const work = logs?.work_dir?.trim() ?? "";
     const dir = work !== "" ? `${work.replace(/\/+$/, "")}/` : file === null ? "/" : dirOf(file.path);
     const stem = file === null ? "media" : stemOf(file.name);
@@ -182,6 +215,19 @@ export function ExportDialog({
     startButton.current?.focus();
     return () => restoreFocus(before);
   }, []);
+
+  useEffect(() => {
+    if (!diagnostic) return;
+    let gone = false;
+    void proposeDiagnostic(host, diagFolder).then((free) => {
+      if (gone) return;
+      if (!typed.current) setPath(free);
+      setNaming(false);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [diagnostic, host, diagFolder]);
 
   const complete = (prefix: string): void => {
     const asked = ++completion.current;
@@ -233,6 +279,12 @@ export function ExportDialog({
     if (frameProblem !== "missing") failure = frameProblem;
   }
   const busy = state === "running" || state === "starting";
+  // « Exporter » se désactive au lancement et perd le focus : il va au dialogue (à aucun bouton, une 2e
+  // Entrée annulerait), sinon Échap n'annulerait plus l'export et ne fermerait plus le dialogue.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (busy && (active === null || active === document.body || active.matches(":disabled"))) dialog.current?.focus();
+  }, [busy]);
   // Autre fichier ouvert pendant que le dialogue attend : il se ferme (un export en cours, lui,
   // finit sur « fichier fermé »).
   const idleElsewhere = !current && phase.kind === "idle";
@@ -259,7 +311,16 @@ export function ExportDialog({
     const asked =
       source.kind === "report"
         ? client.answer("export_report", { session, export: { path: p, format, filter: source.filter, lang } })
-        : client.answer("export_view", { session, export: { path: p, format, view: source.view, lang } });
+        : source.kind === "view"
+          ? client.answer("export_view", { session, export: { path: p, format, view: source.view, lang } })
+          : client.answer("export_diagnostic", {
+              session,
+              export: {
+                path: p,
+                ...(source.video === undefined || source.presIdx === undefined ? {} : { picture: { video: source.video, pres_idx: source.presIdx } }),
+                lang,
+              },
+            });
     asked.then(
       ({ job: j }) => {
         setPhase({ kind: "running", job: j, path: p });
@@ -320,7 +381,7 @@ export function ExportDialog({
   const percent = job?.progress === null || job?.progress === undefined ? null : Math.round(job.progress * 100);
   let message: string | null = null;
   if (state === "done" && phase.kind === "running") {
-    message = t(source.kind === "report" ? "export-dlg-done" : "export-dlg-view-done", { path: phase.path });
+    message = t(DONE_IDS[source.kind], { path: phase.path });
   }
   else if (state === "cancelled") message = t("export-dlg-cancelled");
   else if (frameProblem !== null && phase.kind === "idle") {
@@ -339,18 +400,23 @@ export function ExportDialog({
         aria-modal="true"
         aria-labelledby={`${id}-title`}
         className="export-dialog"
+        tabIndex={-1}
         data-testid="export-dialog"
         data-state={state}
         onKeyDown={onKeyDown}
       >
         <span id={`${id}-title`} className="export-title">
-          {t(source.kind === "report" ? "export-dlg-title" : "export-dlg-view-title")}
+          {t(TITLE_IDS[source.kind])}
         </span>
         <span className="export-scope" data-testid="export-scope">
           {frameWait !== null
             ? t(frameWait.type === "syntax_tree" ? "export-dlg-view-syntax-wait" : "export-dlg-view-frame-wait", {
                 pres: formatInt(frameWait.presIdx, lang),
               })
+            : source.kind === "diagnostic"
+            ? source.presIdx === undefined
+              ? t("export-dlg-diag-start")
+              : t("export-dlg-diag-picture", { pres: formatInt(source.presIdx, lang) })
             : count === null
             ? viewScope(source.kind === "view" ? source : null)
             : count === 0
@@ -364,6 +430,13 @@ export function ExportDialog({
           </span>
         )}
         {source.kind === "view" && source.view.type === "timing" && format === "csv" && <TimingNote session={session} video={source.view.video} />}
+        {diagnostic && (
+          <ul className="export-diagnostic" data-testid="export-diagnostic">
+            <li>{t("export-dlg-diag-content")}</li>
+            <li>{t("export-dlg-diag-absent")}</li>
+            <li>{t("export-dlg-diag-sent")}</li>
+          </ul>
+        )}
         <label className="export-label" htmlFor={`${id}-path`}>
           {t("export-dlg-path")}
         </label>
@@ -380,6 +453,8 @@ export function ExportDialog({
             onChange={(e) => {
               const v = e.currentTarget.value;
               setPath(v);
+              typed.current = true;
+              setNaming(false);
               setInvalid(null);
               complete(v);
             }}
@@ -401,27 +476,29 @@ export function ExportDialog({
             {invalid}
           </span>
         )}
-        <div role="radiogroup" aria-label={t("export-dlg-format")} className="export-formats">
-          {(["csv", "text"] as const).map((f) => (
-            <label key={f} className="export-format">
-              <Tooltip content={t(`export-dlg-format-${f}-tip`)}>
-                <input
-                  type="radio"
-                  name={`${id}-format`}
-                  value={f}
-                  data-testid={`export-format-${f}`}
-                  checked={format === f}
-                  disabled={busy}
-                  onChange={() => {
-                    setFormat(f);
-                    setPath((p) => withExtension(p, f));
-                  }}
-                />
-              </Tooltip>
-              {t(`export-dlg-format-${f}`)}
-            </label>
-          ))}
-        </div>
+        {!diagnostic && (
+          <div role="radiogroup" aria-label={t("export-dlg-format")} className="export-formats">
+            {(["csv", "text"] as const).map((f) => (
+              <label key={f} className="export-format">
+                <Tooltip content={t(`export-dlg-format-${f}-tip`)}>
+                  <input
+                    type="radio"
+                    name={`${id}-format`}
+                    value={f}
+                    data-testid={`export-format-${f}`}
+                    checked={format === f}
+                    disabled={busy}
+                    onChange={() => {
+                      setFormat(f);
+                      setPath((p) => withExtension(p, f));
+                    }}
+                  />
+                </Tooltip>
+                {t(`export-dlg-format-${f}`)}
+              </label>
+            ))}
+          </div>
+        )}
         {state === "running" && (
           <div className="export-progress" data-testid="export-progress">
             <progress max={1} value={job?.progress ?? undefined} aria-label={t("export-dlg-running")} />
@@ -450,7 +527,7 @@ export function ExportDialog({
             </Tooltip>
           )}
           <Tooltip
-            content={t(empty ? "export-dlg-nothing" : frameWait !== null ? "export-dlg-frame-wait-tip" : "export-dlg-start-tip")}
+            content={t(empty ? "export-dlg-nothing" : frameWait !== null ? "export-dlg-frame-wait-tip" : naming ? "export-dlg-diag-naming-tip" : "export-dlg-start-tip")}
           >
             <button
               ref={startButton}

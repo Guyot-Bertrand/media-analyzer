@@ -25,6 +25,11 @@
   color: var(--text);
 }
 
+/* Trois actions sur une ligne, dans les deux langues. */
+.error-dialog-wide {
+  width: 560px;
+}
+
 .error-dialog-head {
   display: flex;
   align-items: flex-start;

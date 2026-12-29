@@ -63,6 +63,7 @@ export function WelcomeScreen(): JSX.Element {
         onOpenUrl={() => flow.showUrlDialog()}
         onOpenRecent={(path) => flow.openRecent(path)}
         onCloseFile={() => flow.closeFile()}
+        onDiagnostic={flow.exportDiagnostic}
         onSettings={() => settings.openSettings()}
         file={null}
         navigation={null}

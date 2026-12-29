@@ -155,8 +155,8 @@ export type PopupKind = "panel" | "menu" | "dialog";
 /**
  * Ouvre tour à tour les panneaux et dialogues de l'écran principal (fichier ouvert, au moins un
  * fichier récent) et appelle `sweep(état, racine, genre)` : panneau des fichiers récents, menus
- * Analyse et Aide ouverts, dialogues « Raccourcis clavier » et « À propos ». Chacun est refermé
- * (Échap) avant le suivant.
+ * Analyse et Aide ouverts, dialogues « Raccourcis clavier », « Exporter un diagnostic » et « À propos ».
+ * Chacun est refermé (Échap) avant le suivant.
  */
 export async function eachPopup(
   d: SweepDriver,
@@ -182,7 +182,8 @@ export async function eachPopup(
   await d.escape();
   for (const [entry, dialog] of [
     [1, "shortcuts-dialog"],
-    [2, "about-dialog"],
+    [2, "export-dialog"],
+    [3, "about-dialog"],
   ] as const) {
     await d.click(MENU(4));
     await d.click(`.titlebar-menus .menu:nth-child(4) .menu-list > :nth-child(${entry})`);

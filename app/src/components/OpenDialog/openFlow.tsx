@@ -48,6 +48,10 @@
 // `download_start` ou état `failed`) : « Ouvrir une URL » revient avec l'URL, case cochée (Ruling 31),
 // et dit le message du moteur.
 //
+// « Exporter un diagnostic… » (DIAG.EXPORT.01) : le dialogue est tenu ici, car il sert à l'écran principal, à
+// l'accueil et sous un échec d'ouverture (qu'il remplace le temps de l'export). Session et image
+// courante sont figées au choix de la commande.
+//
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
 import type { DashCopyChoiceView, DownloadDest, DownloadId, FormatChoice, HlsCopyChoice, OpenRequest, SessionId } from "@contract";
 import {
@@ -72,6 +76,8 @@ import { DownloadPanel, type CopyKind } from "../DownloadPanel/DownloadPanel";
 import { DashCopyDialog } from "../DashCopyDialog/DashCopyDialog";
 import { HlsCopyDialog } from "../HlsCopyDialog/HlsCopyDialog";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
+import { ExportDialog, type ExportSource } from "../ExportDialog/ExportDialog";
+import { localFolder } from "../ExportDialog/diagnosticName";
 import { FileBrowser } from "../FileBrowser/FileBrowser";
 import { DropNotice, type Notice } from "./DropNotice";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
@@ -106,6 +112,10 @@ export interface OpenFlow {
   setInitSegment: (init: string) => Promise<void>;
   /** Choisit un fichier sans l'ouvrir (fenêtre d'ouverture en mode choix, partant de `start`). */
   pickFile: (onPick: (path: string) => void, start?: string) => void;
+  /** Affiche l'export de diagnostic de la session ouverte, même en échec ; `null` : aucune session. */
+  exportDiagnostic: (() => void) | null;
+  /** L'export de diagnostic est affiché : un dialogue d'échec lui laisse la place. */
+  diagnosing: boolean;
   /** Un dialogue de l'ouverture est affiché : l'écran derrière est inerte. */
   modal: boolean;
   /** Chemin dont l'ouverture est en cours (réponse de `open` attendue, ou session `opening`). */
@@ -218,6 +228,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const [dragging, setDragging] = useState(false);
   /** Message sur un dépôt (fichiers ignorés, dossier refusé). */
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** Export de diagnostic affiché. */
+  const [diagnostic, setDiagnostic] = useState<{ session: SessionId; source: ExportSource; folder: string | null } | null>(null);
+  /** Dernière session ouverte par cette page et son chemin : une session en échec n'en rend aucun. */
+  const lastOpened = useRef<{ id: SessionId; path: string } | null>(null);
   /** Numéro de la dernière ouverture demandée : une réponse antérieure est périmée. */
   const attempt = useRef(0);
   /** Numéro du dernier dépôt : l'état lu d'un dépôt antérieur est périmé. */
@@ -252,6 +266,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         // Une session plus récente est déjà apparue : cette réponse ne vaut plus.
         const current = store.getState().sessionId;
         if (current !== null && current > id) return;
+        lastOpened.current = { id, path: shown };
         setOpened({
           id,
           path: shown,
@@ -533,6 +548,20 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     client.call("close", { session: id }).catch((e: unknown) => console.error("close failed", e));
   };
 
+  /** Session que le moteur sait encore décrire : ni fermée, ni absente. */
+  const described = session !== null && session.state !== "idle" && session.state !== "closed";
+  const showDiagnostic = (): void => {
+    const s = store.getState();
+    if (s.sessionId === null) return;
+    const known = lastOpened.current?.id === s.sessionId ? lastOpened.current.path : null;
+    setDiagnostic({
+      session: s.sessionId,
+      // Image courante figée maintenant : celle que le dialogue nomme.
+      source: { kind: "diagnostic", ...(s.current === null ? {} : { video: s.current.video, presIdx: s.current.presIdx }) },
+      folder: localFolder(s.session?.file?.path ?? known),
+    });
+  };
+
   // Ce que devient la session ouverte par cette page.
   const mine = opened !== null && session?.session === opened.id ? session : null;
   const failure: { error: Failure; path: string; typed?: string } | null =
@@ -670,6 +699,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     closeFile,
     setInitSegment,
     pickFile,
+    exportDiagnostic: described ? showDiagnostic : null,
+    diagnosing: diagnostic !== null,
     modal,
     opening,
     dragging,
@@ -744,7 +775,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
           onCancel={() => cancelFormat(needsFormat.id)}
         />
       )}
-      {dialog === null && failure !== null && (
+      {diagnostic !== null && (
+        <ExportDialog session={diagnostic.session} source={diagnostic.source} folder={diagnostic.folder} onClose={() => setDiagnostic(null)} />
+      )}
+      {dialog === null && diagnostic === null && failure !== null && (
         <ErrorDialog
           error={failure.error}
           {...(failure.path === "" ? {} : { path: failure.path })}
@@ -756,6 +790,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
             if (failure.typed === undefined) showOpenDialog(failure.path);
             else showUrlDialog(failure.typed);
           }}
+          // Ouverture refusée : aucune session à décrire.
+          onDiagnostic={rejected === null ? showDiagnostic : null}
           onRetry={() => {
             closeFailure();
             void store.getState().reconnect();

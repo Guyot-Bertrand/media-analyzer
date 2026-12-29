@@ -465,6 +465,7 @@ function Shell(): JSX.Element {
         onOpenUrl={() => flow.showUrlDialog()}
         onOpenRecent={(path) => flow.openRecent(path)}
         onCloseFile={() => flow.closeFile()}
+        onDiagnostic={flow.exportDiagnostic}
         onSettings={openSettings}
         exportMenu={{ items: exportItems, tip: exportTip }}
         file={file === null ? null : { name: file.name, path: file.path }}

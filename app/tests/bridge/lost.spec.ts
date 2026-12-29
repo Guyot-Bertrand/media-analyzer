@@ -2,7 +2,7 @@
 // commence au milieu d'une image, et l'image 50 est perdue entière), lue par le vrai moteur. Puis tous
 // les libellés de la case, posés dans les réponses de `frames_window` : ils tiennent dans la carte la plus
 // étroite, dans les deux thèmes et les deux langues.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FrameItem, LostPicture } from "@contract";
@@ -144,6 +144,80 @@ test("a cut capture shows its lost and degraded pictures", async ({ app }) => {
   await page.keyboard.press("ArrowLeft");
   await expect(card(page, 50)).toHaveAttribute("aria-selected", "true");
   await expect(card(page, 50)).toBeFocused();
+});
+
+/** Le dialogue `box` tient dans la fenêtre, sans texte qui en sorte ni bouton passé à la ligne. */
+async function fits(page: Page, box: Locator): Promise<void> {
+  const b = await box.boundingBox();
+  const size = page.viewportSize();
+  if (b === null || size === null) throw new Error("dialogue sans boîte");
+  expect(b.y).toBeGreaterThanOrEqual(0);
+  expect(b.y + b.height).toBeLessThanOrEqual(size.height);
+  expect(await box.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const tops = await box.locator(".button").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+}
+
+test("the lost picture is exported as a diagnostic, without the name of the file", async ({ app }) => {
+  covers("DIAG.EXPORT.01", "DIAG.PRIV.01");
+  const { page } = app;
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await app.openPath(cut);
+  await goto(page, 50);
+  await expect(card(page, 50).getByTestId("thumb-lost")).toHaveText("Perdue");
+  const dialog = page.getByTestId("export-dialog");
+  for (const [n, name] of ["diagnostic.txt", "diagnostic-2.txt"].entries()) {
+    await page.getByRole("button", { name: n === 0 ? "Fichier" : "Aide", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Exporter un diagnostic…" }).click();
+    await expect(dialog.getByTestId("export-scope")).toContainText("Image 50");
+    await expect(dialog.getByTestId("export-path")).toHaveValue(join(dir, name));
+    await fits(page, dialog);
+    await dialog.getByTestId("export-start").click();
+    await expect(dialog).toHaveAttribute("data-state", "done");
+    await dialog.getByTestId("export-close").click();
+    const text = readFileSync(join(dir, name), "utf8");
+    expect(text).toContain("Diagnostic de Media Analyzer");
+    expect(text).toContain("file=dossier-1/fichier-1");
+    expect(text).toMatch(/^packet=0 /m);
+    expect(text).toMatch(/picture=50 video=256 /);
+    expect(text).not.toContain("capture.ts");
+    expect(text).not.toContain(dir);
+  }
+});
+
+test("a file that fails to open is exported from its error dialog", async ({ app }) => {
+  covers("DIAG.EXPORT.01");
+  const { page } = app;
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const bad = join(dir, "sub");
+  mkdirSync(bad);
+  writeFileSync(join(bad, "notes.ts"), "Ceci est un texte, pas un flux de transport.\n".repeat(64));
+  const failure = page.getByRole("alertdialog");
+  // Les trois actions tiennent sur une ligne dans les deux langues ; le français reste pour la suite.
+  for (const lang of ["en", "fr"]) {
+    await page.locator(".sb-lang-button", { hasText: lang.toUpperCase() }).click();
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    await page.getByTestId("toolbar-open").click();
+    await page.getByTestId("open-path").fill(join(bad, "notes.ts"));
+    await page.getByTestId("open-path").press("Enter");
+    await expect(failure).toContainText(lang === "fr" ? "Format non pris en charge" : "Format not supported");
+    await fits(page, failure);
+    if (lang === "en") await failure.getByRole("button", { name: "Close" }).click();
+  }
+  await failure.getByRole("button", { name: "Exporter un diagnostic…" }).click();
+  const dialog = page.getByTestId("export-dialog");
+  await expect(failure).toHaveCount(0);
+  await expect(dialog.getByTestId("export-scope")).toContainText("Aucune image choisie");
+  await expect(dialog.getByTestId("export-path")).toHaveValue(join(bad, "diagnostic.txt"));
+  await dialog.getByTestId("export-start").click();
+  await expect(dialog).toHaveAttribute("data-state", "done");
+  const text = readFileSync(join(bad, "diagnostic.txt"), "utf8");
+  expect(text).toContain("state=failed");
+  expect(text).not.toContain("notes");
+  await page.keyboard.press("Escape");
+  await expect(failure).toBeVisible();
+  await failure.getByRole("button", { name: "Fermer" }).click();
+  await expect(page.getByTestId("welcome")).toBeVisible();
 });
 
 /** Pose un voyant sur la case, comme si un message la visait. */

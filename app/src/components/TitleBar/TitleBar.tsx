@@ -6,7 +6,8 @@
 // vignettes ; réglages (fenêtre des réglages) ; « Exporter la vue » ouvre un menu (contenu de la vue,
 // structure, données de l'image) préparé par la coque, inactif avec sa raison quand rien n'est à
 // exporter ; « Récents » ouvre la liste des fichiers récents de l'accueil dans un panneau ;
-// menus Analyse (lancer, interrompre) et Aide (raccourcis, version).
+// menus Analyse (lancer, interrompre) et Aide (raccourcis, version) ; « Exporter un diagnostic… » aux menus
+// Fichier et Aide, inactif avec sa raison sans fichier ouvert.
 import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useQuit } from "../../store/context";
@@ -93,6 +94,7 @@ export function TitleBar({
   navigation,
   onSettings,
   exportMenu,
+  onDiagnostic = null,
 }: {
   compact: boolean;
   hidden: PanelHidden;
@@ -121,12 +123,21 @@ export function TitleBar({
    * l'infobulle dit pourquoi. Absent : inactif, aucun fichier ouvert.
    */
   exportMenu?: { items: MenuItem[]; tip: string };
+  /** Export de diagnostic ; `null` : aucune session à décrire. */
+  onDiagnostic?: (() => void) | null;
 }): JSX.Element {
   const t = useT();
   const foreground = useApp((s) => s.hostInfo?.mode === "foreground" || s.hostInfo?.mode === "window");
   const quit = useQuit();
   const analysis = useAnalysisMenu();
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
+  const diagnostic: MenuItem = {
+    id: "diagnostic",
+    label: t("menu-diagnostic"),
+    tip: t(onDiagnostic === null ? "menu-diagnostic-none-tip" : "menu-diagnostic-tip"),
+    disabled: onDiagnostic === null,
+    run: () => onDiagnostic?.(),
+  };
   // Ordre des maquettes et des raccourcis : structure, rapport, données.
   const panels: PanelId[] = ["structure", "report", "data"];
 
@@ -154,6 +165,7 @@ export function TitleBar({
               ...(file === null || opening !== null
                 ? []
                 : [{ id: "close", label: t("menu-file-close"), tip: t("menu-file-close-tip"), run: onCloseFile }]),
+              diagnostic,
               ...(foreground ? [{ id: "quit", label: t("menu-file-quit"), tip: t("menu-file-quit-tip"), run: quit }] : []),
             ]}
           />
@@ -171,7 +183,7 @@ export function TitleBar({
           />
           <Menu label={t("menu-analysis")} tip={t("menu-analysis-tip")} items={analysis.items} />
           {analysis.failure !== null && <ErrorDialog error={analysis.failure} onClose={analysis.dismissFailure} />}
-          <HelpMenu />
+          <HelpMenu diagnostic={diagnostic} />
         </nav>
         <div className="titlebar-spacer" />
         {opening !== null ? (

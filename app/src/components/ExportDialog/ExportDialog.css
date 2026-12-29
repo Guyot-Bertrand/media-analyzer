@@ -17,6 +17,10 @@
   line-height: var(--lh-ui);
 }
 
+.export-dialog:focus {
+  outline: none;
+}
+
 .export-title {
   font-size: 14px;
   line-height: 20px;
@@ -26,6 +30,14 @@
 .export-scope,
 .export-label {
   color: var(--text-2);
+}
+
+.export-diagnostic {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0 0 0 18px;
 }
 
 .export-path {
