@@ -444,6 +444,7 @@ describe("syntax tab with the sheet", () => {
       t.on("report_counts", (r) => ({ type: "ready", session: r.session, value: { errors: 0, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
       t.on("report_page", (r) => ({ type: "ready", session: r.session, value: { rows: [], total: 0, first_row: 0, runs: [0, 1] } }));
       t.on("timing_view", (r) => ({ type: "ready", session: r.session, value: syntheticTimingView({ video: r.video, verdict: "ok", episodes: [], episodes_total: 0, buffers: { type: "done" }, buffers_wait: null }) }));
+      t.on("analyses", (r) => ({ session: r.session, value: { analyses: [], timings: [{ video: SYNTHETIC_VIDEO, job: 4 }] } }));
       const view = show(t, { report: true });
       // Fiche lue.
       await screen.findByTestId("sheet-sequence");

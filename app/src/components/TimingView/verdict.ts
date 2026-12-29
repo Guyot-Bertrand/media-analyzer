@@ -30,6 +30,64 @@ function noDrift(view: TimingView): TimingReason | null {
   return own.some((c) => c.available) ? null : (own.find((c) => c.reason !== null)?.reason ?? null);
 }
 
+/** Ce que les réglages coupent. */
+const offText = ({ rules }: TimingView, t: Translate): string[] => [
+  ...(rules.timing ? [] : [t("timing-rules-timing-off")]),
+  ...(rules.buffer ? [] : [t("timing-rules-buffer-off")]),
+  ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : []),
+];
+
+/** Buffers sans jugement : la cause, et où agir. */
+function buffersLeft({ buffers, buffers_rules, buffers_wait, rules }: TimingView, t: Translate): string[] {
+  if (!rules.buffer) return [];
+  switch (buffers.type) {
+    case "off":
+      return [t(buffers_wait === "index_incomplete" ? "report-buffers-index" : "report-buffers-off")];
+    case "waiting":
+      return [t("report-buffers-waiting")];
+    case "running":
+      return [t("report-buffers-running")];
+    case "cancelled":
+      return [t("report-buffers-cancelled", { percent: buffers.percent })];
+    case "failed":
+      return [t("report-buffers-failed", { percent: buffers.percent })];
+    default:
+      return buffers_rules == null ? [] : [t("report-buffers-rules")];
+  }
+}
+
+/**
+ * Ce qu'une vue qui n'est pas verte laisse sans jugement, en phrases qui se lisent hors de l'onglet : la cause, puis
+ * où agir. `rewritten` : fichier réécrit depuis son ouverture. Vide : seuls des défauts l'empêchent d'être verte.
+ */
+export function leftText(view: TimingView, rewritten: boolean, t: Translate): string {
+  if (rewritten) return t("report-timing-stale");
+  const { timing, rules } = view;
+  switch (timing.type) {
+    case "off":
+      return t(view.timing_wait === "index_incomplete" ? "report-timing-index" : "report-timing-off");
+    case "waiting":
+      return t("timing-pass-waiting");
+    case "running":
+      return t("report-timing-running");
+    case "cancelled":
+      return t("report-timing-cancelled", { percent: timing.percent });
+    case "failed":
+      return t("report-timing-failed", { percent: timing.percent });
+    default:
+  }
+  if (!rules.timing && !rules.buffer) return t("timing-rules-off");
+  const missing = rules.timing ? noDrift(view) : null;
+  const gaps = gapsText(view.unjudged, t);
+  const out = [
+    ...(missing === null ? [] : [t("timing-unmeasured", { why: whyText(missing, t) })]),
+    ...(gaps === null ? [] : [t("report-timing-gaps", { gaps })]),
+    ...offText(view, t),
+    ...buffersLeft(view, t),
+  ];
+  return out.length === 0 && view.episodes_total === 0 ? t("report-timing-unjudged") : out.join(" ");
+}
+
 /** La même conclusion, en texte, qui ne nomme que ce qui a été jugé ; `notes` : ce qui n'est pas jugé sans rien changer au verdict. */
 export function summary(view: TimingView, l: UiLocale, t: Translate): { led: LedState; text: string; notes: string[] } {
   const led = timingLed(view);
@@ -38,11 +96,7 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
   const gaps = gapsText(view.unjudged, t);
   const { rules } = view;
   /** Ce que les réglages coupent, qu'il y ait des défauts ou non. */
-  const off = [
-    ...(rules.timing ? [] : [t("timing-rules-timing-off")]),
-    ...(rules.buffer ? [] : [t("timing-rules-buffer-off")]),
-    ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : []),
-  ];
+  const off = offText(view, t);
   if (view.episodes.length > 0) return { led, text: off.length === 0 ? (gaps ?? "") : [...(gaps === null ? [] : [`${gaps}.`]), ...off].join(" "), notes };
   if (!rules.timing && !rules.buffer) return { led, text: t("timing-rules-off"), notes: [] };
   const { buffers } = view;

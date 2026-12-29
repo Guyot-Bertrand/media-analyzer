@@ -3334,7 +3334,21 @@ report-check-others-cancelled = { $done ->
    *[other] Contrôle interrompu : { $done } vidéos sur { $total } contrôlées.
 }
 report-empty-gaps = Pas tout jugé : { $gaps }.
-report-empty-timing = Timing et buffers : { $said }
+report-timing-off = Timing et buffers pas encore analysés : l'onglet Timing permet de lancer leur analyse.
+report-timing-index = Timing et buffers pas analysés : l'indexation s'est arrêtée avant la fin. Rouvrez le contenu pour l'indexer en entier.
+report-timing-stale = Timing et buffers pas jugés : le fichier a été réécrit depuis son ouverture, rouvrez-le pour l'analyser à nouveau.
+report-timing-running = Analyse de timing en cours : ses défauts arriveront ici.
+report-timing-cancelled = Analyse de timing interrompue à { $percent } % : l'onglet Timing permet de la relancer.
+report-timing-failed = Analyse de timing en échec à { $percent } % : l'onglet Timing en donne la raison et permet de la relancer.
+report-timing-gaps = Timing et buffers : { $gaps }.
+report-timing-unjudged = Timing et buffers : rien n'a pu être jugé.
+report-buffers-off = Buffers pas encore contrôlés : l'onglet Timing permet de les contrôler.
+report-buffers-index = Buffers pas contrôlés : l'indexation s'est arrêtée avant la fin. Rouvrez le contenu pour l'indexer en entier.
+report-buffers-waiting = Contrôle des buffers en attente : il démarre seul, après les analyses en cours.
+report-buffers-running = Contrôle des buffers en cours : ses défauts arriveront ici.
+report-buffers-cancelled = Contrôle des buffers interrompu à { $percent } % : l'onglet Timing permet de le relancer.
+report-buffers-failed = Contrôle des buffers en échec à { $percent } % : l'onglet Timing en donne la raison et permet de le relancer.
+report-buffers-rules = Les règles ont changé dans les réglages depuis le contrôle des buffers : l'onglet Timing permet de le relancer.
 report-empty-timing-one = Seule la vidéo choisie est comptée ici : chaque vidéo a son verdict dans l'onglet Timing.
 report-timing-unplaced = Ce message n'a pas de place sur le graphe : il ne cite ni image, ni défaut listé. L'onglet Timing est ouvert sur sa vidéo.
 

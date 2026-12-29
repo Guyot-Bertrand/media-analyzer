@@ -1,5 +1,5 @@
 // Le rapport et l'onglet Timing (UI.TIMING.07, RPT.HINT.01) : sous-familles, piste, « Voir dans Timing ».
-import type { ReportRow, TimingView } from "@contract";
+import type { Analyses, AnalysisWait, ReportRow, TimingView } from "@contract";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type AppState, timingOf } from "../../store/app";
@@ -26,11 +26,12 @@ const defect = (row: number, over: Partial<ReportRow> = {}): ReportRow =>
     ...over,
   });
 
-function open(rows: ReportRow[], locale: "fr" | "en" = "fr", state: Partial<AppState> = {}, view: Partial<TimingView> = {}) {
+function open(rows: ReportRow[], locale: "fr" | "en" = "fr", state: Partial<AppState> = {}, view: Partial<TimingView> = {}, analyses: Analyses = { analyses: [], timings: [{ video: SYNTHETIC_VIDEO, job: 4 }] }) {
   const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: rows.length, row: (r) => rows[r] as ReportRow }) });
   // Deux défauts à la même image : le message dit lequel.
   const episodes = [syntheticEpisode({ first_idx: 7, message: 50 }), syntheticEpisode({ first_idx: 7, message: 1 })];
   transport.on("timing_view", (r) => ({ type: "ready", session: r.session, value: syntheticTimingView({ video: r.video, episodes, ...view }) }));
+  transport.on("analyses", (r) => ({ session: r.session, value: analyses }));
   const shown = renderWithApp(<ReportTable />, { transport, locale, state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: null }, current: { video: SYNTHETIC_VIDEO, presIdx: 3 }, ...state } });
   fireEvent.click(screen.getByTestId("report-group"));
   return { ...shown, transport };
@@ -87,27 +88,64 @@ describe("timing in the report", () => {
     expect(store.getState().viewRequest?.tab).toBe("timing");
   });
 
+  const emptyLed = (): string | undefined => screen.getByTestId("report-empty").querySelector<HTMLElement>(".led")?.dataset["state"];
+  const NONE: Partial<TimingView> = { verdict: "ok", episodes: [], episodes_total: 0 };
+  const DONE: Partial<TimingView> = { ...NONE, buffers: { type: "done" }, buffers_wait: null };
+  /** Rapport vide d'un contenu de `videos` vidéos ; `launched` : l'analyse de timing a déjà été demandée. */
+  function empty(view: Partial<TimingView>, { videos = 1, launched = true, wait = null as AnalysisWait | null } = {}) {
+    const session = syntheticReadySession(1);
+    const [video] = session.file?.videos ?? [];
+    const many = session.file === null || video === undefined ? {} : { session: { ...session, file: { ...session.file, videos: Array.from({ length: videos }, () => video) } } };
+    return open([], "fr", many, view, {
+      analyses: [{ kind: "timing", available: true, current: null, auto: launched, wait }],
+      ...(launched ? { timings: [{ video: SYNTHETIC_VIDEO, job: 4 }] } : {}),
+    });
+  }
+
   test("an empty report is green only once timing and buffers are judged", async () => {
     covers("UI.TIMING.01");
-    const none: Partial<TimingView> = { verdict: "ok", episodes: [], episodes_total: 0 };
-    const led = (): string | undefined => screen.getByTestId("report-empty").querySelector<HTMLElement>(".led")?.dataset["state"];
-    const state = (videos: number): Partial<AppState> => {
-      const session = syntheticReadySession(1);
-      const [video] = session.file?.videos ?? [];
-      return session.file === null || video === undefined ? {} : { session: { ...session, file: { ...session.file, videos: Array.from({ length: videos }, () => video) } } };
-    };
-    const first = open([], "fr", state(1), { ...none, buffers: { type: "done" }, buffers_wait: null });
+    const first = empty(DONE);
     await screen.findByTestId("report-empty");
-    await waitFor(() => expect(led()).toBe("ok"));
+    await waitFor(() => expect(emptyLed()).toBe("ok"));
     first.unmount();
+    // Chaque phrase dit la cause et, s'il y a quelque chose à faire, où ; elle se lit seule.
     for (const [videos, view, said] of [
-      [1, { ...none }, "Buffers non contrôlés"],
-      [1, { ...none, timing: { type: "running", percent: 3 }, verdict: "pending" }, "Analyse pas terminée"],
-      [2, { ...none, buffers: { type: "done" }, buffers_wait: null }, "la vidéo choisie"],
+      [1, NONE, "Buffers pas encore contrôlés : l'onglet Timing permet de les contrôler."],
+      [1, { ...NONE, buffers: { type: "waiting" }, buffers_wait: null }, "Contrôle des buffers en attente"],
+      [1, { ...NONE, buffers: { type: "running", percent: 3 }, buffers_wait: null }, "Contrôle des buffers en cours"],
+      [1, { ...NONE, buffers: { type: "cancelled", percent: 40 }, buffers_wait: null }, "Contrôle des buffers interrompu à 40 % : l'onglet Timing permet de le relancer."],
+      [1, { ...NONE, buffers: { type: "failed", percent: 40 }, buffers_wait: null }, "Contrôle des buffers en échec à 40 % : l'onglet Timing en donne la raison"],
+      [1, { ...DONE, buffers_rules: { timing: true, buffer: false } }, "Les règles ont changé dans les réglages depuis le contrôle des buffers"],
+      [1, { ...NONE, timing: { type: "waiting" }, verdict: "pending" }, "L'analyse de timing démarre seule"],
+      [1, { ...NONE, timing: { type: "running", percent: 3 }, verdict: "pending" }, "Analyse de timing en cours"],
+      [1, { ...NONE, timing: { type: "cancelled", percent: 30 }, verdict: "pending" }, "Analyse de timing interrompue à 30 % : l'onglet Timing permet de la relancer."],
+      [1, { ...NONE, timing: { type: "failed", percent: 30 }, verdict: "pending" }, "Analyse de timing en échec à 30 % : l'onglet Timing en donne la raison"],
+      [1, { ...DONE, stale: true }, "rouvrez-le"],
+      [1, { ...DONE, rules: { threshold_ms: 40, timing: false, buffer: true } }, "Les règles de timing sont coupées dans les réglages."],
+      [1, { ...DONE, verdict: "not_applicable" }, "Timing et buffers : rien n'a pu être jugé."],
+      [2, DONE, "Seule la vidéo choisie"],
     ] as [number, Partial<TimingView>, string][]) {
-      const { unmount } = open([], "fr", state(videos), view);
+      const { unmount } = empty(view, { videos });
       await waitFor(() => expect(plain(screen.getByTestId("report-empty").textContent)).toContain(said));
-      expect(led()).toBe("info");
+      expect(emptyLed()).toBe("info");
+      // Jamais une phrase entière après un deux-points.
+      expect(plain(screen.getByTestId("report-empty").textContent)).not.toMatch(/ : (Aucun|Buffers|Analyse|Contrôle|Le |Les )/);
+      unmount();
+    }
+  });
+
+  test("an empty report never starts the timing analysis left on demand, and says where to start it", async () => {
+    covers("UI.TIMING.01");
+    for (const [wait, said] of [
+      ["on_demand", "Timing et buffers pas encore analysés : l'onglet Timing permet de lancer leur analyse."],
+      ["remote_media", "Timing et buffers pas encore analysés : l'onglet Timing permet de lancer leur analyse."],
+      ["index_incomplete", "Timing et buffers pas analysés : l'indexation s'est arrêtée avant la fin."],
+    ] as [AnalysisWait, string][]) {
+      const { transport, unmount } = empty(DONE, { launched: false, wait });
+      await waitFor(() => expect(plain(screen.getByTestId("report-empty").textContent)).toContain(said));
+      expect(emptyLed()).toBe("info");
+      // Lire cette vue lancerait l'analyse.
+      expect(transport.calls.filter((c) => c.method === "timing_view")).toEqual([]);
       unmount();
     }
   });

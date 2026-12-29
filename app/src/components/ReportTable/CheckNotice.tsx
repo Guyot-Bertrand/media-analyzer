@@ -2,14 +2,15 @@
 // la raison et « Lancer le contrôle ». Vaut pour la vidéo choisie, puis pour les autres vidéos si la passe s'est
 // arrêtée avant elles. En attente de son tour ou en cours, l'en-tête du rapport le dit déjà.
 import type { JSX } from "react";
-import { useLocale, useT } from "../../i18n/I18nProvider";
+import { useAnalyses } from "../../hooks/useAnalyses";
+import { useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { EmptyState } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { useTimingView } from "../TimingView/useTiming";
-import { summary } from "../TimingView/verdict";
-import { type CheckView, allJudged, changedRules, checkOfJob, gapsOf, isJudged, isStale } from "../VideoSheet/check";
+import { leftText, timingLed } from "../TimingView/verdict";
+import { type CheckView, allJudged, changedRules, checkOfJob, gapsOf, isJudged, isRewritten, isStale } from "../VideoSheet/check";
 import { CheckActions, useCheck, useCheckText } from "../VideoSheet/SheetBanner";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 import { gapsText } from "../VideoSheet/why";
@@ -61,20 +62,28 @@ export function CheckNotice(): JSX.Element | null {
 
 /**
  * Ce que l'analyse de timing et la passe des buffers laissent sans jugement ; `null` : rien. La passe ne suit que la
- * vidéo choisie : avec plusieurs, les autres ne sont jamais tenues pour jugées.
+ * vidéo choisie : avec plusieurs, les autres ne sont jamais tenues pour jugées. Lire `timing_view` lance l'analyse qui
+ * attend une demande : elle n'est lue que si celle de cette vidéo est déjà demandée (`Analyses::timings`).
  */
 function useTimingGap(several: boolean): { clean: boolean; text: string | null } {
   const t = useT();
-  const l = useLocale() === "en" ? "en" : "fr";
   const session = useApp((x) => (x.session?.state === "ready" ? x.sessionId : null));
   const videos = useApp((x) => x.session?.file?.videos.length ?? 0);
   const video = useApp((x) => x.selection.video ?? x.current?.video ?? null);
-  const { view } = useTimingView(session, video, { progress: false });
+  const analyses = useAnalyses(session);
+  const mine = analyses?.timings?.find((x) => x.video === video)?.job;
+  const rewritten = useApp((x) => mine !== undefined && isRewritten(x.jobs[mine] ?? null));
+  const { view } = useTimingView(session, mine === undefined ? null : video, { progress: false });
   if (videos === 0) return { clean: true, text: null };
+  const one = several ? [t("report-empty-timing-one")] : [];
+  if (analyses !== null && mine === undefined) {
+    const wait = analyses.analyses.find((a) => a.kind === "timing")?.wait;
+    return { clean: false, text: [t(wait === "index_incomplete" ? "report-timing-index" : "report-timing-off"), ...one].join(" ") };
+  }
   if (view === null) return { clean: false, text: null };
-  const { led, text } = summary(view, l, t);
-  if (led !== "ok") return { clean: false, text: t("report-empty-timing", { said: [text, ...(several ? [t("report-empty-timing-one")] : [])].filter((x) => x !== "").join(" ") }) };
-  return several ? { clean: false, text: t("report-empty-timing", { said: t("report-empty-timing-one") }) } : { clean: true, text: null };
+  const clean = timingLed(view) === "ok";
+  const said = [...(clean ? [] : [leftText(view, view.stale || rewritten, t)]), ...one].filter((x) => x !== "");
+  return { clean: clean && !several, text: said.length === 0 ? null : said.join(" ") };
 }
 
 /** Rapport vide : « aucun message » n'y vaut « conforme » qu'une fois toutes les vidéos contrôlées, lues et jugées en entier. */

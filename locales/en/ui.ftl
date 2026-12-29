@@ -3331,7 +3331,21 @@ report-check-others-cancelled = { $done ->
    *[other] Check interrupted: { $done } videos of { $total } checked.
 }
 report-empty-gaps = Not everything was judged: { $gaps }.
-report-empty-timing = Timing and buffers: { $said }
+report-timing-off = Timing and buffers not analyzed yet: the Timing tab can launch their analysis.
+report-timing-index = Timing and buffers not analyzed: indexing stopped before the end. Open the content again to index it fully.
+report-timing-stale = Timing and buffers not judged: the file was rewritten since it was opened, open it again to analyze it.
+report-timing-running = Timing analysis running: its defects will appear here.
+report-timing-cancelled = Timing analysis stopped at { $percent }%: the Timing tab can launch it again.
+report-timing-failed = Timing analysis failed at { $percent }%: the Timing tab gives the reason and can launch it again.
+report-timing-gaps = Timing and buffers: { $gaps }.
+report-timing-unjudged = Timing and buffers: nothing could be judged.
+report-buffers-off = Buffers not checked yet: the Timing tab can check them.
+report-buffers-index = Buffers not checked: indexing stopped before the end. Open the content again to index it fully.
+report-buffers-waiting = Buffer check waiting: it starts by itself, after the running analyses.
+report-buffers-running = Buffer check running: its defects will appear here.
+report-buffers-cancelled = Buffer check stopped at { $percent }%: the Timing tab can launch it again.
+report-buffers-failed = Buffer check failed at { $percent }%: the Timing tab gives the reason and can launch it again.
+report-buffers-rules = The rules changed in the settings since the buffer check: the Timing tab can launch it again.
 report-empty-timing-one = Only the chosen video counts here: each video has its verdict in the Timing tab.
 report-timing-unplaced = This message has no place on the graph: it names neither a picture nor a listed defect. The Timing tab is open on its video.
 

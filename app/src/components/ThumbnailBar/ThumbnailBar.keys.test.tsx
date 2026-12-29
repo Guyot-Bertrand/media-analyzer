@@ -1,7 +1,9 @@
 // Frappes de navigation gardées (cibles pas encore connues), F8 enchaînés et focus après « Aller à ».
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { goToFrame } from "../../store/goto";
 import { registerVideoFocus } from "../../store/videoFocus";
+import { SYNTHETIC_VIDEO } from "../../test/fixtures/syntheticEngine";
 import { syntheticIssueRow, syntheticNavEngine } from "../../test/fixtures/syntheticNav";
 import { card, cards, currentPres, mockBarWidth, renderBar } from "../../test/fixtures/thumbnailBar";
 
@@ -295,5 +297,27 @@ describe("goto focus", () => {
     await act(() => Promise.resolve(waiting[0]?.()));
     await settle();
     expect(input).toHaveValue("20");
+  });
+});
+
+describe("a stream other than the video chosen in the tree", () => {
+  beforeEach(mockBarWidth);
+  afterEach(() => vi.restoreAllMocks());
+
+  test("arrows and thumbnails move the picture, never the selection", async () => {
+    const { store } = renderBar(syntheticNavEngine(), 5);
+    const audio = { video: null, pid: 0x0101 };
+    act(() => store.setState({ selection: audio }));
+    await waitFor(() => expect(cards().length).toBeGreaterThan(0));
+    press("ArrowRight");
+    await waitFor(() => expect(currentPres(store)).toBe(6));
+    expect(store.getState().selection).toEqual(audio);
+    fireEvent.click(card(8));
+    await waitFor(() => expect(currentPres(store)).toBe(8));
+    expect(store.getState().selection).toEqual(audio);
+    // Vue Transport, débit, segments : le même chemin.
+    act(() => goToFrame(store.getState(), 9, SYNTHETIC_VIDEO));
+    expect(currentPres(store)).toBe(9);
+    expect(store.getState().selection).toEqual(audio);
   });
 });
