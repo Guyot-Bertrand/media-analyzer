@@ -80,7 +80,8 @@ const bands = (): string[] => screen.queryAllByTestId(/^timing-band-(?!name-)/).
 /** Graphe d'une bande, une fois ses courbes lues. */
 async function plotOf(id: string): Promise<FakePlot> {
   const find = (): FakePlot | undefined => FakePlot.live().find((p) => p.target.closest(`[data-testid="timing-band-${id}"]`) !== null);
-  await waitFor(() => expect(find()?.data[0].length ?? 0).toBeGreaterThan(0));
+  // Délai large : 300 marques prennent près d'une demi-seconde à vide, plus d'une sous la charge de la suite.
+  await waitFor(() => expect(find()?.data[0].length ?? 0).toBeGreaterThan(0), { timeout: 4000 });
   return find() as FakePlot;
 }
 const ticks = (p: FakePlot): string[] => {
