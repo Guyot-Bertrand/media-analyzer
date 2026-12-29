@@ -2209,6 +2209,86 @@ fn loss_between_a_cut_field_and_the_next_one() {
     }
 }
 
+/// Coupe dans le 1er champ, puis paquet perdu ou embrouillé dans le 2e, après son début de tranche : la perte
+/// ne se cache pas sous le début de la capture.
+#[covers("LOST.PIC.02")]
+#[test]
+fn loss_in_the_field_after_the_cut_is_damage() {
+    let ts = paired_fields(60);
+    let map = picture_map(&ts, VIDEO_PID);
+    for k in [1, 12, 20] {
+        let p = &map[k].packets;
+        let second = (1..p.len())
+            .find(|&i| ts[p[i] as usize * 188 + 1] & 0x40 != 0)
+            .unwrap();
+        // Au milieu du 2e champ, ou son dernier paquet.
+        for at in [p[second + 1], p[p.len() - 1]] {
+            let mut hidden = ts.clone();
+            scramble(&mut hidden, &[at]);
+            assert_ne!(hidden, ts);
+            for (case, ts) in [("perdu", amputated(&ts, &[at])), ("embrouillé", hidden)] {
+                let what = format!("image {k}, paquet {at} {case}");
+                let (_, got, sink) = indexed(cut_before(&ts, p[2]));
+                assert_eq!(got[0].au.integrity, Integrity::Damaged, "{what}");
+                assert!(got[0].au.damaged && lost(&got).is_empty(), "{what}");
+                assert_eq!(got.len(), map.len() - k, "{what}");
+                assert_eq!(said(&sink, HEAD).len(), 1, "{what}");
+            }
+        }
+    }
+}
+
+/// Octets parasites dans la tête, que le compteur de la vidéo traverse sans saut : aucune image n'est dite
+/// manquante.
+#[covers("LOST.PIC.02", "LOST.PIC.03")]
+#[test]
+fn junk_in_the_head_loses_no_picture() {
+    let ts = load("h264_720p_recovery");
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
+    let p = &map[k].packets;
+    let half = p.len() / 2;
+    // Bourrage devant : la recherche du format ne doit pas commencer après les octets parasites.
+    let mut whole = ma_ts::testutil::packet(0x1FFF, false, 0, None, &[]).repeat(20);
+    whole.extend(cut_before(&ts, p[half]));
+    let lead = whole.len() as u64 / 188 - (ts.len() as u64 / 188 - p[half]);
+    // Au milieu de la tête, puis juste devant l'image suivante.
+    for at in [p[half + 2], map[k + 1].packets[0]] {
+        let at = (at - p[half] + lead) as usize * 188;
+        let mut junk = whole.clone();
+        junk.splice(at..at, [0x11; 100]);
+        let (_, got, sink) = indexed(junk);
+        assert!(sink.messages.iter().any(|m| m.id == "ts-resync"));
+        let why = (LostWhy::CaptureStart, p.len() - half);
+        let head = assert_head(&got, &sink, why, &map[k + 1..], "octets parasites");
+        assert_eq!(head.au.dts_estimated, None);
+    }
+}
+
+/// Un paquet de la tête envoyé trois fois : rien n'est perdu, la tête va jusqu'au premier PES.
+#[covers("LOST.PIC.02", "LOST.PIC.03")]
+#[test]
+fn repeated_packet_in_the_head_loses_nothing() {
+    let ts = load("h264_720p_recovery");
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
+    let p = &map[k].packets;
+    let half = p.len() / 2;
+    // Au milieu de la tête, son 1er paquet, son dernier.
+    for at in [p[half + 1], p[half], p[p.len() - 1]] {
+        let mut again = ts.clone();
+        let from = at as usize * 188;
+        let copies = ts[from..from + 188].repeat(2);
+        again.splice(from..from, copies);
+        assert_eq!(again.len(), ts.len() + 2 * 188);
+        let (_, got, sink) = indexed(cut_before(&again, p[half]));
+        // La 3e copie compte dans les octets, comme au milieu d'un flux.
+        let why = (LostWhy::CaptureStart, p.len() - half + 1);
+        let head = assert_head(&got, &sink, why, &map[k + 1..], "paquet répété");
+        assert_eq!(head.au.dts_estimated, Some(map[k].dts));
+    }
+}
+
 /// La tête a les mêmes instants, que l'index soit publié à chaque paquet ou seulement à la fin.
 #[covers("LOST.PIC.02")]
 #[test]

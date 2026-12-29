@@ -220,7 +220,7 @@ pub(crate) struct CutHead {
     pub(crate) head: Head,
     /// Des paquets embrouillés avant le premier PES : d'autres images peuvent être illisibles.
     pub(crate) unreadable: bool,
-    /// Une perte avant le premier PES.
+    /// Une perte sur le PID de la vidéo, avant le premier PES.
     pub(crate) loss: Option<HeadLoss>,
 }
 
@@ -858,16 +858,9 @@ impl Gate {
         };
         let (from, to) = (cut.head.offset, first.start.packet_offset);
         let between = |at: u64| at > from && at <= to;
-        if cut.loss.is_none()
-            && let Some(&(offset, packet)) = self.losses.iter().find(|l| between(l.0))
-        {
-            cut.loss = Some(HeadLoss {
-                offset,
-                packet,
-                packets: None,
-                tail: None,
-            });
-        }
+        // Le flux a perdu des octets, mais le compteur de la vidéo est continu : rien ne dit qu'une image
+        // manque.
+        let doubt = self.losses.iter().any(|l| between(l.0));
         let parity = first_parity(&aus);
         if is_field(first) && parity.is_none() && more {
             return None;
@@ -880,7 +873,7 @@ impl Gate {
             mate: second(first),
             soft: self.soft.iter().any(|&s| between(s)),
         };
-        if cut.loss.is_some() || cut.unreadable || out.mate {
+        if cut.loss.is_some() || cut.unreadable || doubt || out.mate {
             return Some(out);
         }
         // DTS des images qui se suivent sans rien qui les sépare, tête comprise.

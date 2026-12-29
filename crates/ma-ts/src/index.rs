@@ -1979,7 +1979,9 @@ impl ResolvedAu {
                 packets,
             })
         };
-        match (self.start_lost, self.first_cut) {
+        // Ce qui manque au 2e champ lui-même ne se cache pas sous la raison du 1er.
+        let own = self.loss.is_some() || self.hole.is_some() || self.unreadable;
+        match (self.start_lost, self.first_cut.filter(|_| !own)) {
             (Some(why), _) => start(why, self.lost_packets),
             (None, Some(why)) => start(why, None),
             (None, None) => received(damaged),

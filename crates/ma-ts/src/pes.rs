@@ -462,7 +462,10 @@ impl PesAssembler {
                         .param("expected", Param::UInt(u64::from((last + 1) & 0x0F)))
                         .param("got", Param::UInt(u64::from(h.cc))),
                 );
-                self.lose(true);
+                // Dans la tête, où toute perte ferait une entrée, une répétition n'en est pas une.
+                if self.started || !repeated {
+                    self.lose(true);
+                }
                 // Paquet répété plus d'une fois : il ne compte aucune perte.
                 let n = h.cc.wrapping_sub(last + 1) & 0x0F;
                 if !repeated {
