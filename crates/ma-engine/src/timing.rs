@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ma_core::{AxisTime, Worst};
+use ma_core::{AxisTime, STAMP_TOLERANCE, Worst};
 use ma_io::IoError;
 use ma_open::{CheckError, MediaFile, TimingAnalysis, TimingOptions};
 use ma_store::{
@@ -1362,6 +1362,7 @@ pub(crate) fn picture(
         dts_derived: p.dts_derived,
         margin: p.margin,
         margin_reason: p.why.map(|w| reason(w.code())).or_else(missing),
+        late: p.why.is_none() && p.margin.is_some_and(|m| m < -i64::from(STAMP_TOLERANCE)),
         pes: p.pes,
         size: p.size,
         at,

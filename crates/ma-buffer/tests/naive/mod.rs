@@ -38,6 +38,9 @@ pub struct Result {
     pub eb: Vec<(i64, u64)>,
     /// Triées.
     pub faults: Vec<Fault>,
+    /// (image, octets de TB, MB et EB à son retrait), pour celles retirées à leur instant de décodage. TB : juste
+    /// avant cet instant. MB et EB : cet instant compris ; l'octet qui attend une place dans EB est dans MB.
+    pub held: Vec<(u32, [u64; 3])>,
 }
 
 fn i(v: usize) -> i128 {
@@ -82,6 +85,7 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
 
     // TB : tous les octets ; MB : en-têtes PES et charge.
     let mut tb_exits: Vec<i128> = Vec::new();
+    let mut tb_in: Vec<i128> = Vec::new();
     let mut tb_start = -NEVER;
     let mut payload_at = Vec::new(); // entrée dans TB
     let mut payload_in = Vec::new(); // entrée dans MB
@@ -101,6 +105,7 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
             }
             let exit = t.max(last + tau_x);
             tb_exits.push(exit);
+            tb_in.push(t);
             longest = longest.max(exit - tb_start);
             let held = present(&tb_exits, t + tb_wait);
             peak = peak.max(held);
@@ -239,6 +244,17 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
                 let v = i64::try_from(sure).unwrap();
                 out.faults.push(("buf-eb-overflow", au.decode_idx, v));
             }
+        }
+        if au.judged && t == i128::from(au.removal) * s {
+            let both = tb_in.iter().zip(&tb_exits);
+            let tb = u(both.filter(|(e, x)| **e < t && t <= **x).count());
+            let mut passed = entered(t);
+            if let Transfer::Leak { .. } = p.transfer {
+                passed = passed.min(gone + eb);
+            }
+            let mb = items.iter().filter(|it| it.0 <= t && it.1 >= passed);
+            let mb = u(mb.count());
+            out.held.push((au.decode_idx, [tb, mb, u(inside)]));
         }
         out.eb.push((tick(t), u(inside)));
         out.eb

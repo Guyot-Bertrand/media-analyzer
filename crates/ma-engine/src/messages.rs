@@ -491,6 +491,11 @@ pub(crate) const EXPORT_TIMING_UNJUDGED: MsgDef = MsgDef {
     id: "export-timing-unjudged",
     params: &["part", "video", "rules", "count", "why"],
 };
+/// Nom d'une règle de timing ou de buffer, sans verdict ; `rule` : son identifiant.
+pub(crate) const EXPORT_TIMING_RULE: MsgDef = MsgDef {
+    id: "export-timing-rule",
+    params: &["rule"],
+};
 /// Défaut dont le rapport n'a pas gardé le message.
 pub(crate) const EXPORT_TIMING_MUTED: MsgDef = MsgDef {
     id: "export-timing-muted",
@@ -1321,6 +1326,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_TIMING_MISSING,
     EXPORT_TIMING_CURVE,
     EXPORT_TIMING_UNJUDGED,
+    EXPORT_TIMING_RULE,
     EXPORT_TIMING_MUTED,
     EXPORT_TIMING_WHY,
     EXPORT_HINT,

@@ -1396,6 +1396,9 @@ packet = 27598
 
 # PCR (TS.TR2.PCRREP.01, PCRDIS.01, PCRACC.01) sur 0x100 : un PCR retiré ; +11 ticks ; +16 ticks ; +500 ms sur ce PCR
 # et les suivants ; −200 ms de même ; +1 s annoncé ; un paquet porteur de PCR retiré.
+# Rien ne décale les PTS ni les DTS : après +1 s, tout annoncé qu'il soit, chaque image arrive environ 620 ms après son
+# décodage. Deux `buf-late` (images 300 et suivantes, en deux épisodes : la perte à 14,1 s les sépare) sont donc vrais ;
+# les « rien » ci-dessous ne parlent que du TR 101 290.
 [[file]]
 name = "tr_pcr"
 file = "tr_pcr.ts"

@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::steps::Steps;
+use crate::steps::{Steps, div};
 use crate::wire::{Wire, wire};
 use crate::{Tolerance, Transfer, TstdParams};
 
@@ -34,7 +34,44 @@ wire!(Batch {
     judged
 });
 
+/// Dernier paquet passé par TB : ses `n` octets, et la sortie du dernier d'avant lui.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Passing {
+    pub arrive: Steps,
+    pub queued: Steps,
+    pub n: u64,
+    pub before: i128,
+}
+wire!(Passing {
+    arrive,
+    queued,
+    n,
+    before
+});
+
+impl Passing {
+    /// Octets dans TB juste avant l'instant `t`, qui n'est pas avant le premier du paquet ; `rx` : durée d'un octet.
+    pub(crate) fn held(&self, t: i128, rx: i128) -> u64 {
+        let old = match self.before - t {
+            left if left < 0 => 0,
+            _ if rx == 0 => 1,
+            left => u64::try_from(div(left, rx))
+                .unwrap_or(u64::MAX)
+                .saturating_add(1),
+        };
+        let entered = self.arrive.count(t - 1).min(self.n);
+        old.saturating_add(entered - self.queued.count(t - 1).min(entered))
+    }
+}
+
 impl Batch {
+    /// Octets entrés dans MB jusqu'à l'instant `t` compris, parmi ceux du paquet d'avant `to`.
+    pub(crate) fn entered(&self, t: i128, to: u64) -> u64 {
+        let first = self.end - self.payload - self.header;
+        let n = self.queued.count(t).min(self.direct.count(t));
+        n.clamp(first, to.max(first)) - first
+    }
+
     pub(crate) fn at(&self, i: u64) -> i128 {
         self.queued.at(i).max(self.direct.at(i))
     }
@@ -160,6 +197,7 @@ pub(crate) struct State {
     pub tb_exit: i128,
     pub tb_since: i128,
     pub tb_doubt: bool,
+    pub passing: Option<Passing>,
 
     /// Octets de charge reçus.
     pub received: u64,
@@ -173,6 +211,8 @@ pub(crate) struct State {
     /// Paquets encore dans TB, puis celui qui entre dans MB.
     pub coming: VecDeque<Batch>,
     pub entering: Option<Entering>,
+    /// Dernier paquet entré dans MB, et [`State::entered`] avant lui.
+    pub newest: Option<(Batch, u64)>,
     pub counts: VecDeque<Count>,
     /// Plus grande occupation comptée pour le paquet en cours.
     pub peak: u64,
@@ -219,6 +259,7 @@ wire!(State {
     tb_exit,
     tb_since,
     tb_doubt,
+    passing,
     received,
     trusted,
     recent,
@@ -226,6 +267,7 @@ wire!(State {
     au_first,
     coming,
     entering,
+    newest,
     counts,
     peak,
     mb,
@@ -273,6 +315,7 @@ impl State {
             tb_exit: -FAR,
             tb_since: 0,
             tb_doubt: false,
+            passing: None,
             received: 0,
             trusted: 0,
             recent: VecDeque::new(),
@@ -280,6 +323,7 @@ impl State {
             au_first: None,
             coming: VecDeque::new(),
             entering: None,
+            newest: None,
             counts: VecDeque::new(),
             peak: 0,
             mb: VecDeque::new(),
@@ -308,7 +352,7 @@ impl State {
 }
 
 /// À augmenter dès que l'état change de forme ou de sens.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 wire!(TstdParams {
     tb_bytes,

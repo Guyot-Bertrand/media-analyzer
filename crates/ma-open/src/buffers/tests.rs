@@ -322,6 +322,88 @@ fn removals_match_the_fine_windows() {
     }
 }
 
+/// Remplissages de `id` au retrait de chaque image de toute la vidéo.
+fn levels(media: &dyn MediaFile, id: CurveId) -> Vec<Option<u64>> {
+    let a = media.buffers_analysis().unwrap();
+    let video = media.videos()[0].id;
+    let run = analysed(&a, media, video);
+    let all = removed(&a, run, video, &[id], (0, i64::MAX));
+    all.iter().map(|r| r.levels[0]).collect()
+}
+
+/// Horloge du fichier à 0,1 ‰ de celle du HRD : les retraits du CPB tombent quelques ticks avant ou après
+/// l'instant de leur image, et le remplissage reste celui d'avant le retrait.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn a_cpb_level_is_never_the_one_after_the_removal() {
+    let bytes = std::fs::read(corpus_file("h264_hrd_cbr_mp4")).unwrap();
+    let nal = CurveId::Cpb {
+        vcl: false,
+        index: 0,
+    };
+    let want = levels(open(&corpus_file("h264_hrd_cbr_mp4")).as_ref(), nal);
+    assert!(want.iter().flatten().count() > 50);
+    let at = bytes.windows(4).position(|w| w == b"mdhd").unwrap();
+    // Version 0 : type, version et drapeaux, deux dates, puis l'échelle de temps.
+    assert_eq!(bytes[at + 4], 0);
+    let scale = u32::from_be_bytes(bytes[at + 16..at + 20].try_into().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    for by in [1, -1] {
+        let off = i32::try_from(scale / 10_000).unwrap().max(1) * by;
+        let mut bytes = bytes.clone();
+        bytes[at + 16..at + 20].copy_from_slice(&scale.strict_add_signed(off).to_be_bytes());
+        let path = dir.path().join(format!("t{by}.mp4"));
+        std::fs::write(&path, bytes).unwrap();
+        let got = levels(open(&path).as_ref(), nal);
+        let wrong = got.iter().zip(&want).filter(|(g, w)| g != w).count();
+        assert_eq!((got.len(), wrong), (want.len(), 0), "{by}");
+    }
+}
+
+/// Une image abîmée n'a pas été simulée : aucun niveau, ni entre ceux de ses voisines, ni 0 en fin de flux.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn a_damaged_picture_has_no_level() {
+    let mut unit = intra();
+    unit.extend([0x55; 400]);
+    let bad = [100, 101, 198, 199];
+    let aus = (0..200_i64)
+        .map(|i| TestAu {
+            bytes: unit.clone(),
+            pts: 90_000 + i * 3_600,
+            dts: None,
+            stamps: StampFlags::PTS.with(StampFlags::OWN_PES),
+        })
+        .collect();
+    let made = TstdMux::constant(500_000).video(Codec::Mpeg2, aus);
+    // Le deuxième paquet de chacune se perd.
+    let (mut picture, mut rank) = (-1, 0);
+    let mut kept = Vec::new();
+    for p in made.build().0.chunks(188) {
+        if u16::from_be_bytes([p[1] & 0x1F, p[2]]) == VIDEO_PID {
+            let starts = p[1] & 0x40 != 0;
+            picture += i32::from(starts);
+            rank = if starts { 0 } else { rank + 1 };
+            if rank == 1 && bad.contains(&picture) {
+                continue;
+            }
+        }
+        kept.extend(p);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.ts");
+    std::fs::write(&path, kept).unwrap();
+    let media = open(&path);
+    for id in [CurveId::Tb, CurveId::Mb, CurveId::Eb] {
+        let got = levels(media.as_ref(), id);
+        assert_eq!(got.len(), 200, "{id:?}");
+        for (i, level) in (0..).zip(&got) {
+            assert!(level.is_none() || !bad.contains(&i), "{id:?} {i} {level:?}");
+        }
+        assert!(got.iter().flatten().count() > 150, "{id:?}");
+    }
+}
+
 /// Qui n'écoute plus arrête la simulation, sans erreur.
 #[test]
 #[covers("EXP.TIMING.01")]

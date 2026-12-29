@@ -1451,7 +1451,7 @@ buf-late = Image arrivée trop tard : le dernier octet de l'image { $picture } 
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Le buffer du décodeur (EB) n'a pas l'image entière à temps : elle peut être sautée ou figée ({ $clause }).
-buf-late-hint = Le délai du multiplexeur est peut-être trop court, ou le débit du transport insuffisant pendant une pointe de débit de la vidéo. Augmenter l'un ou l'autre, ou réduire les pointes à l'encodage, pourrait suffire.
+buf-late-hint = Le délai du multiplexeur est peut-être trop court, ou le débit du transport insuffisant pendant une pointe de débit de la vidéo. Augmenter l'un ou l'autre, ou réduire les pointes à l'encodage, pourrait suffire. Si le retard commence à un saut d'horloge (PCR), même signalé, les horodatages (PTS et DTS) n'ont peut-être pas suivi ce saut : les recaler sur la nouvelle horloge.
 buf-tb-overflow = Débordement du buffer de transport (TB) : { $worst } octets pour { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
@@ -1676,8 +1676,8 @@ export-timing-pass = { $pass ->
 }
 export-timing-stale = Fichier réécrit depuis son ouverture{ $video } : les résultats de timing et de buffers ne valent plus. Le rouvrir pour l'analyser à nouveau.
 export-timing-rules = { $part ->
-    [timing] Règles de timing coupées dans les réglages
-    [buffer] Règles de buffer coupées dans les réglages
+    [timing] Règles de timing coupées dans les réglages{ $video }
+    [buffer] Règles de buffer coupées dans les réglages{ $video }
     [threshold] Seuil de dérive à 0{ $video } : marge basse, écart à la cadence et écart audio/vidéo pas contrôlés
    *[changed] Règles changées depuis le contrôle des buffers{ $video } : ses défauts sont ceux des anciennes règles
 }
@@ -1702,6 +1702,41 @@ export-timing-unjudged = { $part ->
     [one] { $count } image non jugée
    *[other] { $count } images non jugées
 } ({ $why })
+export-timing-rule = { $rule ->
+    [tim-margin-low] Marge avant décodage sous le seuil
+    [tim-pts-before-dts] Affichage prévu avant le décodage (PTS avant DTS)
+    [tim-dts-not-increasing] Instants de décodage (DTS) qui n'avancent pas
+    [tim-dts-without-pts] DTS écrit sans PTS
+    [tim-dts-redundant] DTS écrit alors qu'il est égal au PTS
+    [tim-pts-missing] PTS absent là où il est attendu
+    [tim-cadence-drift] Écart progressif à la cadence
+    [tim-cadence-step] Saut de PTS
+    [tim-av-drift] Écart audio/vidéo qui change
+    [buf-late] Image arrivée après son instant de décodage (DTS)
+    [buf-tb-overflow] Débordement du buffer de transport (TB)
+    [buf-mb-overflow] Débordement du buffer de multiplexage (MB)
+    [buf-eb-overflow] Débordement du buffer de la vidéo (EB)
+    [buf-eb-underflow] Image incomplète dans le buffer de la vidéo (EB) à son décodage
+    [buf-mb-underflow] Données absentes du buffer de multiplexage (MB)
+    [buf-tb-not-empty] Buffer de transport (TB) jamais vide pendant plus d'une seconde
+    [buf-mb-not-empty] Buffer de multiplexage (MB) jamais vide pendant plus d'une seconde
+    [buf-delay] Séjour trop long dans les buffers
+    [buf-au-too-large] Image plus grosse que le buffer de la vidéo (EB)
+    [buf-cpb-overflow] CPB déclaré en débordement
+    [buf-cpb-underflow] CPB déclaré en assèchement
+    [buf-cpb-initial-delay] Délai initial du CPB incohérent
+    [buf-cpb-initial-range] Délai initial du CPB hors limites
+    [buf-cpb-initial-alt-range] Délai initial alternatif du CPB hors limites
+    [tim-hrd-dts] DTS en désaccord avec le HRD
+    [tim-hrd-pts] PTS en désaccord avec le HRD
+    [tim-hrd-output] Sortie irrégulière selon le HRD
+    [buf-estimated-underflow] Buffer estimé vide trop tôt
+    [buf-dpb-overflow] Trop d'images à garder dans le DPB
+    [buf-vbv-overflow] VBV en débordement
+    [buf-vbv-underflow] VBV en assèchement
+    [buf-vbv-rate] Débit d'entrée du VBV trop élevé
+   *[other] { $rule }
+}
 export-timing-muted = Au-delà du seuil de sourdine : compté, pas listé au rapport ({ $rule })
 export-hint = Piste possible : { $hint }
 export-col-start = Début

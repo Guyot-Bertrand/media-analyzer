@@ -233,7 +233,9 @@ impl Dpb {
         let long_idx = self.mark(p.refs);
         self.purge(horizon);
         let t = clamp(now.div_euclid(HRD_UNITS));
-        out.level(Buf::Dpb, t, self.s.frames.len() as u64);
+        let held = self.s.frames.len() as u64;
+        out.held(Buf::Dpb, p.decode_idx, Some(held));
+        out.level(Buf::Dpb, t, held);
         self.store(p, long_idx, (now, output, horizon), t, out);
         out.level(Buf::Dpb, t, self.s.frames.len() as u64);
         if self.s.frames.len() > MAX_KEPT {

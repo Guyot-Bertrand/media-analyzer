@@ -42,7 +42,7 @@ pub struct PictureRow {
     pub kind: PictureType,
     /// Instant de décodage sur l'axe commun.
     pub t: i64,
-    /// Arrivée de son dernier octet.
+    /// Arrivée de son dernier octet, et sa marge : `None` si elles ne sont qu'estimées.
     pub arrival: Option<i64>,
     /// Son PTS, si elle ne porte pas de DTS.
     pub dts: Option<i64>,
@@ -993,18 +993,21 @@ impl Dates<'_> {
         proven(low, margin(first, stamp), p.pair)
     }
 
-    /// Horodatages et arrivée de `p`, dont la marge `value` vient d'être lue.
+    /// Horodatages et arrivée de `p`, dont la marge `value` vient d'être lue. Une arrivée que les PCR ne fixent
+    /// pas (après le dernier, à travers une perte ou un saut) n'est pas rendue, ni la marge qui en vient : rien ici
+    /// ne dirait qu'elles sont estimées.
     fn picture(&mut self, p: &Pic, t: AxisTime, value: Option<i64>) -> PictureRow {
         let near = to_ticks(p.dts.unwrap_or(p.pts), p.time_base);
-        let arrival = match (value, p.end, &mut self.map) {
-            (Some(margin), ..) => Some(near.saturating_sub(margin)),
-            (None, Some(end), Some(map)) => {
-                let at = map.arrival(end.packet, 187);
-                let stamp = p.dts.unwrap_or(p.pts);
-                at.map(|at| near.saturating_sub(margin(at.1, stamp)))
-            }
+        let at = match (p.end, &mut self.map) {
+            (Some(end), Some(map)) => map.arrival(end.packet, 187),
             _ => None,
         };
+        let at = at.filter(|at| at.2 == Certainty::Exact);
+        let value = value.filter(|_| at.is_some());
+        let arrival = at.map(|at| {
+            let late = value.unwrap_or_else(|| margin(at.1, p.dts.unwrap_or(p.pts)));
+            near.saturating_sub(late)
+        });
         // Dans le repère de l'index, que [`Reader`] a raccordé.
         let own = to_ticks(p.joined, p.time_base);
         let carried = p.stamps.is_none_or(StampFlags::pts);
@@ -1015,7 +1018,7 @@ impl Dates<'_> {
             arrival: arrival.map(|t| t.saturating_sub(own)),
             dts: p.dts.map(|t| to_ticks(t - p.joined, p.time_base)),
             pts: carried.then(|| to_ticks(p.pts - p.joined, p.time_base)),
-            margin: None,
+            margin: value,
             cadence: None,
             av: None,
         }
@@ -1310,7 +1313,6 @@ impl Output<'_> {
         let au = &row.au;
         if let Some(picture) = row.picture {
             self.rows.push(PictureRow {
-                margin: row.margin,
                 cadence: row.cadence.map(|c| c.0),
                 av: row.av.map(|c| c.0),
                 ..picture

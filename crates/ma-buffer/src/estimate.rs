@@ -107,6 +107,7 @@ impl EstimatedCpb {
             }
         };
         let fill = fill.saturating_add(rate.saturating_mul(step)).min(size);
+        out.held(Buf::Estimated, decode_idx, Some(bytes(fill)));
         out.level(Buf::Estimated, removal, bytes(fill));
         let fill = fill.saturating_sub(i128::from(bits) * BIT);
         out.level(Buf::Estimated, removal, bytes(fill));

@@ -230,9 +230,7 @@ impl BuffersAnalysis {
         }
         let mut window = Window::new(from, to.0 - 1);
         window.removals = Some(Removals::new(curves, each));
-        // Le premier retrait se lit aussi sur le point d'avant.
-        let start = from.saturating_sub(TICKS_PER_SECOND).max(0);
-        let done = self.resimulate(run, video, (window, start, ReadLane::Analysis), cancel);
+        let done = self.resimulate(run, video, (window, from, ReadLane::Analysis), cancel);
         done.map(|_| ())
     }
 

@@ -10,8 +10,7 @@ use ma_buffer::{
     Assumptions, Buf, CpbParams, DpbClock, HrdTest, Sink, Transfer, TstdParams, VbvParams,
 };
 use ma_core::{
-    At, AxisTime, Codec, Episode, EpisodeRule, EpisodeTracker, MAX_EPISODES, Message,
-    TICKS_PER_SECOND, UnjudgedWhy,
+    At, AxisTime, Codec, Episode, EpisodeRule, EpisodeTracker, MAX_EPISODES, Message, UnjudgedWhy,
 };
 use ma_store::{
     CurveAssumptions, CurveBlock, CurveBuilder, CurveId, CurveInfoRow, CurveLimit, CurveStats,
@@ -36,6 +35,8 @@ pub(super) struct Spot {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Event {
     Level(Buf, i64, u64),
+    /// [`Sink::held`], d'une image.
+    Held(Buf, u32, Option<u64>),
     Fault(&'static EpisodeRule, u32, i64, i64),
     Unjudged(UnjudgedWhy, u32),
 }
@@ -47,6 +48,10 @@ pub(super) struct Tap(pub Vec<Event>, Arc<AtomicBool>);
 impl Sink for Tap {
     fn level(&mut self, buf: Buf, t: i64, bytes: u64) {
         self.0.push(Event::Level(buf, t, bytes));
+    }
+
+    fn held(&mut self, buf: Buf, decode_idx: u32, bytes: Option<u64>) {
+        self.0.push(Event::Held(buf, decode_idx, bytes));
     }
 
     fn fault(&mut self, rule: &'static EpisodeRule, decode_idx: u32, t: i64, value: i64) {
@@ -263,56 +268,22 @@ struct Tally {
     left: BTreeMap<&'static str, Left>,
 }
 
-/// Trou d'une courbe au-delà duquel rien ne relie ses deux points.
-const MAX_GAP: i64 = TICKS_PER_SECOND;
 /// Retraits envoyés ensemble.
 const REMOVALS: usize = 256;
 /// Retraits en attente au plus : bien plus que les images du plus long séjour admis.
 const MAX_WAITING: usize = 1 << 13;
 
-/// Point d'une courbe, et son tronçon.
-type Dot = (i64, u64, u32);
-
-/// Une courbe, lue à l'instant de chaque retrait.
-#[derive(Debug)]
-struct Gauge {
-    id: CurveId,
-    /// Points depuis le dernier d'avant l'image en cours : un modèle peut être en avance sur elle.
-    dots: VecDeque<Dot>,
-    /// Instant du dernier point oublié : jusque-là, celui d'avant un retrait n'est plus connu.
-    lost: Option<i64>,
-    /// Retraits qu'aucun point n'a encore atteints : leur rang dans [`Removals::rows`].
-    waiting: usize,
-}
-
-impl Gauge {
-    fn forget(&mut self) {
-        let t = self.dots.pop_front().map(|d| d.0);
-        self.lost = self.lost.max(t);
-    }
-
-    /// Remplissage en `t`, entre deux points de suite : juste avant la marche qui a lieu à cet instant.
-    fn between(before: Option<&Dot>, after: Dot, t: i64) -> Option<u64> {
-        if after.0 == t {
-            return Some(after.1);
-        }
-        let b = before.filter(|b| b.2 == after.2 && b.0 < t && after.0 - b.0 <= MAX_GAP)?;
-        let (from, to) = (i128::from(b.1), i128::from(after.1));
-        let (part, whole) = (i128::from(t - b.0), i128::from(after.0 - b.0));
-        u64::try_from(from + (to - from) * part / whole).ok()
-    }
-}
-
-/// Remplissage de chaque courbe au retrait de chaque image, au fil de la simulation. La mémoire est bornée quoi que
-/// dise le fichier : au plafond, un niveau reste inconnu.
+/// Remplissage de chaque courbe au retrait de chaque image, tel que son modèle le donne ([`Sink::held`]) : une image
+/// dont il ne dit rien n'en a pas. La mémoire est bornée quoi que dise le fichier : au plafond, un niveau reste
+/// inconnu.
 #[derive(Debug)]
 pub(super) struct Removals {
-    gauges: Vec<Gauge>,
-    /// Images pas encore envoyées.
+    /// Chaque courbe, et la première image dont son modèle peut encore parler.
+    gauges: Vec<(CurveId, u32)>,
+    /// Images pas encore envoyées, en ordre de décodage.
     rows: VecDeque<Removal>,
     to: SyncSender<Vec<Removal>>,
-    /// Plafonds des points gardés, toutes courbes réunies, et des images en attente.
-    max_dots: usize,
+    /// Plafond des images en attente.
     max_rows: usize,
     /// Plus personne ne les attend.
     pub gone: bool,
@@ -320,50 +291,26 @@ pub(super) struct Removals {
 
 impl Removals {
     pub(super) fn new(curves: &[CurveId], to: SyncSender<Vec<Removal>>) -> Removals {
-        let gauge = |&id| Gauge {
-            id,
-            dots: VecDeque::new(),
-            lost: None,
-            waiting: 0,
-        };
         Removals {
-            gauges: curves.iter().map(gauge).collect(),
+            gauges: curves.iter().map(|&id| (id, 0)).collect(),
             rows: VecDeque::new(),
             to,
-            max_dots: MAX_FINE_POINTS,
             max_rows: MAX_WAITING,
             gone: false,
         }
     }
 
-    /// `end` : fin de la fenêtre, comprise.
-    fn push(&mut self, id: CurveId, dot: Dot, end: i64) {
-        let Some(i) = self.gauges.iter().position(|g| g.id == id) else {
+    fn held(&mut self, id: CurveId, idx: u32, level: Option<u64>) {
+        let Some(i) = self.gauges.iter().position(|g| g.0 == id) else {
             return;
         };
-        let g = &mut self.gauges[i];
-        // Le premier point d'après la fenêtre suffit à toutes ses images.
-        if dot.0 > end && g.dots.back().is_some_and(|d| d.0 > end) {
+        // Du second champ d'une paire, rien : l'image est déjà partie.
+        if idx < self.gauges[i].1 {
             return;
         }
-        while let Some(row) = self.rows.get_mut(g.waiting).filter(|r| r.mark.t <= dot.0) {
-            row.levels[i] = Gauge::between(g.dots.back(), dot, row.mark.t);
-            g.waiting += 1;
-        }
-        g.dots.push_back(dot);
-        // Les images n'avancent plus alors que les octets passent : les plus vieux points s'oublient.
-        if self.gauges.iter().map(|g| g.dots.len()).sum::<usize>() > self.max_dots {
-            let longest = self.gauges.iter_mut().max_by_key(|g| g.dots.len());
-            longest.into_iter().for_each(Gauge::forget);
-        }
-    }
-
-    /// Les images suivantes sont à l'instant `t` ou après.
-    fn advance(&mut self, t: i64) {
-        for g in &mut self.gauges {
-            while g.dots.get(1).is_some_and(|d| d.0 < t) {
-                g.forget();
-            }
+        self.gauges[i].1 = idx.saturating_add(1);
+        if let Ok(row) = self.rows.binary_search_by_key(&idx, |r| r.mark.decode_idx) {
+            self.rows[row].levels[i] = level;
         }
     }
 
@@ -371,57 +318,19 @@ impl Removals {
         if self.rows.len() >= self.max_rows {
             self.send(self.rows.len());
         }
-        let mut row = Removal {
+        self.rows.push_back(Removal {
             mark,
             levels: vec![None; self.gauges.len()],
-        };
-        let rank = self.rows.len();
-        for (g, level) in self.gauges.iter_mut().zip(&mut row.levels) {
-            // Une image plus tôt attend : celle-ci aussi.
-            if g.waiting < rank {
-                continue;
-            }
-            if g.lost.is_some_and(|t| mark.t <= t) {
-                g.waiting = rank + 1;
-                continue;
-            }
-            if let Some(i) = g.dots.iter().position(|d| d.0 >= mark.t) {
-                let before = i.checked_sub(1).and_then(|b| g.dots.get(b));
-                *level = Gauge::between(before, g.dots[i], mark.t);
-                g.waiting = rank + 1;
-            }
-        }
-        self.rows.push_back(row);
+        });
     }
 
-    /// Plus aucun octet ne vient : un buffer vide à son dernier point l'est encore aux derniers retraits.
-    fn finish(&mut self) {
-        for (i, g) in self.gauges.iter().enumerate() {
-            let Some(&(end, 0, _)) = g.dots.back() else {
-                continue;
-            };
-            for row in self.rows.iter_mut().skip(g.waiting) {
-                if (end..=end + MAX_GAP).contains(&row.mark.t) {
-                    row.levels[i] = Some(0);
-                }
-            }
-        }
-    }
-
-    /// Envoie les images que toutes les courbes ont atteintes, et celles d'avant `late`, qu'aucune n'atteindra
-    /// plus ; `all` : toutes, même peu.
+    /// Envoie les images dont tous les modèles ont parlé, et celles d'avant `late`, dont aucun ne parlera plus ;
+    /// `all` : toutes, même peu.
     pub(super) fn settle(&mut self, late: i64, all: bool) {
-        if all {
-            self.finish();
-        }
-        let reached = self.gauges.iter().map(|g| g.waiting).min();
-        let reached = reached.unwrap_or(self.rows.len());
+        let next = self.gauges.iter().map(|g| g.1).min().unwrap_or(u32::MAX);
+        let told = self.rows.partition_point(|r| r.mark.decode_idx < next);
         let late = self.rows.partition_point(|r| r.mark.t < late);
-        let n = if all {
-            self.rows.len()
-        } else {
-            reached.max(late)
-        };
+        let n = if all { self.rows.len() } else { told.max(late) };
         if n == 0 || (n < REMOVALS && !all) {
             return;
         }
@@ -431,9 +340,6 @@ impl Removals {
     /// Envoie les `n` premières images ; un niveau pas encore connu reste vide.
     fn send(&mut self, n: usize) {
         let list = self.rows.drain(..n).collect();
-        for g in &mut self.gauges {
-            g.waiting = g.waiting.saturating_sub(n);
-        }
         self.gone |= self.to.send(list).is_err();
     }
 }
@@ -467,9 +373,6 @@ impl Window {
 
     /// L'image qui suit, avant ce que les modèles en disent.
     pub(super) fn picture(&mut self, mark: PictureMark) {
-        if let Some(r) = &mut self.removals {
-            r.advance(mark.t);
-        }
         if !(self.from..=self.to).contains(&mark.t) {
             return;
         }
@@ -484,9 +387,9 @@ impl Window {
         self.removals.is_none() && !self.seen.is_empty() && self.seen.iter().all(|s| s.1 > self.to)
     }
 
-    fn push(&mut self, id: CurveId, (t, value, seg): Dot) {
-        if let Some(r) = &mut self.removals {
-            return r.push(id, (t, value, seg), self.to);
+    fn push(&mut self, id: CurveId, t: i64, value: u64) {
+        if self.removals.is_some() {
+            return;
         }
         match self.seen.iter_mut().find(|s| s.0 == id) {
             Some(s) => s.1 = s.1.max(t),
@@ -662,6 +565,12 @@ impl Out {
                     let id = channel.curve(buf);
                     self.level(id, Spot { seg, axis, ..at }, value);
                 }
+                Event::Held(buf, idx, level) => {
+                    let removals = self.window.as_mut().and_then(|w| w.removals.as_mut());
+                    if let Some(r) = removals {
+                        r.held(channel.curve(buf), idx, level);
+                    }
+                }
                 Event::Fault(rule, idx, _, value) => self.fault(
                     channel,
                     rule,
@@ -689,7 +598,7 @@ impl Out {
     fn level(&mut self, id: CurveId, at: Spot, value: u64) {
         self.latest = self.latest.max(at.axis);
         if let Some(w) = &mut self.window {
-            w.push(id, (at.axis, value, at.seg));
+            w.push(id, at.axis, value);
             return;
         }
         let value = i64::try_from(value).unwrap_or(i64::MAX);
@@ -900,7 +809,7 @@ impl Out {
 mod tests {
     use std::sync::mpsc::sync_channel;
 
-    use ma_core::PictureType;
+    use ma_core::{PictureType, TICKS_PER_SECOND};
     use ma_trace::covers;
 
     use super::*;
@@ -915,12 +824,8 @@ mod tests {
         }
     }
 
-    fn held(r: &Removals) -> (usize, usize) {
-        (r.gauges.iter().map(|g| g.dots.len()).sum(), r.rows.len())
-    }
-
-    /// L'axe des images n'avance plus (DTS figés, puis reculant) et le fichier continue : ni les points ni les
-    /// images en attente ne grandissent avec lui, et rien n'est inventé.
+    /// L'axe des images n'avance plus (DTS figés, puis reculant) et le fichier continue : les images en attente ne
+    /// grandissent pas avec lui, et rien n'est inventé.
     #[test]
     #[covers("EXP.TIMING.01")]
     fn removals_are_bounded_when_the_axis_stalls() {
@@ -929,60 +834,58 @@ mod tests {
             let reader = std::thread::spawn(move || rx.into_iter().flatten().collect::<Vec<_>>());
             let mut w = Window::new(0, i64::MAX);
             let mut r = Removals::new(&[EB, CurveId::Mb], tx);
-            (r.max_dots, r.max_rows) = (1_000, 100);
+            r.max_rows = 100;
             w.removals = Some(r);
             let n = 20_000;
             for i in 0..n {
                 let t = 1_000_000 - back * i64::from(i);
                 w.picture(mark(i, t));
-                // MB n'a aucun point : ses niveaux restent inconnus.
-                w.push(EB, (2_000_000 + i64::from(i), 7, 0));
+                // MB ne dit rien : ses niveaux restent inconnus.
                 let r = w.removals.as_mut().unwrap();
+                r.held(EB, i, Some(i.into()));
                 r.settle(t - TICKS_PER_SECOND, false);
-                let (dots, rows) = held(r);
-                assert!(dots <= 1_000 && rows <= 100, "{dots} {rows}");
+                assert!(r.rows.len() <= 100, "{}", r.rows.len());
             }
             w.removals.as_mut().unwrap().settle(i64::MAX, true);
             drop(w);
             let got = reader.join().unwrap();
             assert!((0..n).eq(got.iter().map(|r| r.mark.decode_idx)), "ordre");
-            assert!(got.iter().all(|r| r.levels[1].is_none()));
-            assert!(got.iter().all(|r| r.levels[0].is_none_or(|v| v == 7)));
+            for r in &got {
+                assert_eq!(r.levels, [Some(r.mark.decode_idx.into()), None]);
+            }
         }
     }
 
-    /// Le point qui dit le remplissage avant un retrait a été oublié : inconnu, jamais celui d'après.
+    /// Chaque niveau va à son image : celle dont rien n'est dit, au milieu ou à la fin, reste sans niveau, et le
+    /// second champ d'une paire ne remplace pas le premier.
     #[test]
     #[covers("EXP.TIMING.01")]
-    fn a_forgotten_point_leaves_the_level_unknown() {
+    fn a_level_goes_to_its_own_picture() {
         let (tx, rx) = sync_channel(4);
-        let mut w = Window::new(0, i64::MAX);
-        let mut r = Removals::new(&[EB], tx);
-        r.max_dots = 2;
-        w.removals = Some(r);
-        // Retrait en 100 : 50 avant, 10 après.
-        for dot in [(0, 0, 0), (100, 50, 0), (100, 10, 0), (200, 20, 0)] {
-            w.push(EB, dot);
-        }
-        for (i, t) in [(0, 100), (1, 150), (2, 200)] {
-            w.picture(mark(i, t));
-        }
-        w.removals.as_mut().unwrap().settle(i64::MAX, true);
-        drop(w);
-        let got: Vec<_> = rx.into_iter().flatten().map(|r| r.levels[0]).collect();
-        assert_eq!(got, [None, Some(15), Some(20)]);
-    }
-
-    /// Après la fenêtre, un point suffit : la suite du fichier n'est pas gardée.
-    #[test]
-    #[covers("EXP.TIMING.01")]
-    fn points_past_the_window_are_not_kept() {
-        let (tx, _rx) = sync_channel(4);
-        let mut w = Window::new(0, 1_000);
+        let mut w = Window::new(10, i64::MAX);
         w.removals = Some(Removals::new(&[EB], tx));
-        for t in 0..5_000 {
-            w.push(EB, (t, 1, 0));
+        for i in 0..6 {
+            w.picture(mark(i, i64::from(i) * 10));
         }
-        assert_eq!(held(w.removals.as_ref().unwrap()).0, 1_002);
+        let r = w.removals.as_mut().unwrap();
+        for (idx, level) in [(0, 9), (1, 50), (1, 40), (3, 30), (9, 1)] {
+            r.held(EB, idx, Some(level));
+        }
+        r.held(EB, 4, Some(7));
+        r.settle(i64::MAX, true);
+        drop(w);
+        let got: Vec<_> = rx.into_iter().flatten().collect();
+        let got: Vec<_> = got
+            .iter()
+            .map(|r| (r.mark.decode_idx, r.levels[0]))
+            .collect();
+        let want = [
+            (1, Some(50)),
+            (2, None),
+            (3, Some(30)),
+            (4, None),
+            (5, None),
+        ];
+        assert_eq!(got, want);
     }
 }

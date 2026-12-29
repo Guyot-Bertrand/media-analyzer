@@ -19,7 +19,8 @@ use crate::messages::{
     TB_NOT_EMPTY, TB_OVERFLOW,
 };
 use crate::state::{
-    Batch, Behind, Count, Entering, FAR, Interval, Piece, Recent, Span, State, VERSION, Waiting,
+    Batch, Behind, Count, Entering, FAR, Interval, Passing, Piece, Recent, Span, State, VERSION,
+    Waiting,
 };
 use crate::steps::{Steps, busy, catch_up, div};
 use crate::wire::{Wire, open, seal};
@@ -104,6 +105,10 @@ pub trait Sink {
     /// instants depuis l'entrée du premier bit de l'image qui l'initialise. VBV : comme EB, aux instants
     /// donnés avec les images. DPB : images avant, puis avec l'image courante, à son retrait.
     fn level(&mut self, buf: Buf, t: i64, bytes: u64);
+    /// Remplissage de `buf` juste avant le retrait de l'image `decode_idx`, à son instant de décodage ; `None` :
+    /// inconnu, ainsi d'une image en retard ou sans instant sûr. En ordre de décodage pour un même buffer. Une
+    /// image dont rien n'est dit n'a pas été simulée, et seul le premier retrait d'une paire de champs compte.
+    fn held(&mut self, _buf: Buf, _decode_idx: u32, _bytes: Option<u64>) {}
     /// Faute d'une règle de [`crate::messages`] ; `value` : voir la règle.
     fn fault(&mut self, rule: &'static EpisodeRule, decode_idx: u32, t: i64, value: i64);
     /// Rien n'est jugé pour un temps à partir de cette image. `ClockBreak` et `Backlog` à chaque nouveau
@@ -318,6 +323,12 @@ impl Tstd {
             t0: arrive.t0.max(before + u.rx),
             step: u.rx,
         };
+        s.passing = Some(Passing {
+            arrive,
+            queued,
+            n,
+            before,
+        });
         let held = |exit: i128, t: i128| {
             let left = exit - t - u.tb_wait;
             if left < 0 {
@@ -601,6 +612,7 @@ impl Tstd {
             self.s.mb_doubt = false;
         }
         self.s.mb_doubt |= !batch.judged;
+        self.s.newest = Some((batch, self.s.entered));
         let size = batch.payload + batch.header;
         let first = batch.end - size;
         let end = batch.at(batch.end - 1) + self.u.mb_wait;
@@ -712,6 +724,20 @@ impl Tstd {
             out.fault(&EB_OVERFLOW, a.decode_idx, at, signed(inside));
         }
         s.sure = a.judged && a.on_time;
+        // Plus tard que son instant de décodage, ou sans instant sûr : elle part à un instant choisi par la
+        // simulation, et ce qu'il y avait alors n'est pas ce qu'elle a trouvé.
+        let exact = a.judged && t == a.due;
+        let tb = s.passing.filter(|_| exact && !s.tb_doubt);
+        out.held(Buf::Tb, a.decode_idx, tb.map(|p| p.held(t, self.u.rx)));
+        // Des octets passés aussitôt dans EB, faute d'intervalle, n'y sont peut-être pas encore.
+        let known = exact && !s.mb_doubt && s.removed >= s.unplanned;
+        let entered = s.newest.map_or(0, |(b, before)| {
+            before + b.entered(t, s.entering.map_or(b.end, |e| e.next))
+        });
+        let mb = known.then(|| entered.saturating_sub(s.left));
+        out.held(Buf::Mb, a.decode_idx, mb);
+        let eb = known.then(|| s.out.saturating_sub(s.removed));
+        out.held(Buf::Eb, a.decode_idx, eb);
         out.level(Buf::Eb, at, s.out.saturating_sub(s.removed));
         s.removed = s.removed.max(a.end.saturating_add(1));
         out.level(Buf::Eb, at, s.out.saturating_sub(s.removed));

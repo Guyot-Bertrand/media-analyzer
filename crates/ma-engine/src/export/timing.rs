@@ -492,6 +492,12 @@ impl<'a> Said<'a> {
         self.with(msg::EXPORT_TIMING_WHY, vec![("reason", reason)])
     }
 
+    /// Nom d'une règle, sans son verdict.
+    fn rule(&self, id: &str) -> String {
+        let rule = ParamValue::Text(id.to_owned());
+        self.with(msg::EXPORT_TIMING_RULE, vec![("rule", rule)])
+    }
+
     /// Une ligne par contrôle qui n'est pas fini, par règle coupée, par mesure absente et par raison de ne pas
     /// juger. `all` : aussi les images au bord d'une capture et les règles sans objet, qui ne changent rien au
     /// verdict, et les mesures absentes.
@@ -597,11 +603,12 @@ impl<'a> Said<'a> {
         by.sort_by_key(|g| g.partial);
         let line = |g: Group<'_>| {
             let part = if g.partial { "some" } else { "none" };
+            let names: Vec<_> = g.rules.iter().map(|r| self.rule(r)).collect();
             self.line(
                 msg::EXPORT_TIMING_UNJUDGED,
                 vec![
                     ("part", ParamValue::Text(part.to_owned())),
-                    ("rules", ParamValue::Text(g.rules.join(", "))),
+                    ("rules", ParamValue::Text(names.join(", "))),
                     ("count", ParamValue::UInt(g.count)),
                     ("why", ParamValue::Text(self.why(g.why))),
                 ],
@@ -698,7 +705,7 @@ fn defect(
         // Compté, mais au-delà des messages que le rapport garde.
         None => said.with(
             msg::EXPORT_TIMING_MUTED,
-            vec![("rule", ParamValue::Text(e.rule.clone()))],
+            vec![("rule", ParamValue::Text(said.rule(&e.rule)))],
         ),
     };
     let hint = said.renderer.render(&MsgRef {
@@ -734,6 +741,8 @@ fn thousandths(ticks: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ma_trace::covers;
+
     use super::*;
     use crate::api::CurveName;
 
@@ -779,6 +788,42 @@ mod tests {
                 };
                 assert_ne!(curve(code(&c)), curve("other".to_owned()), "{c:?}");
             }
+        }
+    }
+
+    /// Une règle a un nom lisible dans les deux langues, jamais son identifiant.
+    #[test]
+    #[covers("EXP.TIMING.01")]
+    fn every_rule_has_a_readable_name() {
+        // Avis sur le contrôle lui-même : ils ne jugent rien, donc ne laissent rien sans jugement.
+        let notes = ["buf-unjudged", "buf-no-hrd", "buf-hrd-no-sei"];
+        let all = ma_timing::messages::RULES.iter().copied();
+        let all = all.chain(ma_buffer::messages::all_rules());
+        let lists: Vec<_> = all.filter(|r| !notes.contains(&r.def.id)).collect();
+        assert!(lists.len() > 25, "{}", lists.len());
+        for locale in [Locale::Fr, Locale::En] {
+            let renderer = Renderer::new(locale);
+            let said = Said::new(&renderer, 256, false, true);
+            let mut seen = std::collections::BTreeSet::new();
+            for r in &lists {
+                let name = said.rule(r.def.id);
+                assert!(!name.contains(r.def.id), "{name}");
+                assert!(seen.insert(name.clone()), "{name}");
+            }
+            assert!(said.rule("buf-new").contains("buf-new"));
+        }
+    }
+
+    /// Avec plusieurs vidéos, chaque ligne nomme la sienne.
+    #[test]
+    #[covers("EXP.TIMING.01")]
+    fn every_line_names_its_video() {
+        let renderer = Renderer::new(Locale::Fr);
+        let said = Said::new(&renderer, 256, true, true);
+        for part in ["timing", "buffer", "threshold", "changed"] {
+            let part = ParamValue::Text(part.to_owned());
+            let line = said.line(msg::EXPORT_TIMING_RULES, vec![("part", part)]);
+            assert!(line.contains("PID"), "{line}");
         }
     }
 }

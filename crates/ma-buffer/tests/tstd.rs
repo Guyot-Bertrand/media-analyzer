@@ -30,9 +30,16 @@ struct Log {
     /// Périodes où MB n'est pas vide : (début, durée la plus longue annoncée).
     busy: Vec<(i64, i64)>,
     unjudged: Vec<UnjudgedWhy>,
+    /// TB, MB et EB au retrait de chaque image.
+    held: BTreeMap<u32, [Option<u64>; 3]>,
 }
 
 impl Sink for Log {
+    fn held(&mut self, buf: Buf, decode_idx: u32, bytes: Option<u64>) {
+        let at = [Buf::Tb, Buf::Mb, Buf::Eb].iter().position(|b| *b == buf);
+        self.held.entry(decode_idx).or_default()[at.unwrap()] = bytes;
+    }
+
     fn level(&mut self, buf: Buf, t: i64, bytes: u64) {
         match buf {
             Buf::Tb => self.tb.push((t, bytes)),
@@ -72,6 +79,7 @@ impl Log {
             mb: self.mb,
             eb: self.eb,
             faults: self.faults,
+            held: Vec::new(),
         }
     }
 
@@ -302,12 +310,35 @@ fn random_flow(r: &mut Rng, p: &TstdParams) -> Flow {
 /// et de ceux où aucune ne l'est.
 fn compare(kind: u64, params: impl Fn(&mut Rng) -> TstdParams) -> BTreeMap<&'static str, u32> {
     let mut seen = BTreeMap::new();
+    let mut exact = (0, 0);
     for seed in 0..1000 {
         let mut r = Rng::new(kind * 1_000_000 + seed);
         let p = params(&mut r);
         let flow = random_flow(&mut r, &p);
-        let want = naive::simulate(&p, &flow);
-        let got = run(p, &flow).result();
+        let mut want = naive::simulate(&p, &flow);
+        let log = run(p, &flow);
+        let mut known = 0;
+        for (idx, levels) in &want.held {
+            let got = log.held.get(idx).copied().unwrap_or_default();
+            known += usize::from(got.iter().all(Option::is_some));
+            for (g, w) in got.iter().zip(levels) {
+                assert!(
+                    g.is_none_or(|g| g == *w),
+                    "tirage {seed} image {idx} : {got:?} {levels:?}"
+                );
+            }
+        }
+        exact = (exact.0 + known, exact.1 + want.held.len());
+        let others = log
+            .held
+            .iter()
+            .filter(|h| want.held.iter().all(|w| w.0 != *h.0));
+        assert!(
+            others.into_iter().all(|h| *h.1 == [None; 3]),
+            "tirage {seed}"
+        );
+        want.held.clear();
+        let got = log.result();
         assert!(
             got == want,
             "tirage {seed} : {p:?}\n{:?}\n{:?}\n{:?}",
@@ -324,6 +355,7 @@ fn compare(kind: u64, params: impl Fn(&mut Rng) -> TstdParams) -> BTreeMap<&'sta
             *seen.entry(id).or_default() += 1;
         }
     }
+    assert!(exact.1 > 1000 && exact.0 == exact.1, "{exact:?}");
     seen
 }
 

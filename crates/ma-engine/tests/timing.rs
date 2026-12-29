@@ -915,6 +915,7 @@ fn picture_timing_values() {
     assert!(p.arrival_first <= p.arrival_last);
     assert!(p.size > 0 && p.pes.is_some_and(|pes| pes % 188 == 0));
     assert_eq!((p.margin_reason, p.eb_delay), (None, None));
+    assert!(!p.late);
     let frame = FrameIndex::Decode { decode_idx: 9_999 };
     assert_eq!(
         picture_of(&t, s, 9_999),
@@ -923,6 +924,25 @@ fn picture_timing_values() {
             frame
         })
     );
+}
+
+/// Après un saut de PCR que les DTS n'ont pas suivi, chaque image est en retard ; une marge qui ne se juge pas n'en
+/// accuse aucune.
+#[covers("UI.TIMING.07")]
+#[test]
+fn a_late_picture_is_said() {
+    let t = engine(|_| {});
+    let (s, _) = open_path(&t, &corpus_file("tr_pcr"));
+    let mut late = Vec::new();
+    for idx in 295..305 {
+        let p = picture_of(&t, s, idx).expect("image");
+        let behind = p
+            .margin
+            .is_some_and(|m| m < -i64::from(ma_core::STAMP_TOLERANCE));
+        assert_eq!(p.late, behind && p.margin_reason.is_none(), "{p:?}");
+        late.extend(p.late.then_some(idx));
+    }
+    assert_eq!(late, [300, 301, 302, 303, 304]);
 }
 
 /// Le détail d'un message de timing donne la clé de sa piste de solution ; les autres n'en ont pas.
@@ -2238,7 +2258,8 @@ fn text_export_says_pass_not_done() {
     checked(&t, s, video);
     for text in both(&t, s, video) {
         assert!(text.contains("Judged in part: "), "{text}");
-        assert!(text.contains("tim-"), "{text}");
+        assert!(text.contains("PTS step"), "{text}");
+        assert!(!text.contains("tim-") && !text.contains("buf-"), "{text}");
     }
 }
 

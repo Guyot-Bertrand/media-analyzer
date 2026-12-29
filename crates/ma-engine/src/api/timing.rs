@@ -586,6 +586,10 @@ pub struct PictureTiming {
     pub margin: Option<i64>,
     /// Pourquoi la marge manque, ou ne se juge pas.
     pub margin_reason: Option<TimingReason>,
+    /// L'image arrive après son décodage, au-delà de l'arrondi des horodatages, et sa marge se juge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub late: bool,
     /// Octet du fichier où commence son PES (TS).
     #[ts(type = "number | null")]
     pub pes: Option<u64>,

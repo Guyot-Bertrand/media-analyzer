@@ -1435,7 +1435,7 @@ buf-late = Picture received too late: the last byte of picture { $picture } (dec
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. The decoder buffer (EB) does not hold the whole picture in time: it may be skipped or frozen ({ $clause }).
-buf-late-hint = The multiplexer delay may be too short, or the transport bitrate too low during a video bitrate peak. Increasing either, or reducing the peaks at encoding, might be enough.
+buf-late-hint = The multiplexer delay may be too short, or the transport bitrate too low during a video bitrate peak. Increasing either, or reducing the peaks at encoding, might be enough. If the lateness starts at a clock (PCR) jump, even an announced one, the timestamps (PTS and DTS) may not have followed it: set them again on the new clock.
 buf-tb-overflow = Transport buffer (TB) overflow: { $worst } bytes for { $size }, at picture { $picture } (decoding order, from 0){ $count ->
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
@@ -1660,8 +1660,8 @@ export-timing-pass = { $pass ->
 }
 export-timing-stale = File rewritten since it was opened{ $video }: the timing and buffer results no longer hold. Open it again to analyse it.
 export-timing-rules = { $part ->
-    [timing] Timing rules turned off in the settings
-    [buffer] Buffer rules turned off in the settings
+    [timing] Timing rules turned off in the settings{ $video }
+    [buffer] Buffer rules turned off in the settings{ $video }
     [threshold] Drift threshold at 0{ $video }: low margin, cadence offset and audio/video offset not checked
    *[changed] Rules changed since the buffer check{ $video }: its defects are those of the old rules
 }
@@ -1686,6 +1686,41 @@ export-timing-unjudged = { $part ->
     [one] { $count } picture not judged
    *[other] { $count } pictures not judged
 } ({ $why })
+export-timing-rule = { $rule ->
+    [tim-margin-low] Margin before decoding below the threshold
+    [tim-pts-before-dts] Display set before decoding (PTS before DTS)
+    [tim-dts-not-increasing] Decoding times (DTS) that do not move forward
+    [tim-dts-without-pts] DTS written without PTS
+    [tim-dts-redundant] DTS written although equal to the PTS
+    [tim-pts-missing] PTS missing where it is expected
+    [tim-cadence-drift] Gradual offset from the cadence
+    [tim-cadence-step] PTS step
+    [tim-av-drift] Changing audio/video offset
+    [buf-late] Picture arrived after its decoding time (DTS)
+    [buf-tb-overflow] Transport buffer (TB) overflow
+    [buf-mb-overflow] Multiplexing buffer (MB) overflow
+    [buf-eb-overflow] Video buffer (EB) overflow
+    [buf-eb-underflow] Picture incomplete in the video buffer (EB) when decoded
+    [buf-mb-underflow] Data missing from the multiplexing buffer (MB)
+    [buf-tb-not-empty] Transport buffer (TB) never empty for more than one second
+    [buf-mb-not-empty] Multiplexing buffer (MB) never empty for more than one second
+    [buf-delay] Too much time spent in the buffers
+    [buf-au-too-large] Picture larger than the video buffer (EB)
+    [buf-cpb-overflow] Declared CPB overflow
+    [buf-cpb-underflow] Declared CPB underflow
+    [buf-cpb-initial-delay] Inconsistent CPB initial delay
+    [buf-cpb-initial-range] CPB initial delay out of range
+    [buf-cpb-initial-alt-range] Alternative CPB initial delay out of range
+    [tim-hrd-dts] DTS disagrees with the HRD
+    [tim-hrd-pts] PTS disagrees with the HRD
+    [tim-hrd-output] Uneven output according to the HRD
+    [buf-estimated-underflow] Estimated buffer empty too early
+    [buf-dpb-overflow] Too many pictures to keep in the DPB
+    [buf-vbv-overflow] VBV overflow
+    [buf-vbv-underflow] VBV underflow
+    [buf-vbv-rate] VBV input rate too high
+   *[other] { $rule }
+}
 export-timing-muted = Above the mute threshold: counted, not listed in the report ({ $rule })
 export-hint = Possible fix: { $hint }
 export-col-start = Start

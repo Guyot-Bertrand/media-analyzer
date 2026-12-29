@@ -296,6 +296,7 @@ impl Vbv {
                 out.fault(&VBV_UNDERFLOW, x.decode_idx, x.time, clamp(late));
             }
         }
+        out.held(Buf::Vbv, x.decode_idx, Some(bytes(held, den)));
         out.level(Buf::Vbv, x.time, bytes(held, den));
         out.level(Buf::Vbv, x.time, bytes(left, den));
         self.s.open = halves.map(|n| (left + n * gain).min(size));
@@ -395,6 +396,8 @@ impl Vbv {
             // Contenu juste avant le retrait ; une période plus tôt, l'arrondi ne peut plus l'expliquer.
             let (num, den) = arrived(&d.entries, r.at.min(known));
             let held = num - r.before * den;
+            let level = (r.at <= known).then(|| bytes(held, den));
+            out.held(Buf::Vbv, r.decode_idx, level);
             if r.at <= known {
                 out.level(Buf::Vbv, r.time, bytes(held, den));
                 out.level(Buf::Vbv, r.time, bytes(num - r.after * den, den));

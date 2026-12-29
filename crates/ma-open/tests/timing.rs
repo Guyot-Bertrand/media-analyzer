@@ -1545,3 +1545,41 @@ fn rows_are_the_pictures_of_the_index() {
     let stopped = timing.rows(VIDEO, None, 40, &|| true, &mut |_| true);
     assert!(stopped.is_err());
 }
+
+/// Arrivée prolongée au dernier débit connu, à travers une perte ou après le dernier PCR : l'export n'a aucun champ
+/// pour la dire estimée, il ne la donne donc pas.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn rows_have_no_estimated_arrival() {
+    let whole = || mux(plain(300, Some((25, 1)), at_25(0)));
+    let count = u64::try_from(whole().build().0.len() / 188).unwrap();
+    let cut = |lost: std::ops::Range<u64>| ts(whole().drop_packets(lost));
+    let cases = [
+        (cut(900..930), UnjudgedWhy::Loss),
+        (cut(count - 1..count), UnjudgedWhy::AfterLastPcr),
+    ];
+    for (media, why) in &cases {
+        let timing = media.media.timing_analysis().unwrap();
+        let mut rows = Vec::new();
+        timing
+            .rows(VIDEO, None, 40, &|| false, &mut |list| {
+                rows.extend(list);
+                true
+            })
+            .unwrap();
+        let (mut estimated, mut exact) = (0, 0);
+        for r in &rows {
+            let p = timing.picture_times(VIDEO, r.decode_idx, &|| false);
+            let p = p.unwrap().unwrap();
+            if p.why == Some(*why) && p.margin.is_some() {
+                assert_eq!((r.arrival, r.margin), (None, None), "{r:?}");
+                estimated += 1;
+            } else if p.why.is_none() {
+                assert_eq!((r.arrival, r.margin), (p.arrival_last, p.margin));
+                exact += usize::from(r.margin.is_some());
+            }
+            assert_eq!((r.dts, r.pts), (p.dts, p.pts), "{r:?}");
+        }
+        assert!(estimated > 0 && exact > 250, "{why:?} {estimated} {exact}");
+    }
+}

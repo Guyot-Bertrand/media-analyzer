@@ -686,8 +686,10 @@ impl Cpb {
             };
             self.s.queue.pop_front();
             let at = self.u.ticks(t);
+            let bytes = |v| u64::try_from(ceil(v, 8 * self.u.bit)).unwrap_or(u64::MAX);
+            let held = (exact && !n.vague).then(|| bytes(before));
+            out.held(Buf::Cpb, n.decode_idx, held);
             if exact {
-                let bytes = |v| u64::try_from(ceil(v, 8 * self.u.bit)).unwrap_or(u64::MAX);
                 out.level(Buf::Cpb, at, bytes(before));
                 out.level(Buf::Cpb, at, bytes(after));
             }
