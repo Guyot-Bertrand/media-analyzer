@@ -131,6 +131,7 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
       u.ctx.lineTo(left + width, y);
       u.ctx.stroke();
     };
+    const estimated = (): boolean => latest.current.curves.some((c) => c.round === true);
     const under = (u: uPlot): void => {
       const v = latest.current;
       const { left, top, width, height } = u.bbox;
@@ -148,6 +149,8 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
         u.ctx.fillRect(a, top, size, 2 * devicePixelRatio);
         u.ctx.fillRect(a, top + height - 2 * devicePixelRatio, size, 2 * devicePixelRatio);
       }
+      // Sous le trait d'une estimation, plus pâle que lui : tous deux sont pointillés, et souvent au même niveau.
+      if (estimated()) for (const limit of v.limits ?? []) horizontal(u, limit, colors["--text-3"], [8, 6]);
       horizontal(u, 0, colors["--text-2"], []);
       u.ctx.restore();
     };
@@ -156,7 +159,7 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
       u.ctx.save();
       // Par-dessus la grille : une graduation au même niveau le cacherait.
       if (v.threshold !== null) horizontal(u, v.threshold, colors["--warn"], [3, 3]);
-      for (const limit of v.limits ?? []) horizontal(u, limit, colors["--text-2"], [4, 3]);
+      if (!estimated()) for (const limit of v.limits ?? []) horizontal(u, limit, colors["--text-2"], [4, 3]);
       for (const at of v.breaks) vertical(u, at, colors["--text-2"], 1.5, [2, 2]);
       if (v.cursor !== null) vertical(u, v.cursor, colors["--accent"], 1.5, []);
       u.ctx.restore();
@@ -223,7 +226,7 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
               stroke: colors[c.color],
               // Entre le minimum et le maximum d'un point : plage teintée.
               ...(edge === "max" ? { fill: tint(colors[c.color]) } : {}),
-              width: c.dash.length === 0 ? 2 : 1.6,
+              width: c.round === true ? 2.4 : c.dash.length === 0 ? 2 : 1.6,
               dash: [...c.dash],
               ...(c.round === true ? { cap: "round" as const } : {}),
               points: { show: false },

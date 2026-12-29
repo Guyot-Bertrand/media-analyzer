@@ -3520,6 +3520,9 @@ timing-none = Aucun défaut de timing.
 timing-none-but = Aucun défaut trouvé, mais { $gaps }.
 timing-none-judged = Aucun défaut trouvé, mais rien n'a pu être jugé.
 timing-none-all = Aucun défaut de timing ni de buffer.
+timing-none-buffers = Aucun défaut de buffer.
+timing-unmeasured = Timing non mesuré : { $why }.
+timing-estimate-unjudged = CPB seulement estimé : il n'est pas jugé.
 timing-first-access = Il n'y a aucun point d'accès avant { $s } s : un décodeur ne peut pas commencer plus tôt. Les images d'avant ne sont pas jugées.
 timing-no-access = Aucune image n'est un point d'accès : rien n'indique où un décodeur peut commencer la lecture. C'est une information, sans effet sur le verdict.
 timing-no-video = Pas de vidéo
@@ -3566,6 +3569,11 @@ timing-buffers-no-band = Aucun buffer coché.
 timing-model = Modèle de buffer
 timing-model-tip = Un seul contrôle calcule tous les modèles : en changer ne relit pas le fichier.
 timing-model-missing = Modèles sans courbe ici : { $list }.
+timing-model-faulty = { $name } · en défaut
+timing-model-faults = { $n ->
+    [one] Défauts dans un autre modèle : { $list }.
+   *[other] Défauts dans d'autres modèles : { $list }.
+}
 timing-model-cpb = CPB { $hrd ->
     [nal] NAL
    *[vcl] VCL
@@ -3602,6 +3610,7 @@ timing-mark-estimated = C'est une information, d'après un buffer estimé.
 timing-mark-cpbs = Il concerne un des CPB déclarés, pas forcément celui-ci : son message dit lequel.
 timing-estimate-title = Estimé.
 timing-estimate-level = Hypothèses : { $rate } et { $size }, valeurs par défaut de son niveau ; délai de départ de { $delay } s.
+timing-estimate-named = Hypothèses : { $rate } et { $size }, valeurs par défaut de son niveau ({ $level }) ; délai de départ de { $delay } s.
 timing-estimate-declared = Hypothèses : { $rate } et { $size }, déclarés par le flux ; délai de départ de { $delay } s.
 timing-estimate-varies = Elles changent plus loin dans le flux.
 timing-estimate-pending = Les hypothèses seront connues à la fin du contrôle.

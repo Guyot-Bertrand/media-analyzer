@@ -1,9 +1,10 @@
 // Ce que l'onglet Timing conclut d'une vidéo : la LED de l'onglet et celle du panneau Défauts viennent d'ici. Jamais
 // vert tant qu'une règle, coupée ou non jugée, ou les buffers restent sans jugement.
-import type { EpisodeView, Severity, TimingView } from "@contract";
+import type { EpisodeView, Severity, TimingReason, TimingView } from "@contract";
 import type { UiLocale } from "../../i18n/locale";
 import type { LedState } from "../Led/Led";
-import { type Translate, gapsOf, gapsText, notesOf } from "./format";
+import { modelsOf } from "./buffers";
+import { type Translate, gapsOf, gapsText, notesOf, whyText } from "./format";
 
 export const SEVERITY_LEDS: Record<Severity, LedState> = { error: "err", warning: "warn", info: "info" };
 
@@ -24,7 +25,13 @@ export function timingLed(view: TimingView): LedState {
   return all && view.verdict === "ok" && view.episodes_total === 0 && !view.stale ? "ok" : "info";
 }
 
-/** La même conclusion, en texte ; `notes` : ce qui n'est pas jugé sans rien changer au verdict. */
+/** Pourquoi rien de la dérive n'est mesurable ; `null` : une courbe au moins existe. */
+function noDrift(view: TimingView): TimingReason | null {
+  const own = (["cadence", "margin", "av"] as const).flatMap((id) => view.curves.find((c) => c.id === id) ?? []);
+  return own.some((c) => c.available) ? null : (own.find((c) => c.reason !== null)?.reason ?? null);
+}
+
+/** La même conclusion, en texte, qui ne nomme que ce qui a été jugé ; `notes` : ce qui n'est pas jugé sans rien changer au verdict. */
 export function summary(view: TimingView, l: UiLocale, t: Translate): { led: LedState; text: string; notes: string[] } {
   const led = timingLed(view);
   if (view.timing.type !== "done") return { led, text: t("timing-pending"), notes: [] };
@@ -33,7 +40,14 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
   if (view.episodes.length > 0) return { led, text: gaps ?? "", notes };
   const { rules } = view;
   if (!rules.timing && !rules.buffer) return { led, text: t("timing-rules-off"), notes: [] };
+  const { buffers } = view;
+  const passOver = buffers.type === "done" && view.buffers_rules == null && !view.stale;
+  const simulated = modelsOf(view).filter((m) => m.bands.length > 0);
+  const missing = noDrift(view);
   const rest = [
+    ...(missing === null || !rules.timing ? [] : [t("timing-unmeasured", { why: whyText(missing, t) })]),
+    // Une estimation n'est jamais un verdict.
+    ...(passOver && rules.buffer && simulated.some((m) => m.estimated) ? [t("timing-estimate-unjudged")] : []),
     ...(rules.timing ? [] : [t("timing-rules-timing-off")]),
     ...(rules.buffer ? [] : [t("timing-rules-buffer-off")]),
     ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : []),
@@ -46,7 +60,11 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
     // si les règles de timing sont coupées.
     const buffersMissing = rules.timing && (view.buffers.type !== "done" || view.buffers_rules != null || view.stale);
     if (view.verdict !== "ok" && !buffersMissing) return t("timing-none-judged");
-    return t(rest.length > 0 || view.stale ? "timing-none" : "timing-none-all");
+    const timing = rules.timing && missing === null;
+    // Sans courbe déclarée, aucun buffer n'a de règle à juger.
+    const judged = passOver && rules.buffer && simulated.some((m) => !m.estimated);
+    if (judged) return t(timing ? "timing-none-all" : "timing-none-buffers");
+    return timing ? t("timing-none") : "";
   })();
-  return { led, text: [found, ...rest].join(" "), notes };
+  return { led, text: [found, ...rest].filter((x) => x !== "").join(" "), notes };
 }

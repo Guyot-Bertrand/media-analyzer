@@ -270,6 +270,11 @@ pub struct CurveInfo {
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpb: Option<CpbTest>,
+    /// Défauts de la courbe `cpb`, une fois la passe finie : un défaut de la vue ne dit pas de quel CPB il vient.
+    /// 0 : aucun n'est de celui-ci.
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faults: Option<u64>,
     /// Hypothèses d'une courbe estimée.
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

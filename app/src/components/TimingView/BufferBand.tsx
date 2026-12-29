@@ -42,7 +42,7 @@ export function BufferBand({
   chosen,
   breaks,
   marked,
-  severalCpbs,
+  cpbUnsure,
   onChoose,
   onPick,
   onZoom,
@@ -66,8 +66,8 @@ export function BufferBand({
   breaks: readonly BreakView[];
   /** Porte les repères des ruptures : une seule bande suffit. */
   marked: boolean;
-  /** Le flux déclare plusieurs CPB : un défaut ne dit pas ici lequel. */
-  severalCpbs: boolean;
+  /** Plusieurs CPB ont des défauts : on ne sait pas ici lesquels sont de celui-ci. */
+  cpbUnsure: boolean;
   onChoose: (at: number) => void;
   onPick: (t: number) => void;
   onZoom: (factor: number, at: number) => void;
@@ -100,7 +100,7 @@ export function BufferBand({
   );
   const formatValue = useCallback((v: number) => fillText(band, v, unit, l, t, true), [band, unit, l, t]);
   const limits = useMemo(() => [info.max, info.max_least].filter((x) => x != null), [info.max, info.max_least]);
-  const mine = useMemo(() => episodes.flatMap((e, at) => (isIn(e, id) ? [{ e, at }] : [])), [episodes, id]);
+  const mine = useMemo(() => episodes.flatMap((e, at) => (isIn(e, band) ? [{ e, at }] : [])), [episodes, band]);
   const zones = useMemo(
     (): ChartZone[] => mine.filter(({ e }) => overlaps(e, [from, to])).map(({ e, at }) => ({ from: e.start, to: e.end, fault: e.severity !== "info" && !info.estimated, chosen: at === chosen })),
     [mine, chosen, from, to, info.estimated],
@@ -137,7 +137,7 @@ export function BufferBand({
             ...(m.count > 1 ? [t("timing-mark-several", { n: m.count, count: String(m.count) })] : []),
             `${episodeTitle(e, threshold, t)}, ${timeText(e.start)} · ${episodeMeta(e, l, t)}.`,
             ...(info.estimated ? [t("timing-mark-estimated")] : []),
-            ...(id === "cpb" && severalCpbs ? [t("timing-mark-cpbs")] : []),
+            ...(id === "cpb" && cpbUnsure ? [t("timing-mark-cpbs")] : []),
           ].join(" ");
           return (
             <Tooltip key={m.at} content={tip}>

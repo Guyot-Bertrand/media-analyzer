@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import type { ApiError, EpisodeView, NoSlope, TimingSeriesRequest, TimingView as View } from "@contract";
+import type { ApiError, CurveInfo, EpisodeView, NoSlope, TimingSeriesRequest, TimingView as View } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
@@ -11,7 +11,7 @@ import { FakePlot } from "../../test/fixtures/fakePlot";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import { syntheticNavEngine } from "../../test/fixtures/syntheticNav";
-import { TIMING_AFTER, TIMING_BREAK, TIMING_DURATION, TIMING_EPISODES, TIMING_S, syntheticCurve, syntheticEpisode, syntheticTimingPicture, syntheticTimingSeries, syntheticTimingView, timingEngine, timingInstant } from "../../test/fixtures/syntheticTiming";
+import { TIMING_AFTER, TIMING_BREAK, TIMING_DURATION, TIMING_EPISODES, TIMING_ESTIMATED, TIMING_S, TIMING_TSTD, syntheticCurve, syntheticEpisode, syntheticTimingPicture, syntheticTimingSeries, syntheticTimingView, timingEngine, timingInstant } from "../../test/fixtures/syntheticTiming";
 import { renderWithApp } from "../../test/render";
 import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { ThumbnailBar } from "../ThumbnailBar/ThumbnailBar";
@@ -682,6 +682,46 @@ describe("states", () => {
     show(engine({ ...none, verdict: "not_applicable", buffers: { type: "cancelled", percent: 40 }, buffers_rules: { timing: true, buffer: false } }));
     await waitFor(() => expect(plain(panel("defects").textContent)).toContain("Buffers non contrôlés."));
     expect(plain(panel("defects").textContent)).not.toContain("Les règles ont changé");
+  });
+
+  describe("the conclusion names only what was judged", () => {
+    const off = (reason: CurveInfo["reason"]): CurveInfo[] => (["margin", "cadence", "av"] as const).map((id) => syntheticCurve(id, { available: false, reason, cadence: null }));
+    const done = { ...none, verdict: "ok", buffers: { type: "done" }, buffers_wait: null } satisfies Partial<View>;
+    const drift = [syntheticCurve("margin"), syntheticCurve("cadence"), syntheticCurve("av")];
+    test.each<[string, Partial<View>, string, string]>([
+      [
+        "raw stream, check over",
+        { ...done, curves: [...off("no_timestamps"), ...TIMING_ESTIMATED] },
+        "Aucun défaut de buffer. Timing non mesuré : les images n'ont pas d'horodatage. CPB seulement estimé : il n'est pas jugé.",
+        "No buffer defect. Timing not measured: the pictures have no timestamps. CPB only estimated: it is not judged.",
+      ],
+      [
+        "raw stream, before the check",
+        { ...none, verdict: "not_applicable", curves: off("no_timestamps") },
+        "Timing non mesuré : les images n'ont pas d'horodatage. Buffers non contrôlés.",
+        "Timing not measured: the pictures have no timestamps. Buffers not checked.",
+      ],
+      ["MP4", { ...done, curves: [...drift, ...TIMING_ESTIMATED] }, "Aucun défaut de timing ni de buffer. CPB seulement estimé : il n'est pas jugé.", "No timing or buffer defect. CPB only estimated: it is not judged."],
+      [
+        "MP4 whose only buffer is estimated",
+        { ...done, curves: [...drift, ...TIMING_ESTIMATED.filter((c) => c.id !== "dpb")] },
+        "Aucun défaut de timing. CPB seulement estimé : il n'est pas jugé.",
+        "No timing defect. CPB only estimated: it is not judged.",
+      ],
+      ["transport stream", { ...done, curves: [...drift, ...TIMING_TSTD] }, "Aucun défaut de timing ni de buffer.", "No timing or buffer defect."],
+    ])("%s", async (_name, view, fr, en) => {
+      covers("UI.TIMING.06");
+      // Panneau Défauts replié : la conclusion est dans son en-tête.
+      Object.assign(window, { innerWidth: 1366, innerHeight: 768 });
+      for (const [locale, text] of [
+        ["fr", fr],
+        ["en", en],
+      ] as const) {
+        const r = show(engine(view), { locale });
+        await waitFor(() => expect(plain(screen.getByTestId("timing-conclusion").textContent)).toBe(text));
+        r.unmount();
+      }
+    });
   });
 
   test("an unknown number of pictures is never written as zero", async () => {

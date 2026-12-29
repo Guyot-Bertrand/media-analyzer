@@ -1,7 +1,7 @@
 // Panneau Buffer : les bandes du modèle choisi, sur l'axe commun, ou la raison de leur absence. Une passe pas finie,
 // des règles non jugées ou coupées se disent au-dessus des courbes, avec le bouton utile ; une estimation a toujours
 // son bandeau. Fenêtre d'une seconde au plus : le détail exact, avec le numéro et le type de chaque image.
-import type { Analyses, Series, TimingSeries, TimingView } from "@contract";
+import type { Analyses, EpisodeView, Series, TimingSeries, TimingView } from "@contract";
 import type { JSX } from "react";
 import { EngineFailure } from "../../api/errors";
 import { formatInt } from "../../i18n/format";
@@ -18,7 +18,7 @@ import { EstimateBanner } from "./EstimateBanner";
 import { ModelMenu } from "./ModelMenu";
 import { Launch, Reopen, Stop } from "./PassBanner";
 import { type Span, TICKS_PER_S } from "./axis";
-import { type Band, type BufferCurve, type BufferModel, type FillUnit, BAND_TIPS, applies, bandName, bufferGaps, fillText, missingText, sizeText } from "./buffers";
+import { type Band, type BufferCurve, type BufferModel, type FillUnit, BAND_TIPS, bandName, bufferGaps, cpbUnsure, fillText, missingText, modelGaps, sizeText } from "./buffers";
 import { behindText, gapsText, partialWhy, timeText, waitText } from "./format";
 
 /** Bandes montrées, sans celles que l'utilisateur a retirées. */
@@ -33,6 +33,7 @@ const seriesOf = (s: TimingSeries | null, id: BufferCurve): Series | null => s?.
 export function BufferTools({
   models,
   shown,
+  episodes,
   hidden,
   unit,
   onModel,
@@ -41,6 +42,7 @@ export function BufferTools({
 }: {
   models: readonly BufferModel[];
   shown: BufferModel;
+  episodes: readonly EpisodeView[];
   hidden: TimingState["hidden"];
   /** Échelle voulue par l'utilisateur. */
   unit: FillUnit;
@@ -55,7 +57,7 @@ export function BufferTools({
   const pictures = shown.key === "dpb";
   return (
     <>
-      <ModelMenu models={models} shown={shown} onChoose={onModel} />
+      <ModelMenu models={models} shown={shown} episodes={episodes} onChoose={onModel} />
       {shown.bands.length > 1 &&
         shown.bands.map((b) => {
           const tip = `${t(BAND_TIPS[b.id])} ${sizeText(b, l, t)}.`;
@@ -108,7 +110,7 @@ export function BufferTools({
 }
 
 /** Remplissage dans la fenêtre : celui de la dernière bande en clair, tous dans l'infobulle. */
-export function BufferStats({ view, bands, series, unit }: { view: TimingView; bands: readonly Band[]; series: TimingSeries | null; unit: FillUnit }): JSX.Element | null {
+export function BufferStats({ view, shown, bands, series, unit }: { view: TimingView; shown: BufferModel; bands: readonly Band[]; series: TimingSeries | null; unit: FillUnit }): JSX.Element | null {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   if (bands.length === 0) return null;
@@ -118,7 +120,7 @@ export function BufferStats({ view, bands, series, unit }: { view: TimingView; b
     const [min, max] = [fillText(b, s.min, unit, l, t), fillText(b, s.max, unit, l, t)];
     const text =
       b.info.unit === "pictures" && unit === "bits" ? t("timing-fill-pictures", { name: bandName(b.id, t), min, max, n: s.max }) : t("timing-fill", { name: bandName(b.id, t), min, max });
-    return [[text, ...(s.partial ? [partialWhy(bufferGaps(view.unjudged), t)] : [])].join(" · ")];
+    return [[text, ...(s.partial ? [partialWhy(modelGaps(view.unjudged, shown), t)] : [])].join(" · ")];
   });
   const estimated = bands.some((b) => b.info.estimated);
   return (
@@ -292,7 +294,7 @@ export function BufferPanel({
   return (
     <div className="tm-graph">
       {(pass.type !== "done" || view.buffers_rules != null || view.stale) && <PassLine view={view} analyses={analyses} models={models} card={false} />}
-      {shown.estimated && <EstimateBanner assumptions={shown.bands[0]?.info.assumptions ?? null} />}
+      {shown.estimated && <EstimateBanner video={view.video} assumptions={shown.bands[0]?.info.assumptions ?? null} />}
       {(gaps !== null || !view.rules.buffer) && (
         <div className="tm-note" role="note" data-testid="timing-buffers-gaps">
           <Led state="info" size={12} label={t(LED_LABEL_IDS.info)} />
@@ -321,7 +323,7 @@ export function BufferPanel({
             chosen={chosen}
             breaks={breaks}
             marked={i === 0}
-            severalCpbs={models.filter((m) => applies(m) && m.key.startsWith("cpb:")).length > 1}
+            cpbUnsure={cpbUnsure(models)}
             onChoose={onChoose}
             onPick={onPick}
             onZoom={onZoom}

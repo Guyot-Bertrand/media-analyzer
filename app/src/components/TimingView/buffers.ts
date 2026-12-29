@@ -101,12 +101,28 @@ const RULE_BANDS: Readonly<Record<string, BufferCurve | "all">> = {
 
 const ruleBand = (rule: string): BufferCurve | "all" | null => (Object.hasOwn(RULE_BANDS, rule) ? (RULE_BANDS[rule] ?? null) : null);
 
-/** Le défaut se voit-il dans la bande `id` ? Le séjour, qui compte les trois buffers, se marque sur EB. */
-export const isIn = (e: Pick<EpisodeView, "id">, id: BufferCurve): boolean => {
+/**
+ * Le défaut se voit-il dans cette bande ? Le séjour, qui compte les trois buffers, se marque sur EB ; un défaut de
+ * CPB, seulement dans ceux qui en ont.
+ */
+export const isIn = (e: Pick<EpisodeView, "id">, { id, info }: Band): boolean => {
   const at = ruleBand(e.id);
-  return at === id || (at === "all" && id === "eb");
+  return (at === id && info.faults !== 0) || (at === "all" && id === "eb");
 };
-export const isOf = (e: Pick<EpisodeView, "id">, m: BufferModel): boolean => m.bands.some((b) => isIn(e, b.id));
+export const isOf = (e: Pick<EpisodeView, "id">, m: BufferModel): boolean => m.bands.some((b) => isIn(e, b));
+
+/** Modèles, autres que `shown`, qui ont des erreurs ou des avertissements. */
+export const faultyModels = (models: readonly BufferModel[], shown: BufferModel, episodes: readonly EpisodeView[]): BufferModel[] =>
+  models.filter((m) => m.key !== shown.key && episodes.some((e) => e.message !== null && e.severity !== "info" && isOf(e, m)));
+
+/** Un défaut de CPB peut venir de plusieurs : la vue ne dit pas duquel. */
+export const cpbUnsure = (models: readonly BufferModel[]): boolean => models.filter((m) => m.bands.some((b) => b.id === "cpb" && b.info.faults !== 0)).length > 1;
+
+/** Règles du T-STD à part : ce qu'elles laissent ne rend pas ses courbes partielles. */
+const ASIDE: readonly string[] = ["buf-delay", "buf-eb-underflow", "buf-mb-underflow"];
+/** Ce qui rend partielles les courbes de `m`, et jamais la cause d'un autre modèle. */
+export const modelGaps = (list: readonly TimingUnjudged[], m: BufferModel): TimingUnjudged[] =>
+  list.filter((u) => !ASIDE.includes(u.rule) && m.bands.some((b) => ruleBand(u.rule) === b.id));
 
 /** Règles de buffer que la passe juge ; l'image en retard, elle, vient de l'analyse de timing. */
 export const bufferGaps = (list: readonly TimingUnjudged[]): TimingUnjudged[] => list.filter((u) => u.rule.startsWith("buf-") && u.rule !== "buf-late");

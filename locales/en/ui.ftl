@@ -3517,6 +3517,9 @@ timing-none = No timing defect.
 timing-none-but = No defect found, but { $gaps }.
 timing-none-judged = No defect found, but nothing could be judged.
 timing-none-all = No timing or buffer defect.
+timing-none-buffers = No buffer defect.
+timing-unmeasured = Timing not measured: { $why }.
+timing-estimate-unjudged = CPB only estimated: it is not judged.
 timing-first-access = There is no access point before { $s } s: a decoder cannot start earlier. The pictures before it are not judged.
 timing-no-access = No picture is an access point: nothing tells where a decoder can start. This is information only, with no effect on the verdict.
 timing-no-video = No video
@@ -3563,6 +3566,11 @@ timing-buffers-no-band = No buffer ticked.
 timing-model = Buffer model
 timing-model-tip = One check computes every model: changing it does not read the file again.
 timing-model-missing = Models without a curve here: { $list }.
+timing-model-faulty = { $name } · at fault
+timing-model-faults = { $n ->
+    [one] Defects in another model: { $list }.
+   *[other] Defects in other models: { $list }.
+}
 timing-model-cpb = { $hrd ->
     [nal] NAL
    *[vcl] VCL
@@ -3599,6 +3607,7 @@ timing-mark-estimated = This is information, from an estimated buffer.
 timing-mark-cpbs = It concerns one of the declared CPBs, not necessarily this one: its message tells which.
 timing-estimate-title = Estimated.
 timing-estimate-level = Assumptions: { $rate } and { $size }, default values of its level; initial delay of { $delay } s.
+timing-estimate-named = Assumptions: { $rate } and { $size }, default values of its level ({ $level }); initial delay of { $delay } s.
 timing-estimate-declared = Assumptions: { $rate } and { $size }, declared by the stream; initial delay of { $delay } s.
 timing-estimate-varies = They change further along the stream.
 timing-estimate-pending = The assumptions will be known at the end of the check.

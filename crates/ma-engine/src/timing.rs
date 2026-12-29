@@ -557,6 +557,7 @@ impl Results {
             cadence: self.cadence().filter(|_| id != CurveName::Margin),
             max_least: None,
             cpb: None,
+            faults: None,
             assumptions: None,
         }
     }

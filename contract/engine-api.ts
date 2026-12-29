@@ -1777,6 +1777,11 @@ max_least?: number | null,
  */
 cpb?: CpbTest | null,
 /**
+ * Défauts de la courbe `cpb`, une fois la passe finie : un défaut de la vue ne dit pas de quel CPB il vient.
+ * 0 : aucun n'est de celui-ci.
+ */
+faults?: number | null,
+/**
  * Hypothèses d'une courbe estimée.
  */
 assumptions?: Assumptions | null, };

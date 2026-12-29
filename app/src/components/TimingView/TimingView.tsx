@@ -346,6 +346,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                     <BufferTools
                       models={models}
                       shown={shown}
+                      episodes={episodes}
                       hidden={timing.hidden}
                       unit={timing.unit}
                       onModel={(model) => keep({ model })}
@@ -357,7 +358,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                 stats={
                   view !== null &&
                   shown !== null && (
-                    <BufferStats view={view} bands={bandsOf(shown, timing.hidden)} series={fills.current ? (place.window === null ? fills.whole : fills.detail) : null} unit={unitOf(shown, timing.unit)} />
+                    <BufferStats view={view} shown={shown} bands={bandsOf(shown, timing.hidden)} series={fills.current ? (place.window === null ? fills.whole : fills.detail) : null} unit={unitOf(shown, timing.unit)} />
                   )
                 }
               >

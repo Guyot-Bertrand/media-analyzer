@@ -269,6 +269,61 @@ describe("defects", () => {
     await plotOf("mb");
   });
 
+  test("a defect of one CPB never marks a healthy one", async () => {
+    covers("UI.TIMING.03");
+    const cpb = overflow({ id: "buf-cpb-overflow", hint: "buf-cpb-overflow-hint" });
+    const curves = TIMING_TSTD.map((c): CurveInfo => (c.cpb == null ? c : { ...c, faults: c.cpb.vcl ? 0 : 1 }));
+    show(engine(withBuffers(curves, { episodes: [cpb], episodes_total: 1, verdict: "error" })));
+    await plotOf("cpb");
+    // Un seul CPB en défaut : c'est bien lui.
+    expect(model().value).toBe("cpb:nal:0");
+    expect(plain(screen.getByTestId("timing-mark").dataset["tip"])).not.toContain("un des CPB");
+    fireEvent.change(model(), { target: { value: "cpb:vcl:1" } });
+    await plotOf("cpb");
+    expect(screen.queryByTestId("timing-mark")).toBeNull();
+    // Un défaut choisi revient au CPB qu'il concerne.
+    fireEvent.click(screen.getAllByTestId("timing-defect-title")[0] as HTMLElement);
+    await waitFor(() => expect(model().value).toBe("cpb:nal:0"));
+  });
+
+  test("a defect of another model is told next to the menu", async () => {
+    covers("UI.TIMING.03");
+    show(engine(withBuffers(TIMING_TSTD, { episodes: [overflow()], episodes_total: 1, verdict: "error" })));
+    await plotOf("mb");
+    expect(plain(model().dataset["tip"])).not.toContain("Défauts dans");
+    fireEvent.change(model(), { target: { value: "dpb" } });
+    await plotOf("dpb");
+    expect(plain(model().dataset["tip"])).toContain("Défauts dans un autre modèle : T-STD.");
+    expect([...model().options].map((o) => plain(o.textContent))).toEqual(["T-STD · en défaut", "CPB NAL · test 0", "CPB VCL · test 1", "DPB"]);
+  });
+
+  test("each model gives the cause of its own missing values", async () => {
+    covers("UI.TIMING.03");
+    const u = { partial: true, edge: false, exempt: false } as const;
+    const unjudged: TimingUnjudged[] = [
+      { ...u, rule: "buf-dpb-overflow", why: "unknown_refs", count: 500 },
+      { ...u, rule: "buf-mb-overflow", why: "loss", count: 20 },
+      // Le séjour seul : il ne rend pas la courbe partielle.
+      { ...u, rule: "buf-delay", why: "maybe_still", count: 900 },
+    ];
+    const t = engine(withBuffers(TIMING_TSTD, { ...none, verdict: "not_applicable", unjudged }));
+    t.on("timing_series", (r) => {
+      const v = syntheticTimingSeries(r.query);
+      return { type: "ready", session: r.session, value: { ...v, series: v.series.map((s) => (s.stats === null ? s : { ...s, stats: { ...s.stats, partial: true } })) } };
+    });
+    show(t);
+    await plotOf("eb");
+    const fill = (): string => plain(screen.getByTestId("timing-fill").textContent);
+    await waitFor(() => expect(fill()).toContain("valeurs incomplètes : des paquets sont peut-être perdus, ou un raccord n'est pas signalé"));
+    expect(fill()).not.toContain("raison principale");
+    fireEvent.change(model(), { target: { value: "dpb" } });
+    await waitFor(() => expect(fill()).toContain("valeurs incomplètes : des images dépendent de références"));
+    expect(fill()).not.toContain("paquets");
+    // Le CPB n'a pas de règle non jugée : aucune cause d'un autre modèle.
+    fireEvent.change(model(), { target: { value: "cpb:nal:0" } });
+    await waitFor(() => expect(fill()).toMatch(/^CPB .*valeurs incomplètes$/));
+  });
+
   test("unjudged_shown_not_green", async () => {
     covers("UI.TIMING.04");
     const u: TimingUnjudged = { rule: "buf-tb-overflow", why: "unknown_level", partial: false, edge: false, exempt: false, count: 0 };
@@ -292,6 +347,10 @@ describe("estimate", () => {
     const banner = plain(screen.getByTestId("timing-estimate").textContent);
     expect(banner).toContain("Estimé");
     for (const part of ["30 Mbit/s", "37,5 Mbit", "1,0 s", "de son niveau"]) expect(banner).toContain(part);
+    // Profil et niveau dont viennent les valeurs.
+    await waitFor(() => expect(plain(screen.getByTestId("timing-estimate").textContent)).toContain("de son niveau (Main 10, 4.0"));
+    // Trait bien plus épais que la ligne de taille, qui reste dessous.
+    for (const s of p.opts.series.slice(1)) expect(s.width).toBeGreaterThan(2);
     // Légende et chiffres.
     expect(plain(screen.getByTestId("timing-band-name-cpb_estimated").textContent)).toBe("CPB estimé");
     expect(plain(screen.getByTestId("timing-fill").textContent)).toContain("estimé");

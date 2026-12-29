@@ -361,6 +361,7 @@ fn info(i: &CurveInfoRow, done: bool) -> Option<CurveInfo> {
         cadence: None,
         max_least: limit.filter(|l| l.least < l.most).map(|l| l.least),
         cpb,
+        faults: cpb.filter(|_| done && i.stats.is_ok()).map(|_| i.faults),
         assumptions: limit.and_then(|l| l.assumed).map(|a| Assumptions {
             rate: a.rate,
             size: a.size,
@@ -809,6 +810,10 @@ mod tests {
             row(true, 1, 50, 0),
         ];
         rows.sort_by_key(rank);
+        // Chaque CPB dit ses propres défauts, une fois la passe finie.
+        let faults = |done| rows.each_ref().map(|r| info(r, done).unwrap().faults);
+        assert_eq!(faults(true), [Some(2), Some(0), Some(0), Some(0)]);
+        assert_eq!(faults(false), [None; 4]);
         let order = rows.map(|r| name(r.curve).unwrap().1.unwrap());
         let of = |vcl, index| CpbTest { vcl, index };
         assert_eq!(
