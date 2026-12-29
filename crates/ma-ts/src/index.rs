@@ -763,6 +763,8 @@ pub struct VideoIndex {
     segments: Vec<Segment>,
     /// Octets d'ES des entrées publiées.
     es_bytes: u64,
+    /// Entrées publiées dont le début est perdu.
+    start_lost: u32,
     /// Positions, croissantes, des access units écartées de l'index (trop grandes, non situées) ; au
     /// plus [`MAX_SKIPPED`] : tout ce qui suit la dernière est alors tenu pour incomplet.
     skipped: Vec<u64>,
@@ -776,6 +778,7 @@ impl VideoIndex {
             frames: FrameIndex::new(u32::from(pid), RECORD_BYTES),
             segments: Vec::new(),
             es_bytes: 0,
+            start_lost: 0,
             skipped: Vec::new(),
         }
     }
@@ -807,6 +810,12 @@ impl VideoIndex {
     #[must_use]
     pub fn es_bytes(&self) -> u64 {
         self.es_bytes
+    }
+
+    /// Entrées publiées dont le début est perdu, comptées comme [`VideoIndex::es_bytes`].
+    #[must_use]
+    pub fn start_lost(&self) -> u32 {
+        self.start_lost
     }
 
     #[must_use]
@@ -1850,7 +1859,8 @@ pub struct IndexOptions {
     /// Limites qui touchent un segment reconstitué (offsets triés ; HLS.RECON.06) : un
     /// `ts-cc-gap` levé au 1er paquet de chaque PID qui suit l'une d'elles, ou un
     /// `ts-pts-discontinuity` au 1er RAP daté de chaque piste qui la suit, porte
-    /// `reconstructed` (et une erreur y deviendrait un avertissement). Seuls les messages la
+    /// `reconstructed` (et une erreur y deviendrait un avertissement), comme l'image perdue ou au
+    /// début perdu à cette limite. Seuls les messages la
     /// lisent : ni les époques ni les segments de piste (une limite reconstituée n'est pas une
     /// discontinuité déclarée). Limite connue : une piste sans RAP daté dans le segment qui suit
     /// la limite garde la marque jusqu'à son prochain RAP daté, si bien qu'un saut de PTS à la
@@ -2917,9 +2927,9 @@ impl EntryBuilder {
         Some(rc)
     }
 
-    /// Message d'une entrée au début perdu.
-    fn start_lost(&self, rec: &Record, decode_idx: u32) -> Message {
-        Message::new(
+    /// Message d'une entrée au début perdu ; `soft` : à une limite reconstituée.
+    fn start_lost(&self, rec: &Record, soft: bool, decode_idx: u32) -> Message {
+        let m = Message::new(
             &PICTURE_START_LOST,
             Severity::Warning,
             Family::Video,
@@ -2930,7 +2940,8 @@ impl EntryBuilder {
         .param("packets", Param::UInt(u64::from(rec.lost_packets)))
         .at(rec.start_packet)
         .pid(self.pid)
-        .frame(decode_idx)
+        .frame(decode_idx);
+        if soft { m.at_soft_boundary() } else { m }
     }
 
     /// Message d'une perte d'images entières, porté par sa 1re entrée ; `n` : entrées comptées.
@@ -3155,7 +3166,9 @@ impl EntryBuilder {
             detail,
         };
         if first.start_lost.is_some() {
-            sink.push(self.start_lost(&rec, decode_idx));
+            let soft = |au: &ResolvedAu| au.hole.is_some_and(|h| h.soft);
+            let soft = soft(&first) || second.as_ref().is_some_and(soft);
+            sink.push(self.start_lost(&rec, soft, decode_idx));
         }
         self.append(rec, recovery, decode_idx);
     }
@@ -4291,6 +4304,7 @@ impl Track {
             .unwrap_or((start, packet));
         let tail = (at < to).then(|| self.chunk_at(at)).flatten();
         Hole {
+            soft: false,
             at,
             packet: after,
             offset,
@@ -5162,6 +5176,8 @@ impl<'o> Indexer<'o> {
             let first = v.published();
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
             v.es_bytes += b.records.iter().map(|r| u64::from(r.size)).sum::<u64>();
+            let lost = b.records.iter().filter(|r| r.integrity().is_start_lost());
+            v.start_lost += u32::try_from(lost.count()).unwrap_or(u32::MAX);
             // PID revenu : sa première access unit peut être écartée sans position connue ; elle suit
             // tout ce qui est publié.
             let ends = v.segments.last().map(|s| s.last_offset);

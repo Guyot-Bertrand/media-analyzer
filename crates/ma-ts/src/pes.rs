@@ -346,6 +346,7 @@ impl PesAssembler {
     pub fn resuming(pid: u16) -> Self {
         PesAssembler {
             phase: Phase::Data,
+            started: true,
             ..PesAssembler::new(pid)
         }
     }
@@ -703,6 +704,31 @@ mod tests {
         assert_eq!(parse_pes_header(&[7]), Err(PesError::NoStartCode));
         bad[2] = 2;
         assert_eq!(parse_pes_header(&bad), Err(PesError::NoStartCode));
+    }
+
+    /// Relu à partir d'un paquet de données, un PES montre les mêmes pertes que lu depuis son début : un
+    /// paquet répété plus d'une fois en est une.
+    #[test]
+    fn resuming_sees_what_indexing_saw() {
+        let mut packets = pes_packets(PID, 0, &pes_bytes(Some(900), None, &es(900, 1)), 184);
+        packets.insert(3, packets[2]);
+        packets.insert(3, packets[2]);
+        let gaps = |mut asm: PesAssembler, from: usize| -> Vec<(usize, bool)> {
+            let mut sink = VecSink::default();
+            (from..packets.len())
+                .filter_map(|i| {
+                    let sp = ScannedPacket {
+                        offset: i as u64 * 188,
+                        index: i as u64,
+                        packet: parse_packet(&packets[i]).unwrap(),
+                    };
+                    asm.push(&sp, &mut sink).map(|c| (i, c.gap_before))
+                })
+                .collect()
+        };
+        let whole = gaps(PesAssembler::new(PID), 0);
+        assert!(whole.iter().any(|g| g.1));
+        assert_eq!(gaps(PesAssembler::resuming(PID), 1), whole[1..]);
     }
 
     #[test]

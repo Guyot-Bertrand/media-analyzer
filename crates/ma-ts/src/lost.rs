@@ -253,6 +253,8 @@ pub(crate) struct HeadPicture {
 /// Dernière perte dans une AU, ou à sa fin : où l'AU s'arrête si ce qui suit est à une autre image.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Hole {
+    /// À une limite reconstituée ; donné par la porte.
+    pub(crate) soft: bool,
     /// Offset d'ES.
     pub(crate) at: u64,
     /// 1er paquet reçu sur le PID après elle, et son offset.
@@ -783,10 +785,13 @@ impl Gate {
         }
     }
 
-    fn emit(&mut self, item: Item, out: &mut Vec<Item>) {
-        match &item {
+    fn emit(&mut self, mut item: Item, out: &mut Vec<Item>) {
+        match &mut item {
             Item::Au(au) => {
                 let start = au.start.packet_offset;
+                if let Some(h) = au.hole.as_mut().filter(|_| au.start_lost.is_some()) {
+                    h.soft = self.soft.iter().any(|&s| s > start && s <= h.offset);
+                }
                 let broken = self.breaks.front().is_some_and(|&b| b <= start);
                 self.cadence.see(au, broken);
                 if au.pts.is_some() {

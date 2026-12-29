@@ -1434,6 +1434,32 @@ fn missing_at_a_reconstructed_boundary_is_marked() {
     }
 }
 
+/// Image au début perdu à une limite reconstituée : son message en porte la mention, comme `ts-cc-gap`.
+#[covers("LOST.PIC.01")]
+#[test]
+fn start_lost_at_a_reconstructed_boundary_is_marked() {
+    let ts = split_heads(&load("h264_720p_nob"), VIDEO_PID);
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = (40..map.len()).find(|&i| map[i].packets.len() > 8).unwrap();
+    let p = &map[k].packets;
+    let cut = amputated(&ts, &p[1..=3]);
+    // Le 1er paquet reçu après la perte est au rang `p[4]` du flux intact.
+    let after = (p[4] - 3) * 188;
+    let far = map[k - 10].packets[0] * 188;
+    for (limit, marked) in [(Some(after), true), (Some(far), false), (None, false)] {
+        let opts = IndexOptions {
+            soft_boundaries: limit.into_iter().collect(),
+            ..IndexOptions::default()
+        };
+        let (_, sink) = indexed_with(cut.clone(), &opts);
+        let marks: Vec<bool> = reports(&sink)
+            .iter()
+            .map(|m| m.params.iter().any(|p| p.0 == "reconstructed"))
+            .collect();
+        assert_eq!(marks, [marked], "{limit:?}");
+    }
+}
+
 /// Début de tranche perdu à un passage des champs aux trames ou des trames aux champs, seul ou avec les
 /// images qui suivent : une entrée par image, ni plus ni moins, et les champs reçus restent par paire.
 #[covers("LOST.PIC.01", "LOST.PIC.03")]
