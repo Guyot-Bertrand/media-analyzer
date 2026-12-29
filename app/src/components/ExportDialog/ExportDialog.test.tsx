@@ -227,6 +227,46 @@ describe("export dialog", () => {
     expect(closed).toEqual([1]);
   });
 
+  test("the focus stays in the dialog when « Annuler » goes away, so escape still closes", async () => {
+    const transport = engine();
+    transport.on("cancel_job", () => {
+      throw new TransportFailure("disconnected", "socket closed");
+    });
+    const closed: number[] = [];
+    renderWithApp(<ExportDialog session={1} source={{ kind: "report", filter: {}, count: 6 }} onClose={() => closed.push(1)} />, { state, transport });
+    const dialog = screen.getByTestId("export-dialog");
+    /** Au clavier : le bouton a le focus quand il est actionné. */
+    const press = (): void => {
+      const button = screen.getByTestId("export-cancel");
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      fireEvent.click(button);
+    };
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(dialog).toHaveAttribute("data-state", "running"));
+    press();
+    expect(document.activeElement).toBe(dialog);
+    // Refus : « Annuler » revient, et repart à la demande suivante.
+    await screen.findByRole("alert");
+    transport.on("cancel_job", () => null);
+    press();
+    expect(screen.queryByTestId("export-cancel")).toBeNull();
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(closed).toEqual([1]);
+  });
+
+  test("an export that ends while « Annuler » has the focus leaves the focus in the dialog", async () => {
+    const transport = engine();
+    renderWithApp(<ExportDialog session={1} source={{ kind: "report", filter: {}, count: 6 }} onClose={() => {}} />, { state, transport });
+    const dialog = screen.getByTestId("export-dialog");
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(dialog).toHaveAttribute("data-state", "running"));
+    screen.getByTestId("export-cancel").focus();
+    act(() => transport.emit({ type: "job", job: exportJob({ state: "done", progress: 1 }) }));
+    expect(document.activeElement).toBe(dialog);
+  });
+
   test("a running export of a replaced file ends on file closed", async () => {
     const transport = engine();
     const view = renderWithApp(<ExportDialog session={1} source={{ kind: "report", filter: {}, count: 6 }} onClose={() => {}} />, { state, transport, locale: "en" });

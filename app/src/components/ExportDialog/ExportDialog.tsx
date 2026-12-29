@@ -300,12 +300,6 @@ export function ExportDialog({
     if (frameProblem !== "missing") failure = frameProblem;
   }
   const busy = state === "running" || state === "starting";
-  // « Exporter » se désactive au lancement et perd le focus : il va au dialogue (à aucun bouton, une 2e
-  // Entrée annulerait), sinon Échap n'annulerait plus l'export et ne fermerait plus le dialogue.
-  useEffect(() => {
-    const active = document.activeElement;
-    if (busy && (active === null || active === document.body || active.matches(":disabled"))) dialog.current?.focus();
-  }, [busy]);
   // Autre fichier ouvert pendant que le dialogue attend : il se ferme (un export en cours, lui,
   // finit sur « fichier fermé »).
   const idleElsewhere = !current && phase.kind === "idle";
@@ -377,6 +371,13 @@ export function ExportDialog({
   const stopping = busy && cancelling;
   /** Raison d'une annulation qui n'est pas passée, tant que l'export dure. */
   const notCancelled = busy ? cancelFailure : null;
+  // « Exporter » se désactive au lancement, « Annuler » disparaît une fois actionné ou l'export fini :
+  // le focus perdu va au dialogue (à aucun bouton, une 2e Entrée annulerait), sinon Échap n'annulerait
+  // et ne fermerait plus rien, et Tab sortirait du dialogue.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active === null || active === document.body || active.matches(":disabled")) dialog.current?.focus();
+  }, [busy, stopping]);
 
   /** Échap : annule l'export en cours, sinon (ou annulation déjà demandée, même en vain) ferme ; la tabulation reste dans le dialogue. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
