@@ -2327,8 +2327,15 @@ impl EntryBuilder {
         let Some(c) = self.held.get(2) else {
             return end.then_some(true);
         };
-        if c.start_lost.is_none() && !self.complementary(b, c) {
-            return Some(true);
+        if c.start_lost.is_none() {
+            if !self.complementary(b, c) {
+                return Some(true);
+            }
+            // Après un champ de référence, `frame_num` ne reste le même que pour le 2e champ de son
+            // image : aucun PTS ne peut dire le contraire.
+            if self.codec == Codec::H264 && b.meta.reference {
+                return Some(false);
+            }
         }
         Some(match (pts_gap(a, b), pts_gap(b, c)) {
             // Deux champs d'une image sont à une demi-durée d'image, le plus petit écart possible.
@@ -6807,6 +6814,53 @@ mod tests {
             .iter()
             .map(|e| (e.rec.fields, e.rec.picture, e.rec.entry(0).start_lost))
             .collect()
+    }
+
+    /// H.264 : deux champs de même `frame_num` dont le 1er est de référence sont une image, même si
+    /// l'image perdue devant eux n'est qu'à un champ d'écart. Le point d'accès reste le leur.
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn a_reference_pair_is_not_taken_by_the_lost_start_before_it() {
+        let field = |i, pts, field, rap, picture| {
+            rau(
+                i,
+                Some(pts),
+                AuMeta {
+                    field,
+                    frame_num: Some(0),
+                    ..meta(rap, true, picture)
+                },
+            )
+        };
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        for au in [
+            lost_au(0, Some(10_000)),
+            field(1, 11_501, Field::Top, RapClass::Idr, PictureType::I),
+            field(2, 13_003, Field::Bottom, RapClass::None, PictureType::P),
+        ] {
+            b.push(au, &mut sink);
+        }
+        b.flush(&mut sink);
+        let got: Vec<_> = b
+            .pending
+            .iter()
+            .map(|e| {
+                (
+                    e.rec.fields,
+                    e.rec.picture,
+                    e.rec.rap,
+                    e.rec.entry(0).start_lost,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, PictureType::Unknown, RapTag::None, true),
+                (2, PictureType::I, RapTag::Idr, false),
+            ]
+        );
     }
 
     /// Début de vidéo, structure encore inconnue : l'image perdue est un champ, ou une image entière,
