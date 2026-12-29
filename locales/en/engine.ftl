@@ -1608,6 +1608,7 @@ buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe 
     [unknown-refs] the picture changes what becomes of reference pictures from before the start or before a loss, which are unknown
     [mixed-delays] vbv_delay gives a delay for some pictures and none (0xFFFF) for others
     [removal-late] in low delay, a picture is removed from the VBV later than planned, and the times after it are no longer certain
+    [unknown-fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full: the picture may not be complete in it
     [before-access] the stream starts before the first access point: these pictures cannot be decoded on their own
     [access-late] the first access point comes more than 10 s after the start of the stream
     [before-pcr] the first PCR has not arrived yet: the arrival time of the packets is unknown
@@ -1784,6 +1785,6 @@ export-timing-why = { $reason ->
     [maybe_still] a picture may be a still picture, allowed 60 s in the buffers, but the PMT does not say so
     [no_hrd] the stream declares no HRD, which is not an error
     [no_sei] the stream declares a HRD, but not the SEI that give its times
-    [unknown_fill] the stream does not say how much data the VBV holds at the start (vbv_delay = 0xFFFF), and nothing tells it later
+    [unknown_fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full
    *[other] reason this version cannot name
 }

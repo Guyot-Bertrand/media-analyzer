@@ -493,7 +493,9 @@ fn vbv_mode_change_and_loss_restart() {
     }
     let out = run(params(7_300, 90_000), &pictures);
     assert_eq!(out.faults, []);
-    assert_eq!(out.unjudged, [(UnjudgedWhy::MixedDelays, 4)]);
+    let unknown = |n| (UnjudgedWhy::UnknownFill, n);
+    let after = |why| [(why, 4), unknown(4), unknown(5), unknown(6), unknown(7)];
+    assert_eq!(out.unjudged, after(UnjudgedWhy::MixedDelays));
     let mut out = Log::default();
     let mut v = Vbv::new(params(7_300, 90_000), true).unwrap();
     for x in &pictures[..3] {
@@ -505,7 +507,9 @@ fn vbv_mode_change_and_loss_restart() {
     }
     v.finish(true, &mut out);
     assert_eq!(out.faults, []);
-    assert_eq!(out.unjudged, [(UnjudgedWhy::Loss, 3)]);
+    let mut want = after(UnjudgedWhy::Loss);
+    want[0].1 = 3;
+    assert_eq!(out.unjudged, want);
     // Après une perte, l'intervalle de la première image est inconnu, comme au départ ; dans une paire
     // de champs, celui du second.
     for unknown in [0, 1] {
@@ -592,6 +596,37 @@ fn an_open_vbv_joined_midway_has_no_invented_level() {
         }
     }
     assert!(silent > 1_000 && known > 1_000, "{silent} {known}");
+}
+
+/// À 0xFFFF, une image que le contenu inconnu ne suffit peut-être pas à porter n'est pas jugée. Elle l'est dès que le
+/// moins qu'il puisse être suffit, ou si même un buffer plein ne suffit pas.
+#[test]
+#[covers("VBV.MODEL.01")]
+fn an_unknown_fill_is_not_judged() {
+    let joined = |pictures: &[VbvPicture]| {
+        let mut out = Log::default();
+        let mut v = Vbv::new(params(7_300, 90_000), true).unwrap().joined();
+        for x in pictures {
+            v.push(x, &mut out);
+        }
+        v.finish(true, &mut out);
+        out
+    };
+    let unknown = |n| (UnjudgedWhy::UnknownFill, n);
+    // Autant de bits qu'il en entre : le contenu n'est jamais connu.
+    let even: Vec<_> = (0..50).map(|n| picture(n, 3_600, OPEN)).collect();
+    let out = joined(&even);
+    assert_eq!(out.faults, []);
+    assert_eq!(out.unjudged, (0..50).map(unknown).collect::<Vec<_>>());
+    // Des images légères : il se remplit, et la première seule reste en doute.
+    let light: Vec<_> = (0..50).map(|n| picture(n, 200, OPEN)).collect();
+    let out = joined(&light);
+    assert_eq!((out.faults, out.unjudged), (vec![], vec![unknown(0)]));
+    // Plus grosse que le buffer : en défaut, quel que soit le contenu.
+    let huge = [picture(0, 7_301, OPEN), picture(1, 200, OPEN)];
+    let out = joined(&huge);
+    assert_eq!(out.faults.len(), 1, "{:?}", out.faults);
+    assert!(!out.unjudged.contains(&unknown(0)), "{:?}", out.unjudged);
 }
 
 /// Un intervalle inconnu ne vide pas le buffer : il n'a pu que se remplir.

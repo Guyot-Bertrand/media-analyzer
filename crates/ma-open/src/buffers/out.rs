@@ -419,8 +419,6 @@ pub(super) struct Out {
     limits: Vec<(CurveId, CurveLimit)>,
     /// Épisodes de chaque test de CPB, un ajout par jeu de paramètres.
     cpb_faults: Vec<(CurveId, u64)>,
-    /// Le VBV a jugé des images sans connaître son contenu.
-    unknown_fill: bool,
     families: Families,
     window: Option<Window>,
     /// Dernier instant d'une courbe.
@@ -452,7 +450,6 @@ impl Out {
             tallies: BTreeMap::new(),
             limits: Vec::new(),
             cpb_faults: Vec::new(),
-            unknown_fill: false,
             families,
             window,
             latest: i64::MIN,
@@ -684,15 +681,6 @@ impl Out {
 
     pub(super) fn latest(&self) -> i64 {
         self.latest
-    }
-
-    /// Le VBV suppose le buffer plein, faute de savoir ce qu'il contient.
-    pub(super) fn assume_full(&mut self) {
-        self.unknown_fill = true;
-    }
-
-    pub(super) fn unknown_fill(&self) -> bool {
-        self.unknown_fill
     }
 
     /// Un CPB déclaré a une courbe.

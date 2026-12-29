@@ -310,6 +310,9 @@ causes! {
     /// Faible délai : une image est retirée du VBV plus tard que prévu (H.262 §C.7), et la suite n'est
     /// plus datée.
     RemovalLate => "removal-late",
+    /// VBV sans `vbv_delay` (0xFFFF), pris en route ou après une perte : son contenu est inconnu, et ne suffit
+    /// peut-être pas à l'image.
+    UnknownFill => "unknown-fill",
 }
 
 impl UnjudgedWhy {

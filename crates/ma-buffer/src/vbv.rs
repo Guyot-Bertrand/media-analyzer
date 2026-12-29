@@ -302,6 +302,8 @@ impl Vbv {
         if self.s.known {
             self.s.floor = held;
         }
+        // Ce qui dépend d'un contenu inconnu : le plus favorable suffit à l'image, le moins favorable non.
+        let doubt = !self.s.known && held >= own && self.s.floor < own;
         let late = self.p.low_delay && held < own;
         let known = self.s.known && !late;
         let mut left = held - own;
@@ -323,6 +325,9 @@ impl Vbv {
             }
         }
         out.held(Buf::Vbv, x.decode_idx, known.then(|| bytes(held, den)));
+        if doubt {
+            out.unjudged(UnjudgedWhy::UnknownFill, x.decode_idx, x.time);
+        }
         // Supposé plein pour ne rien accuser à tort ; ce n'est pas un niveau à montrer.
         if self.s.known {
             out.level(Buf::Vbv, x.time, bytes(held, den));

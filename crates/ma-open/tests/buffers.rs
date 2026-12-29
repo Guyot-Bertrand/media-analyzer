@@ -548,18 +548,71 @@ fn an_assumed_vbv_level_is_not_drawn() {
     let most = s.stats(CurveId::Vbv).unwrap().max;
     assert_eq!(i64::try_from(*shown.iter().max().unwrap()), Ok(most));
 
-    // Coupé avant : le contenu n'est jamais connu. Les règles, elles, jugent au plus favorable.
+    // Coupé avant : le contenu n'est jamais connu. Un assèchement que ce doute cacherait n'est pas « conforme ».
     let bytes = std::fs::read(corpus_file("mpeg2_vbv_vbr")).unwrap();
     let packets = bytes.len() / 188;
     let short = &bytes[..packets * known / removals.len() / 2 * 188];
     let media = open("t.ts", short);
     let s = analysed(media.media.as_ref(), VIDEO);
     assert_eq!(s.stats(CurveId::Vbv), Err("unknown-fill"));
+    assert_eq!(s.faults(), [""; 0]);
+    for rule in ["buf-vbv-underflow", "buf-vbv-overflow", "buf-vbv-rate"] {
+        assert_eq!(s.verdict(rule), Verdict::Partial, "{rule}");
+        assert!(s.whys(rule).contains(&"unknown-fill"), "{:?}", s.unjudged);
+    }
+    let said = messages(media.media.as_ref());
+    let whys: Vec<_> = said
+        .iter()
+        .filter(|m| m.id == "buf-unjudged")
+        .map(|m| param(m, "reason"))
+        .collect();
     assert!(
-        s.rules
-            .iter()
-            .any(|r| r.rule == "buf-vbv-underflow" && r.judged)
+        whys.contains(&&Param::Text("unknown-fill".into())),
+        "{whys:?}"
     );
+
+    // Pris en route, même s'il finit par être connu : le début reste en doute.
+    let media = open("t.ts", &bytes[packets / 5 * 188..]);
+    let s = analysed(media.media.as_ref(), VIDEO);
+    assert!(s.stats(CurveId::Vbv).is_ok());
+    assert_eq!(s.verdict("buf-vbv-underflow"), Verdict::Partial);
+}
+
+/// Une seule image au contenu inconnu ne cache pas la vraie cause : les autres sont illisibles, et la courbe absente
+/// le dit.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn an_absent_vbv_curve_says_its_main_cause() {
+    let bytes = std::fs::read(corpus_file("mpeg2_vbv_vbr")).unwrap();
+    let media = open("t.ts", &bytes);
+    let source = media.media.source(VIDEO).unwrap();
+    let mut aus: Vec<TestAu> = (0..12)
+        .map(|i| {
+            let mut bytes = Vec::new();
+            source.read_au(i, &mut bytes).unwrap();
+            TestAu {
+                bytes,
+                pts: 90_000 + i64::from(i) * 3_600,
+                dts: None,
+                stamps: OWN,
+            }
+        })
+        .collect();
+    // Extension de codage de l'image (type 8) effacée : l'en-tête ne se lit plus.
+    for au in &mut aus[1..] {
+        while let Some(at) = au
+            .bytes
+            .windows(5)
+            .position(|w| w[..4] == [0, 0, 1, 0xB5] && w[4] >> 4 == 8)
+        {
+            au.bytes[at + 3] = 0xB2;
+        }
+    }
+    let made = ts(TstdMux::constant(RATE).video(Codec::Mpeg2, aus));
+    let s = analysed(made.media.as_ref(), VIDEO);
+    let whys = s.whys("buf-vbv-underflow");
+    assert!(whys.contains(&"unreadable"), "{:?}", s.unjudged);
+    assert_eq!(s.stats(CurveId::Vbv), Err("unreadable"), "{:?}", s.unjudged);
 }
 
 /// Image I MPEG-2 seule dans sa séquence, dans un paquet.

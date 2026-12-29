@@ -3456,7 +3456,7 @@ timing-why-mpeg1 = la vidéo est en MPEG-1, dont le buffer n'est pas simulé
 timing-why-maybe-still = une image est peut-être fixe, avec droit à 60 s dans les buffers, mais la PMT ne le dit pas
 timing-why-no-hrd = le flux ne déclare pas de HRD, ce qui n'est pas une erreur
 timing-why-no-sei = le flux déclare un HRD, mais pas les SEI qui en donnent les instants
-timing-why-unknown-fill = le flux ne dit pas combien de données le VBV contient au départ (vbv_delay = 0xFFFF), et rien ne permet ensuite de le savoir
+timing-why-unknown-fill = le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr
 timing-why-other = raison que cette version ne sait pas nommer
 timing-break-tip = { $cause }, à { $at }. Les courbes s'arrêtent et repartent : rien ne les relie.
 timing-cut = Aucune courbe à ce zoom : chaque point contient une rupture, et le tracer relierait deux parties sans rapport.

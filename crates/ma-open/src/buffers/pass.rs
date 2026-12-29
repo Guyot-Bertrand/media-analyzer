@@ -800,11 +800,7 @@ impl Job<'_> {
 
     /// Courbes attendues de cette vidéo, et pourquoi elles peuvent manquer.
     fn absent(&self, out: &Out, said: &[Message]) -> Vec<(CurveId, String)> {
-        let of = |g| match out.most_left(g) {
-            // L'entrée continue, mais rien n'a jamais dit combien il contenait.
-            Some(_) if g == Group::Vbv && out.unknown_fill() => Some("unknown-fill".to_owned()),
-            why => why.map(str::to_owned),
-        };
+        let of = |g| out.most_left(g).map(str::to_owned);
         let mut all = Vec::new();
         let none = "no-arrival".to_owned();
         let ts = matches!(self.target, Target::Ts { .. });

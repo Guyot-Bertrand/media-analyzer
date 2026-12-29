@@ -3453,7 +3453,7 @@ timing-why-mpeg1 = the video is MPEG-1, whose buffer is not simulated
 timing-why-maybe-still = a picture may be a still picture, allowed 60 s in the buffers, but the PMT does not say so
 timing-why-no-hrd = the stream declares no HRD, which is not an error
 timing-why-no-sei = the stream declares a HRD, but not the SEI that give its times
-timing-why-unknown-fill = the stream does not say how much data the VBV holds at the start (vbv_delay = 0xFFFF), and nothing tells it later
+timing-why-unknown-fill = the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full
 timing-why-other = reason this version cannot name
 timing-break-tip = { $cause }, at { $at }. The curves stop and start again: nothing joins them.
 timing-cut = No curve at this zoom: every point holds a break, and drawing it would join two unrelated parts.
