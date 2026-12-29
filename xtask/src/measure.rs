@@ -597,7 +597,12 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     std::fs::write(&path, serde_json::to_string_pretty(&file)? + "\n")?;
     let mut ok = true;
     for r in file.results.iter().filter(|r| wanted.contains(&r.req)) {
-        let shown = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"));
+        // Un rapport se lit au millième : à une décimale, 1,02 et 1,00 se confondent.
+        let shown = |v: Option<f64>| match v {
+            None => "—".to_owned(),
+            Some(v) if r.unit.is_empty() => round3(v).to_string(),
+            Some(v) => format!("{v:.1}"),
+        };
         println!(
             "{} {} : {} {} (seuil {}) : {}",
             r.req,
