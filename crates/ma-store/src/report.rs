@@ -1379,8 +1379,9 @@ pub(crate) fn frame_query(
     if let (Some(p), Some((within_span, span_args))) = (scope.pid, &span) {
         args.extend(span_args.iter().cloned());
         args.extend([i64::from(p).into(), tr.into()]);
+        // `+` : jamais par l'index des PID, qui lirait tous les messages de la piste.
         ways.push(format!(
-            "(decode_idx IS NULL AND {within_span} AND messages.pid = ? AND messages.family <> ?)"
+            "(decode_idx IS NULL AND {within_span} AND +messages.pid = ? AND messages.family <> ?)"
         ));
     }
     if let (false, Some((within_span, span_args))) = (scope.placed.is_empty(), span) {

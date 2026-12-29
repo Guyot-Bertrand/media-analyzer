@@ -2615,6 +2615,8 @@ mod tests {
             assert!(p.contains("messages_frame"), "{p}");
             assert!(p.contains("messages_span"), "{p}");
             assert!(!p.contains("SCAN messages"), "{p}");
+            // Tous les messages d'un PID : 0,5 s sur 5 millions (RPT.SCALE.01).
+            assert!(!p.contains("messages_pid"), "{p}");
         }
         // Arguments liés (revue finale M6a R-m3) : une autre image, une autre position, d'autres
         // PID en même nombre donnent le même texte de requête (une seule entrée du cache).
