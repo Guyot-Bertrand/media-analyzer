@@ -20,8 +20,8 @@ const FIRST_REACH: u64 = 1 << 20;
 /// compare au DTS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PictureTimes {
-    /// Arrivée du premier et du dernier octet, au paquet près ; `None` hors d'un TS, ou si aucun PCR ne la
-    /// date.
+    /// Arrivée du premier et du dernier octet, au paquet près ; `None` hors d'un TS, si aucun PCR ne la
+    /// date, ou pour un dernier octet venu après un saut d'horloge ou une perte, que le DTS n'a pas suivi.
     pub arrival_first: Option<i64>,
     pub arrival_last: Option<i64>,
     /// `None` : l'image n'en porte pas, et rien ne le remplace.
@@ -183,7 +183,8 @@ fn arrival(
             _ => None,
         },
     };
-    let (value, reading) = dates.margin(p, segs.find(0, p.place));
+    let seg = segs.find(0, p.place);
+    let (value, reading) = dates.margin(p, seg);
     if let Some(stop) = notes.stop.take() {
         return Err(stop);
     }
@@ -198,7 +199,10 @@ fn arrival(
     out.arrival_first = first.map(place);
     out.arrival_last = match value {
         Some(margin) => Some(near.saturating_mul(300).saturating_sub(margin)),
-        None => end_at.map(|at| place(at.1)),
+        // Dans un autre tronçon, elle n'est pas dans la base de temps du DTS.
+        None => end_at
+            .filter(|_| segs.find(seg, end.packet) == seg)
+            .map(|at| place(at.1)),
     };
     Ok(())
 }

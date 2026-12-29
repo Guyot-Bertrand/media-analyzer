@@ -106,8 +106,9 @@ pub trait Sink {
     /// donnés avec les images. DPB : images avant, puis avec l'image courante, à son retrait.
     fn level(&mut self, buf: Buf, t: i64, bytes: u64);
     /// Remplissage de `buf` juste avant le retrait de l'image `decode_idx`, à son instant de décodage ; `None` :
-    /// inconnu, ainsi d'une image en retard ou sans instant sûr. En ordre de décodage pour un même buffer. Une
-    /// image dont rien n'est dit n'a pas été simulée, et seul le premier retrait d'une paire de champs compte.
+    /// inconnu, ainsi d'une image en retard ou sans instant sûr, ou d'un buffer pris en route. En ordre de décodage
+    /// pour un même buffer. Une image dont rien n'est dit n'a pas été simulée, et seul le premier retrait d'une
+    /// paire de champs compte.
     fn held(&mut self, _buf: Buf, _decode_idx: u32, _bytes: Option<u64>) {}
     /// Faute d'une règle de [`crate::messages`] ; `value` : voir la règle.
     fn fault(&mut self, rule: &'static EpisodeRule, decode_idx: u32, t: i64, value: i64);

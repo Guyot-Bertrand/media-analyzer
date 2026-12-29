@@ -42,7 +42,8 @@ pub struct PictureRow {
     pub kind: PictureType,
     /// Instant de décodage sur l'axe commun.
     pub t: i64,
-    /// Arrivée de son dernier octet, et sa marge : `None` si elles ne sont qu'estimées.
+    /// Arrivée de son dernier octet, et sa marge : `None` si elles ne sont qu'estimées, ou si un saut d'horloge
+    /// ou une perte les sépare du DTS.
     pub arrival: Option<i64>,
     /// Son PTS, si elle ne porte pas de DTS.
     pub dts: Option<i64>,
@@ -640,7 +641,7 @@ impl Job<'_> {
                 let (value, reading) = dates.margin(p, step.seg);
                 let picture = match self.to {
                     To::Run(..) => None,
-                    To::Rows(_) => Some(dates.picture(p, at, value)),
+                    To::Rows(_) => Some(dates.picture(p, at, (step.seg, value))),
                 };
                 let doubt = p.doubt();
                 let row = Row {
@@ -996,10 +997,13 @@ impl Dates<'_> {
     /// Horodatages et arrivée de `p`, dont la marge `value` vient d'être lue. Une arrivée que les PCR ne fixent
     /// pas (après le dernier, à travers une perte ou un saut) n'est pas rendue, ni la marge qui en vient : rien ici
     /// ne dirait qu'elles sont estimées.
-    fn picture(&mut self, p: &Pic, t: AxisTime, value: Option<i64>) -> PictureRow {
+    fn picture(&mut self, p: &Pic, t: AxisTime, (seg, value): (usize, Option<i64>)) -> PictureRow {
         let near = to_ticks(p.dts.unwrap_or(p.pts), p.time_base);
         let at = match (p.end, &mut self.map) {
-            (Some(end), Some(map)) => map.arrival(end.packet, 187),
+            // Dans un autre tronçon, son DTS n'est pas dans la base de temps de ses derniers octets.
+            (Some(end), Some(map)) if self.segs.find(seg, end.packet) == seg => {
+                map.arrival(end.packet, 187)
+            }
             _ => None,
         };
         let at = at.filter(|at| at.2 == Certainty::Exact);

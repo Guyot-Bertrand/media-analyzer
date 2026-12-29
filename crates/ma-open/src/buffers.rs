@@ -384,6 +384,13 @@ impl BuffersAnalysis {
         Ok(ground)
     }
 
+    /// La taille d'origine des images n'est pas connue au bit près : un MP4 réécrit leur découpage et range leurs
+    /// jeux à part. Le remplissage d'un CPB NAL, qui compte ces octets, n'est alors qu'estimé.
+    #[must_use]
+    pub fn sizes_estimated(&self) -> bool {
+        matches!(self.target, Target::Bmff { .. })
+    }
+
     /// Images d'une vidéo connue de l'index, hors d'un ES.
     fn pictures(&self, video: u32) -> Option<Pictures<'_>> {
         match &self.target {

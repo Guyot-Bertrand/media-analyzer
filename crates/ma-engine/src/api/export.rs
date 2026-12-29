@@ -111,12 +111,16 @@ pub struct ExportReport {
 ///   en ordre de décodage. `arrival_ms` (dernier octet), `dts_ms` (le PTS, si l'image ne porte pas de
 ///   DTS) et `pts_ms` : repère des horodatages du flux (`PictureTiming`) ; écarts : ceux des courbes,
 ///   même là où aucune règle ne juge. `arrival_ms` et `margin_ms` sont vides là où l'arrivée n'est
-///   qu'estimée : avant le premier PCR, après le dernier, à travers une perte ou un saut non annoncé.
+///   qu'estimée : avant le premier PCR, après le dernier, à travers une perte ou un saut non annoncé ; et
+///   là où un saut d'horloge ou une perte sépare le DTS du dernier octet : ils n'ont plus la même base.
 ///   Millisecondes, 6 décimales. Buffers : remplissage que le modèle donne juste avant le retrait de
 ///   l'image, jamais interpolé ; vide pour une image qu'il n'a pas simulée, ou qu'il ne retire pas à
-///   son instant de décodage (TS : image en retard ou sans instant sûr). `tb_bits`, `mb_bits`,
-///   `eb_bits`, `cpb_nal_0_bits` (HRD NAL ou VCL, rang du CPB), `vbv_bits`, `dpb_pictures` ; suffixe
-///   `_estimated` d'une estimation (`cpb_bits_estimated`).
+///   son instant de décodage (image en retard d'un TS ou d'un VBV à faible délai, ou sans instant sûr),
+///   et tant que le contenu du buffer est inconnu : VBV sans `vbv_delay` (0xFFFF) pris en route, au début
+///   d'un TS ou après une perte, jusqu'à ce qu'il soit forcément plein. `tb_bits`, `mb_bits`, `eb_bits`,
+///   `cpb_nal_0_bits` (HRD NAL ou VCL, rang du CPB), `vbv_bits`, `dpb_pictures` ; suffixe `_estimated`
+///   d'une estimation : `cpb_bits_estimated` (sans HRD), et `cpb_nal_0_bits_estimated` d'un MP4, qui ne
+///   garde pas la taille d'origine des images (le CPB VCL, lui, n'en dépend pas).
 ///   Champ vide : sans objet ou inconnu, jamais 0 ; ainsi des buffers que la passe n'a pas simulés.
 ///
 /// `text` : les mêmes lignes dans la langue `lang` : deux lignes d'en-tête (vue et fichier, date

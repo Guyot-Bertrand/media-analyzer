@@ -571,7 +571,8 @@ pub struct TimingSeries {
 pub struct PictureTiming {
     pub video: u32,
     pub decode_idx: u32,
-    /// Arrivée du premier et du dernier octet, au paquet près ; `None` hors d'un TS, ou sans PCR pour la dater.
+    /// Arrivée du premier et du dernier octet, au paquet près ; `None` hors d'un TS, sans PCR pour la dater,
+    /// ou, pour le dernier, s'il vient après un saut d'horloge ou une perte : le DTS est d'avant.
     #[ts(type = "number | null")]
     pub arrival_first: Option<i64>,
     #[ts(type = "number | null")]

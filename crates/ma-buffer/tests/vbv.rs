@@ -27,9 +27,15 @@ struct Log {
     levels: Vec<(i64, u64)>,
     faults: Vec<Fault>,
     unjudged: Vec<(UnjudgedWhy, u32)>,
+    /// Remplissage au retrait de chaque image.
+    held: Vec<(u32, Option<u64>)>,
 }
 
 impl Sink for Log {
+    fn held(&mut self, _: Buf, decode_idx: u32, bytes: Option<u64>) {
+        self.held.push((decode_idx, bytes));
+    }
+
     fn level(&mut self, buf: Buf, t: i64, bytes: u64) {
         assert_eq!(buf, Buf::Vbv);
         self.levels.push((t, bytes));
@@ -517,6 +523,103 @@ fn vbv_mode_change_and_loss_restart() {
         let loss = (UnjudgedWhy::Loss, 4);
         assert_eq!(out.unjudged, [edge, loss, again, loss]);
     }
+}
+
+/// À 0xFFFF, un buffer pris en route n'est pas supposé plein : son contenu ne se dit que s'il est connu, et il vaut
+/// alors celui de la suite entière.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn an_open_vbv_joined_midway_has_no_invented_level() {
+    let (mut silent, mut known) = (0, 0);
+    for seed in 1..=3_000 {
+        let r = &mut Rng(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
+        let (t, mut pictures) = random(r);
+        if r.one_in(2) {
+            // Images légères : le buffer finit par se remplir.
+            for x in &mut pictures {
+                x.body /= 3;
+            }
+        }
+        let (p, given) = input(&t, &pictures);
+        if given.len() < 4 || given[0].delay != OPEN {
+            continue;
+        }
+        let at = given.len() / 3;
+        let whole = run(p, &given);
+        let before = |f: &Fault| f.0 == "buf-vbv-underflow" && (f.1 as usize) < at;
+        if whole.faults.iter().any(before) {
+            // Il manque des bits d'images déjà perdues : la suite entière compte une dette, pas un contenu.
+            continue;
+        }
+        let whole = whole.held;
+        let mut lost = Log::default();
+        let mut v = Vbv::new(p, true).unwrap();
+        for x in &given[..at] {
+            v.push(x, &mut lost);
+        }
+        v.skip(UnjudgedWhy::Loss, 0, 0, &mut lost);
+        lost.held.clear();
+        let mut v = Vbv::restore(&v.save()).unwrap();
+        let mut late = Log::default();
+        let mut joined = Vbv::new(p, true).unwrap().joined();
+        for x in &given[at..] {
+            v.push(x, &mut lost);
+            joined.push(x, &mut late);
+        }
+        assert_eq!(lost.held, late.held);
+        assert_eq!(lost.held.len(), given.len() - at);
+        for (got, want) in lost.held.iter().zip(&whole[at..]) {
+            if got.1.is_some() {
+                assert_eq!(got, want, "graine {seed} : {t:?}");
+                known += 1;
+            } else {
+                silent += 1;
+            }
+        }
+    }
+    assert!(silent > 1_000 && known > 1_000, "{silent} {known}");
+}
+
+/// Un intervalle inconnu ne vide pas le buffer : il n'a pu que se remplir.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn an_unknown_interval_keeps_what_is_left() {
+    let mut pictures: Vec<_> = (0..4).map(|n| picture(n, 200, OPEN)).collect();
+    pictures[0].halves = None;
+    let out = run(params(7_300, 90_000), &pictures);
+    let full = Some(7_300u64.div_ceil(8));
+    assert_eq!(out.held, [(0, full), (1, None), (2, full), (3, full)]);
+}
+
+/// Faible délai : une image retirée plus tard que prévu n'a pas de niveau à son instant de décodage.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn a_late_low_delay_picture_has_no_level() {
+    let p = VbvParams {
+        low_delay: true,
+        ..params(7_200, 90_000)
+    };
+    let open = [
+        picture(0, 7_200, OPEN),
+        picture(1, 7_200, OPEN),
+        picture(2, 3_600, OPEN),
+    ];
+    let held = run(p, &open).held;
+    assert_eq!(held[0], (0, Some(900)));
+    assert_eq!(held[1], (1, None), "{held:?}");
+    // Délais écrits : 3 600 bits en 40 ms, retirés 33 ms après leur code de début.
+    let p = VbvParams {
+        low_delay: true,
+        ..params(20_000, 90_000)
+    };
+    let late: Vec<_> = (0..6).map(|n| picture(n, 3_600, 3_000)).collect();
+    let held = run(p, &late).held;
+    assert!(held.iter().all(|h| h.1.is_none()), "{held:?}");
+    let fine: Vec<_> = (0..6).map(|n| picture(n, 3_600, 7_200)).collect();
+    let held = run(p, &fine).held;
+    // L'entrée des deux dernières n'est pas datée.
+    let known: Vec<_> = held.iter().map(|h| h.1.is_some()).collect();
+    assert_eq!(known, [true, true, true, true, false, false], "{held:?}");
 }
 
 /// Seuls le vrai début et la vraie fin du flux sont des bords normaux : au milieu, une séquence qui

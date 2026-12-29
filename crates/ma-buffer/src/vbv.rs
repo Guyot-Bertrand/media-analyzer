@@ -110,6 +110,10 @@ struct State {
     declared: Option<Declared>,
     /// 0xFFFF : contenu au prochain examen, en bits × `picture.den` × 2.
     open: Option<i128>,
+    /// 0xFFFF : ce contenu est connu, et non supposé plein, son plus grand possible.
+    known: bool,
+    /// S'il ne l'est pas : le moins qu'il puisse être, dans la même unité.
+    floor: i128,
     /// Images depuis le départ, ou la reprise ; plus d'une fois passé son bord.
     since: u8,
     /// Rien n'a encore interrompu la suite qui commence au début du flux.
@@ -118,6 +122,8 @@ struct State {
 wire!(State {
     declared,
     open,
+    known,
+    floor,
     since,
     at_start
 });
@@ -131,7 +137,7 @@ pub struct Vbv {
     s: State,
 }
 
-const VERSION: u32 = u32::from_le_bytes(*b"vbv1");
+const VERSION: u32 = u32::from_le_bytes(*b"vbv2");
 
 /// Bord normal d'une capture (`stream`), ou coupure en son milieu.
 fn edge(stream: bool) -> UnjudgedWhy {
@@ -190,9 +196,17 @@ impl Vbv {
             p,
             s: State {
                 at_start,
+                known: true,
                 ..State::default()
             },
         })
+    }
+
+    /// La séquence a commencé avant la première image donnée : à 0xFFFF, son contenu est inconnu.
+    #[must_use]
+    pub fn joined(mut self) -> Vbv {
+        self.s.known = false;
+        self
     }
 
     /// Image suivante. Niveaux ([`Buf::Vbv`], en octets) : avant et après chaque retrait.
@@ -227,8 +241,11 @@ impl Vbv {
             } else {
                 UnjudgedWhy::NoSchedule
             };
+            let floor = self.s.floor;
             self.skip(why, x.decode_idx, x.time, out);
             self.s.since = 2;
+            // Rien n'est perdu : le buffer n'a pu que se remplir.
+            self.s.floor = floor.max(0);
         }
     }
 
@@ -237,6 +254,7 @@ impl Vbv {
     pub fn skip(&mut self, why: UnjudgedWhy, decode_idx: u32, time: i64, out: &mut dyn Sink) {
         self.settle(out);
         self.s.open = None;
+        (self.s.known, self.s.floor) = (false, 0);
         self.s.since = 0;
         self.s.at_start = false;
         out.unjudged(why, decode_idx, time);
@@ -278,6 +296,13 @@ impl Vbv {
         let size = i128::from(self.p.size_bits) * den;
         let own = i128::from(x.header_bits + x.body_bits) * den;
         let mut held = self.s.open.unwrap_or(size);
+        // Plein au moins, plein au plus : le contenu est connu, et le reste.
+        self.s.known |= self.s.floor >= size && held >= size;
+        if self.s.known {
+            self.s.floor = held;
+        }
+        let late = self.p.low_delay && held < own;
+        let known = self.s.known && !late;
         let mut left = held - own;
         if self.p.low_delay && own > size {
             // Elle n'y sera jamais entière.
@@ -296,10 +321,19 @@ impl Vbv {
                 out.fault(&VBV_UNDERFLOW, x.decode_idx, x.time, clamp(late));
             }
         }
-        out.held(Buf::Vbv, x.decode_idx, Some(bytes(held, den)));
+        out.held(Buf::Vbv, x.decode_idx, known.then(|| bytes(held, den)));
         out.level(Buf::Vbv, x.time, bytes(held, den));
         out.level(Buf::Vbv, x.time, bytes(left, den));
-        self.s.open = halves.map(|n| (left + n * gain).min(size));
+        let grown = |left: i128| halves.map_or(left, |n| (left + n * gain).min(size));
+        self.s.open = halves.map(|_| grown(left));
+        let least = self.s.floor - own;
+        // En faible délai, l'examen peut attendre que l'image soit là : il n'en reste alors peut-être rien.
+        let least = if self.p.low_delay {
+            least.max(0)
+        } else {
+            least
+        };
+        self.s.floor = grown(least);
     }
 
     /// Délai écrit.
@@ -396,7 +430,12 @@ impl Vbv {
             // Contenu juste avant le retrait ; une période plus tôt, l'arrondi ne peut plus l'expliquer.
             let (num, den) = arrived(&d.entries, r.at.min(known));
             let held = num - r.before * den;
-            let level = (r.at <= known).then(|| bytes(held, den));
+            // En faible délai, une image pas encore entière à cet instant part plus tard.
+            let late = self.p.low_delay && {
+                let (num, den) = arrived(&d.entries, (r.at + self.u.khz90).min(known));
+                num < r.after * den
+            };
+            let level = (r.at <= known && !late).then(|| bytes(held, den));
             out.held(Buf::Vbv, r.decode_idx, level);
             if r.at <= known {
                 out.level(Buf::Vbv, r.time, bytes(held, den));

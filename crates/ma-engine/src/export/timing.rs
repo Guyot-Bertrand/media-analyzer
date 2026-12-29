@@ -116,15 +116,21 @@ fn millis(ticks: i64) -> String {
     format!("{sign}{}.{:06}", nanos / 1_000_000, nanos % 1_000_000)
 }
 
-/// Nom de la colonne d'un buffer, unité comprise ; une estimation le dit.
-fn buffer_name(id: CurveId) -> String {
+/// Nom de la colonne d'un buffer, unité comprise ; une estimation le dit. `sizes_estimated` : voir
+/// [`ma_open::BuffersAnalysis::sizes_estimated`].
+fn buffer_name(id: CurveId, sizes_estimated: bool) -> String {
     match id {
         CurveId::Tb => "tb_bits".to_owned(),
         CurveId::Mb => "mb_bits".to_owned(),
         CurveId::Eb => "eb_bits".to_owned(),
         CurveId::Cpb { vcl, index } => {
             let hrd = if vcl { "vcl" } else { "nal" };
-            format!("cpb_{hrd}_{index}_bits")
+            let estimated = if sizes_estimated && !vcl {
+                "_estimated"
+            } else {
+                ""
+            };
+            format!("cpb_{hrd}_{index}_bits{estimated}")
         }
         CurveId::Vbv => "vbv_bits".to_owned(),
         CurveId::Dpb => "dpb_pictures".to_owned(),
@@ -241,7 +247,10 @@ fn write_csv(sink: &dyn Sink, job: &TimingJob) -> Result<(), ApiError> {
     sink.point(ExportPoint::Counted);
     sink.progress(0.0, JobStep::Writing);
     let mut file = AtomicFile::create(Path::new(&job.path))?;
-    let names = again.curves.iter().map(|&id| buffer_name(id));
+    let estimated = media
+        .buffers_analysis()
+        .is_some_and(|b| b.sizes_estimated());
+    let names = again.curves.iter().map(|&id| buffer_name(id, estimated));
     let header = [COLUMNS.to_owned()].into_iter().chain(names);
     let header = header.collect::<Vec<_>>().join(",");
     file.writer()

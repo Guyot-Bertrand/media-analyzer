@@ -2058,6 +2058,31 @@ fn csv_estimated_suffix() {
     }
 }
 
+/// Un MP4 ne garde pas la taille d'origine des images : le CPB NAL n'y est qu'estimé, et sa colonne le dit.
+#[covers("EXP.TIMING.01")]
+#[test]
+fn csv_nal_cpb_of_an_mp4_is_estimated() {
+    for (name, wanted) in [
+        ("h264_hrd_cbr_mp4", "cpb_nal_0_bits_estimated"),
+        ("h264_hrd_cbr", "cpb_nal_0_bits"),
+    ] {
+        let t = engine(|_| {});
+        let (s, video) = open_path(&t, &corpus_file(name));
+        checked(&t, s, video);
+        let text = exported(&t, s, whole(video), ExportFormat::Csv);
+        let (header, rows) = table(&text);
+        let cpb: Vec<_> = (0..header.len())
+            .filter(|&i| header[i].starts_with("cpb_"))
+            .collect();
+        assert!(cpb.iter().any(|&i| header[i] == wanted), "{header:?}");
+        for i in cpb {
+            let estimated = name.ends_with("mp4") && header[i].contains("nal");
+            assert_eq!(header[i].ends_with("_estimated"), estimated, "{header:?}");
+            assert!(rows.iter().filter(|r| !r[i].is_empty()).count() > 50);
+        }
+    }
+}
+
 /// Passe pas faite : colonnes vides, jamais 0. Passe en cours : l'export l'attend, et a tout.
 #[covers("EXP.TIMING.01")]
 #[test]

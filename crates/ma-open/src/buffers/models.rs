@@ -25,7 +25,7 @@ use crate::syntax::has_sets;
 /// Écart au-delà duquel l'horloge du HRD se recale sur celle du flux : elles dérivent l'une de l'autre.
 const DRIFT: i64 = TICKS_PER_SECOND / 1_000;
 
-const VERSION: u32 = u32::from_le_bytes(*b"mod1");
+const VERSION: u32 = u32::from_le_bytes(*b"mod2");
 
 /// Entrée de l'index à donner aux modèles.
 #[derive(Debug, Clone, Copy)]
@@ -132,6 +132,8 @@ pub(super) struct Models {
     dpb_opened: bool,
     vbv: Option<(VbvParams, Vbv)>,
     vbv_opened: bool,
+    /// Images perdues ou absentes depuis la dernière donnée au VBV.
+    vbv_joined: bool,
     intervals: VbvIntervals,
     estimated: Option<(Assumptions, EstimatedCpb)>,
     tap: Tap,
@@ -169,6 +171,7 @@ impl Models {
             dpb_opened: false,
             vbv: None,
             vbv_opened: false,
+            vbv_joined: ts,
             intervals: VbvIntervals::default(),
             estimated: None,
             tap: Tap::default(),
@@ -238,6 +241,7 @@ impl Models {
             self.close_output(false, at, out);
         }
         self.intervals.restart();
+        self.vbv_joined = true;
         self.stamps = StampAgreement::default();
         self.estimated = None;
         self.waiting = Some(why);
@@ -732,6 +736,13 @@ impl Models {
         if self.vbv.is_none() {
             match Vbv::new(params, !self.vbv_opened) {
                 Ok(vbv) => {
+                    // Une capture commence n'importe où ; un fichier, à sa première image.
+                    let midway = !self.vbv_opened && at.idx > 0;
+                    let vbv = if self.vbv_joined || midway {
+                        vbv.joined()
+                    } else {
+                        vbv
+                    };
                     out.open(Channel::Vbv, Kind::Vbv(params), self.codec);
                     self.vbv = Some((params, vbv));
                     self.vbv_opened = true;
@@ -739,6 +750,7 @@ impl Models {
                 Err(why) => return out.leave(Group::Vbv, why, at),
             }
         }
+        self.vbv_joined = false;
         let Some((_, vbv)) = &mut self.vbv else {
             return;
         };
@@ -842,6 +854,7 @@ impl Models {
                 self.sei,
                 self.dpb_opened,
                 self.vbv_opened,
+                self.vbv_joined,
             ] {
                 f.put(b);
             }
@@ -890,6 +903,7 @@ impl Models {
             &mut m.sei,
             &mut m.dpb_opened,
             &mut m.vbv_opened,
+            &mut m.vbv_joined,
         ] {
             *f = bool::get(b)?;
         }

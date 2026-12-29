@@ -1583,3 +1583,36 @@ fn rows_have_no_estimated_arrival() {
         assert!(estimated > 0 && exact > 250, "{why:?} {estimated} {exact}");
     }
 }
+
+/// Image à cheval sur un saut d'horloge annoncé : son dernier octet est daté dans la nouvelle base, son DTS dans
+/// l'ancienne. Ni l'export ni l'image seule ne les comparent.
+#[test]
+#[covers("EXP.TIMING.01", "UI.TIMING.07")]
+fn an_arrival_in_the_next_clock_base_is_not_given() {
+    let mut aus = plain(600, Some((25, 1)), at_25(0));
+    for (i, au) in aus.iter_mut().enumerate().skip(300) {
+        au.pts = 9_000_000 + i64::try_from(i - 300).unwrap() * 3_600;
+    }
+    // Une vingtaine de paquets, 150 ms : le saut tombe au milieu.
+    aus[299].bytes.extend([0x55; 3_600]);
+    let packet = u64::try_from(12_560 * MS).unwrap() * RATE / (188 * 8 * 27_000_000);
+    let media = ts(mux(aus).discontinuity_at(packet, 9_000_000 - 54_000));
+    let timing = media.media.timing_analysis().unwrap();
+    let mut rows = Vec::new();
+    timing
+        .rows(VIDEO, None, 40, &|| false, &mut |list| {
+            rows.extend(list);
+            true
+        })
+        .unwrap();
+    for idx in [298, 299, 301] {
+        let p = timing.picture_times(VIDEO, idx, &|| false);
+        let p = p.unwrap().unwrap();
+        let r = rows[idx as usize];
+        assert_eq!((r.arrival, r.margin), (p.arrival_last, p.margin), "{idx}");
+        let across = idx == 299;
+        assert_eq!(p.why, across.then_some(UnjudgedWhy::ClockBreak), "{p:?}");
+        assert_eq!(p.arrival_last.is_none(), across, "{p:?}");
+        assert!(p.arrival_first.is_some() && p.dts.is_some(), "{p:?}");
+    }
+}
