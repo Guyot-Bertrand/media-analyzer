@@ -79,7 +79,7 @@
   lot: M8
   acceptance:
     - "Aucune analyse ne lève de défaut sur la foi d'un PTS estimé ou inconnu."
-    - "Chaque analyse concernée dit « non jugé » avec la raison et ne passe pas au vert à cause de cette entrée."
+    - "Chaque analyse concernée dit « non jugé » avec la raison et ne passe pas au vert à cause de cette entrée ; seule l'image coupée par le début de la capture est un bord normal, qui n'empêche pas le vert (porteur, 2026-12-29)."
     - "La fiche vidéo ne se dit plus « sûre » quand une image manque."
   levels: [unit, integration]
   source: "conception M8f-bis, « Effet sur les analyses »"

@@ -61,6 +61,8 @@ Les octets d'avant le premier PUSI et les images reçues avant la première PMT 
 
 L'entrée au début perdu est **exclue** de la conformité, des buffers, de la dérive, de l'alignement audio, des tailles et débits par image et de la recherche de point d'accès ; chacune le dit « non jugé » avec la raison, jamais vert à cause d'elle. Un PTS estimé n'accuse personne.
 
+**Amendement du porteur (2026-12-29)** : l'image coupée par le début de la capture est un bord normal. Elle reste exclue des analyses et dite avec sa raison, mais n'empêche pas le vert.
+
 ## Export de diagnostic
 
 « Exporter un diagnostic » (menu Fichier et Aide), disponible dès qu'un fichier est ouvert, même si l'ouverture a échoué. Fichier texte, lisible avant envoi :
