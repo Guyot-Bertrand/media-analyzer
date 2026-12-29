@@ -996,3 +996,23 @@ test("every_glossary_tip_has_both_languages", async () => {
   const en = await read("en");
   fr.forEach((text, i) => expect(text, ids[i]).not.toBe(en[i]));
 });
+
+test("a view that cannot be read again says so, and can be asked again", async () => {
+  covers("UI.TIMING.01");
+  let fails = false;
+  const t = engine();
+  t.on("timing_view", (r) => {
+    if (fails) return { type: "io", kind: "truncated" } as never;
+    return { type: "ready", session: r.session, value: syntheticTimingView({ video: r.video }) };
+  });
+  show(t);
+  await drift();
+  expect(screen.queryByTestId("timing-reread")).toBeNull();
+  fails = true;
+  act(() => t.emit({ type: "resync" }));
+  const line = await screen.findByTestId("timing-reread");
+  expect(plain(line.textContent)).toContain("n'a pas pu être relu");
+  fails = false;
+  fireEvent.click(within(line).getByRole("button", { name: "Réessayer" }));
+  await waitFor(() => expect(screen.queryByTestId("timing-reread")).toBeNull());
+});

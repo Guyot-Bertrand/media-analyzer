@@ -2,11 +2,13 @@
 // la raison et « Lancer le contrôle ». Vaut pour la vidéo choisie, puis pour les autres vidéos si la passe s'est
 // arrêtée avant elles. En attente de son tour ou en cours, l'en-tête du rapport le dit déjà.
 import type { JSX } from "react";
-import { useT } from "../../i18n/I18nProvider";
+import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { EmptyState } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
+import { useTimingView } from "../TimingView/useTiming";
+import { summary } from "../TimingView/verdict";
 import { type CheckView, allJudged, changedRules, checkOfJob, gapsOf, isJudged, isStale } from "../VideoSheet/check";
 import { CheckActions, useCheck, useCheckText } from "../VideoSheet/SheetBanner";
 import { useSheetState } from "../VideoSheet/SheetProvider";
@@ -57,6 +59,24 @@ export function CheckNotice(): JSX.Element | null {
   );
 }
 
+/**
+ * Ce que l'analyse de timing et la passe des buffers laissent sans jugement ; `null` : rien. La passe ne suit que la
+ * vidéo choisie : avec plusieurs, les autres ne sont jamais tenues pour jugées.
+ */
+function useTimingGap(several: boolean): { clean: boolean; text: string | null } {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const session = useApp((x) => (x.session?.state === "ready" ? x.sessionId : null));
+  const videos = useApp((x) => x.session?.file?.videos.length ?? 0);
+  const video = useApp((x) => x.selection.video ?? x.current?.video ?? null);
+  const { view } = useTimingView(session, video, { progress: false });
+  if (videos === 0) return { clean: true, text: null };
+  if (view === null) return { clean: false, text: null };
+  const { led, text } = summary(view, l, t);
+  if (led !== "ok") return { clean: false, text: t("report-empty-timing", { said: [text, ...(several ? [t("report-empty-timing-one")] : [])].filter((x) => x !== "").join(" ") }) };
+  return several ? { clean: false, text: t("report-empty-timing", { said: t("report-empty-timing-one") }) } : { clean: true, text: null };
+}
+
 /** Rapport vide : « aucun message » n'y vaut « conforme » qu'une fois toutes les vidéos contrôlées, lues et jugées en entier. */
 export function NoMessage(): JSX.Element {
   const t = useT();
@@ -64,11 +84,12 @@ export function NoMessage(): JSX.Element {
   const settings = useApp((x) => x.settings);
   const several = useApp((x) => (x.session?.file?.videos.length ?? 0) > 1);
   const now = useStopped();
+  const timing = useTimingGap(several);
   // Des règles seulement coupées depuis : tout a bien été contrôlé.
   const stopped = now !== null && (now.check.pass.type !== "done" || changedRules(now.check, settings).on.length > 0);
   const latest = sheet?.latest ?? null;
   const clean = sheet === null || sheet.video === null || (latest !== null && isJudged(latest) && (!several || allJudged(sheet.checks)));
   const gaps = gapsText([...(latest === null ? [] : gapsOf(latest)), ...(sheet?.checks ?? []).flatMap((c) => c.unjudged ?? [])], t);
-  const body = [t(stopped ? "report-empty-unchecked-body" : "report-empty-body"), ...(gaps === null ? [] : [t("report-empty-gaps", { gaps })])];
-  return <EmptyState led={!stopped && clean ? "ok" : "info"} title={t("report-empty")} body={body.join(" ")} live="status" />;
+  const body = [t(stopped ? "report-empty-unchecked-body" : "report-empty-body"), ...(gaps === null ? [] : [t("report-empty-gaps", { gaps })]), ...(timing.text === null ? [] : [timing.text])];
+  return <EmptyState led={!stopped && clean && timing.clean ? "ok" : "info"} title={t("report-empty")} body={body.join(" ")} live="status" />;
 }

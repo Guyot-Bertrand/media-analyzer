@@ -285,6 +285,15 @@ describe("export of the timing tab", () => {
     expect(await note()).toContain("l'export attendra sa fin");
   });
 
+  test("a pass that cannot run gives the reason, not an advice that would fail", async () => {
+    covers("EXP.TIMING.01");
+    open({ buffers: { type: "off" }, buffers_wait: "index_incomplete" });
+    fireEvent.click(screen.getByTestId("export-format-csv"));
+    const text = await note();
+    expect(text).toContain("l'indexation s'est arrêtée avant la fin");
+    expect(text).not.toContain("Lancez");
+  });
+
   test("a stopped pass fills its columns up to where it went", async () => {
     open({ buffers: { type: "cancelled", percent: 30 }, buffers_wait: null });
     fireEvent.click(screen.getByTestId("export-format-csv"));

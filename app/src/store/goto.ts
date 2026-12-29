@@ -46,7 +46,7 @@ export function beginNavigation(store: StoreApi<AppState>): () => boolean {
 }
 
 export function goToFrame(s: AppState, presIdx: number, video: number): void {
-  if (video !== s.current?.video) {
+  if (video !== s.selection.video || video !== s.current?.video) {
     const pid = s.session?.file?.root.type === "transport_stream" ? video : null;
     s.selectStream(pid, video);
   }

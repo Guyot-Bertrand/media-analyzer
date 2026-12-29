@@ -257,8 +257,8 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
       if (v !== null) {
         const [a, b] = v.map((x) => fillText(band, x, unitOf(shown, timing.unit), l, t));
         const text = a === b ? (a ?? "") : t("timing-read-range", { min: a ?? "", max: b ?? "" });
-        parts.push(t("timing-read-fill", { name: bandName(band.id, t), v: text }));
-        tips.push(t(shown.estimated ? "timing-read-fill-estimated" : "timing-read-fill-tip"));
+        parts.push(t("timing-read-fill", { name: bandName(band.id, t, shown.sizes), v: text }));
+        tips.push(t(shown.estimated ? "timing-read-fill-estimated" : shown.sizes ? "timing-sizes-estimated" : "timing-read-fill-tip"));
       }
     }
     return { text: parts.length === 0 ? t("timing-read-none") : parts.join(" · "), tip: tips.join(" ") };
@@ -285,6 +285,17 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
         onDefect={select}
         readout={readout}
       />
+      {view !== null && error !== null && (
+        <div className="tm-note" data-testid="timing-reread">
+          <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
+          <span role="status">{t("timing-reread", { reason: failureText(error).message })}</span>
+          <Tooltip content={t("view-retry-tip")}>
+            <button type="button" className="tm-button" onClick={retry}>
+              {t("action-retry")}
+            </button>
+          </Tooltip>
+        </div>
+      )}
       {view !== null && <PassBanner view={view} analyses={analyses} />}
       {view !== null && (view.no_access === true || view.first_access != null) && (
         <div className="tm-note" data-testid="timing-access">

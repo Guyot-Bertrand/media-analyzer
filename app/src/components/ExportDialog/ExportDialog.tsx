@@ -18,7 +18,8 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useClient, useHost } from "../../store/context";
 import { failureLed, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
-import { timeText } from "../TimingView/format";
+import { useAnalyses } from "../../hooks/useAnalyses";
+import { timeText, waitText } from "../TimingView/format";
 import { useTimingView } from "../TimingView/useTiming";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "./ExportDialog.css";
@@ -84,6 +85,7 @@ type Phase =
 function TimingNote({ session, video }: { session: SessionId; video: number }): JSX.Element | null {
   const t = useT();
   const { view } = useTimingView(session, video);
+  const analyses = useAnalyses(session);
   if (view === null) return null;
   // Avant tout état de passe : relancer un contrôle sur un fichier réécrit échouerait.
   if (view.stale) {
@@ -98,10 +100,15 @@ function TimingNote({ session, video }: { session: SessionId; video: number }): 
   if (buffers.type === "done") return null;
   const wait = buffers.type === "waiting" || buffers.type === "running";
   const state = wait ? "run" : "info";
-  const text =
-    buffers.type === "cancelled" || buffers.type === "failed"
-      ? t("export-dlg-timing-part", { percent: buffers.percent })
-      : t(wait ? "export-dlg-timing-wait" : "export-dlg-timing-none");
+  // Un contrôle impossible ne se conseille pas.
+  const possible = analyses?.analyses.find((a) => a.kind === "buffers")?.available !== false;
+  const text = !possible
+    ? t("export-dlg-timing-impossible")
+    : buffers.type === "off" && !waitText(view.buffers_wait).launch
+      ? t("export-dlg-timing-index")
+      : buffers.type === "cancelled" || buffers.type === "failed"
+        ? t("export-dlg-timing-part", { percent: buffers.percent })
+        : t(wait ? "export-dlg-timing-wait" : "export-dlg-timing-none");
   return (
     <span className="export-partial" role="status" data-testid="export-timing-note">
       <Led state={state} size={12} label={t(LED_LABEL_IDS[state])} />

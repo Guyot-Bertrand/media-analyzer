@@ -10,13 +10,16 @@ export const isTiming = (r: ReportRow): boolean => r.family === "video" && (r.su
 
 /**
  * Ouvre l'onglet Timing sur le défaut de `row`. Un message sans défaut listé (constat, ou défaut au-delà de ceux que
- * la vue liste) y mène à son image, que la fenêtre suit. Rejette l'échec de la lecture.
+ * la vue liste) y mène à son image, que la fenêtre suit ; faux : sans image non plus, rien ne le situe. Rejette l'échec de
+ * la lecture.
  */
-export async function seeInTiming(client: Pick<EngineClient, "query">, store: StoreApi<AppState>, session: SessionId, row: ReportRow): Promise<void> {
-  const video = row.frame?.video ?? store.getState().selection.video;
-  if (video === null) return;
+export async function seeInTiming(client: Pick<EngineClient, "query">, store: StoreApi<AppState>, session: SessionId, row: ReportRow): Promise<boolean> {
+  const { selection, current } = store.getState();
+  // Un flux audio choisi dans l'arbre laisse la sélection sans vidéo.
+  const video = row.frame?.video ?? selection.video ?? current?.video;
+  if (video === undefined) return false;
   const { episodes } = await client.query("timing_view", { session, video });
-  if (store.getState().sessionId !== session) return;
+  if (store.getState().sessionId !== session) return true;
   const at = episodes.findIndex((e) => e.message === row.seq);
   const found = episodes[at];
   let episode: EpisodeRef | null = null;
@@ -28,4 +31,5 @@ export async function seeInTiming(client: Pick<EngineClient, "query">, store: St
   store.getState().openTiming({ video, episode });
   const pres = row.frame?.pres_idx ?? null;
   if (episode === null && pres !== null) goToFrame(store.getState(), pres, video);
+  return episode !== null || pres !== null;
 }

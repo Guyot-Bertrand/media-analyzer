@@ -22,7 +22,12 @@ export interface BufferModel {
   bands: Band[];
   missing: CurveInfo["reason"];
   estimated: boolean;
+  /** Taille des images connue à peu près : remplissage estimé, défauts compris, sans être une hypothèse de débit. */
+  sizes: boolean;
 }
+
+/** Le remplissage de cette courbe est estimé, d'une façon ou de l'autre. */
+export const guessed = (c: CurveInfo): boolean => c.estimated || c.sizes_estimated === true;
 
 const isBuffer = (id: CurveName): id is BufferCurve => id !== "margin" && id !== "cadence" && id !== "av";
 const TSTD: readonly CurveName[] = ["tb", "mb", "eb"];
@@ -38,7 +43,7 @@ export function modelsOf(view: TimingView): BufferModel[] {
   for (const info of view.curves) {
     if (!isBuffer(info.id)) continue;
     const key = keyOf(info);
-    const m = out.get(key) ?? { key, bands: [], missing: null, estimated: info.estimated };
+    const m = out.get(key) ?? { key, bands: [], missing: null, estimated: info.estimated, sizes: info.sizes_estimated === true };
     if (info.available) m.bands.push({ id: info.id, info });
     else m.missing ??= info.reason;
     out.set(key, m);
@@ -50,12 +55,18 @@ export const applies = (m: BufferModel): boolean => m.bands.length > 0;
 
 const CURVE_NAMES = { tb: "TB", mb: "MB", eb: "EB", cpb: "CPB", dpb: "DPB", vbv: "VBV" } as const satisfies Record<Exclude<BufferCurve, "cpb_estimated">, string>;
 /** Nom d'une bande : le sigle de la norme ; une estimation le dit. */
-export const bandName = (id: BufferCurve, t: Translate): string => (id === "cpb_estimated" ? t("timing-model-cpb-estimated") : CURVE_NAMES[id]);
+export const bandName = (id: BufferCurve, t: Translate, sizes = false): string => {
+  if (id === "cpb_estimated") return t("timing-model-cpb-estimated");
+  return sizes ? t("timing-band-sizes", { name: CURVE_NAMES[id] }) : CURVE_NAMES[id];
+};
 
 export function modelName(m: BufferModel, t: Translate): string {
   if (m.key === "tstd") return "T-STD";
   const [id, hrd, index] = m.key.split(":");
-  if (id === "cpb") return t("timing-model-cpb", { hrd: hrd ?? "nal", index: index ?? "0" });
+  if (id === "cpb") {
+    const name = t("timing-model-cpb", { hrd: hrd ?? "nal", index: index ?? "0" });
+    return m.sizes ? t("timing-model-sizes", { name }) : name;
+  }
   return bandName(id as BufferCurve, t);
 }
 
@@ -69,7 +80,7 @@ export const BAND_TIPS = {
   vbv: "timing-vbv-tip",
 } as const satisfies Record<BufferCurve, string>;
 
-export const modelTip = (m: BufferModel, t: Translate): string => t(m.key === "tstd" ? "timing-tstd-tip" : BAND_TIPS[m.key.split(":")[0] as BufferCurve]);
+export const modelTip = (m: BufferModel, t: Translate): string => [t(m.key === "tstd" ? "timing-tstd-tip" : BAND_TIPS[m.key.split(":")[0] as BufferCurve]), ...(m.sizes ? [t("timing-sizes-estimated")] : [])].join(" ");
 
 /** « T-STD (raison), CPB NAL · test 0 (raison) » : modèles sans courbe. */
 export const missingText = (models: readonly BufferModel[], t: Translate): string =>

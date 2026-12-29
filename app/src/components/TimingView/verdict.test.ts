@@ -2,7 +2,7 @@ import type { TimingUnjudged, TimingView } from "@contract";
 import { expect, test } from "vitest";
 import { covers } from "../../test/covers";
 import { syntheticEpisode, syntheticTimingView } from "../../test/fixtures/syntheticTiming";
-import { timingLed } from "./verdict";
+import { summary, timingLed } from "./verdict";
 
 const clean = { verdict: "ok", episodes: [], episodes_total: 0, buffers: { type: "done" } } satisfies Partial<TimingView>;
 const led = (over: Partial<TimingView>) => timingLed(syntheticTimingView({ ...clean, ...over }));
@@ -20,6 +20,15 @@ test("green needs every rule on and judged, buffers included", () => {
   expect(led({ unjudged: [{ ...gap, exempt: true }] })).toBe("ok");
   expect(led({ verdict: "not_applicable" })).toBe("info");
   expect(led({ stale: true })).toBe("info");
+});
+
+test("listed defects do not hide the rules that are off", () => {
+  covers("UI.TIMING.01");
+  const said = (rules: TimingView["rules"], unjudged: TimingUnjudged[] = []): string => summary(syntheticTimingView({ rules, unjudged }), "fr", (id) => id).text;
+  expect(said({ threshold_ms: 40, timing: true, buffer: true })).toBe("");
+  expect(said({ threshold_ms: 40, timing: true, buffer: false })).toBe("timing-rules-buffer-off");
+  expect(said({ threshold_ms: 0, timing: true, buffer: true })).toBe("timing-threshold-off");
+  expect(said({ threshold_ms: 40, timing: false, buffer: true }, [gap])).toBe("timing-gaps. timing-rules-timing-off");
 });
 
 test("a fault comes first, then the state of both passes", () => {

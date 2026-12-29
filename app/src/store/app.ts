@@ -799,7 +799,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     openTiming({ video, episode }) {
       const s = get();
       if (s.sessionId === null) return;
-      if (video !== s.current?.video) s.selectStream(s.session?.file?.root.type === "transport_stream" ? video : null, video);
+      // La sélection peut être ailleurs (audio, structure) sans que l'image courante ait changé de vidéo.
+      if (video !== s.selection.video || video !== s.current?.video) s.selectStream(s.session?.file?.root.type === "transport_stream" ? video : null, video);
       if (episode !== null) s.keepTiming(s.sessionId, video, { episode, reveal: true });
       s.showView("timing");
     },

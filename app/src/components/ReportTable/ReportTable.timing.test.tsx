@@ -1,8 +1,8 @@
 // Le rapport et l'onglet Timing (UI.TIMING.07, RPT.HINT.01) : sous-familles, piste, « Voir dans Timing ».
-import type { ReportRow } from "@contract";
+import type { ReportRow, TimingView } from "@contract";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { timingOf } from "../../store/app";
+import { type AppState, timingOf } from "../../store/app";
 import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticReportEngine, syntheticReportRow } from "../../test/fixtures/syntheticReport";
@@ -26,14 +26,14 @@ const defect = (row: number, over: Partial<ReportRow> = {}): ReportRow =>
     ...over,
   });
 
-function open(rows: ReportRow[], locale: "fr" | "en" = "fr") {
+function open(rows: ReportRow[], locale: "fr" | "en" = "fr", state: Partial<AppState> = {}, view: Partial<TimingView> = {}) {
   const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: rows.length, row: (r) => rows[r] as ReportRow }) });
   // Deux défauts à la même image : le message dit lequel.
   const episodes = [syntheticEpisode({ first_idx: 7, message: 50 }), syntheticEpisode({ first_idx: 7, message: 1 })];
-  transport.on("timing_view", (r) => ({ type: "ready", session: r.session, value: syntheticTimingView({ video: r.video, episodes }) }));
-  const view = renderWithApp(<ReportTable />, { transport, locale, state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: null }, current: { video: SYNTHETIC_VIDEO, presIdx: 3 } } });
+  transport.on("timing_view", (r) => ({ type: "ready", session: r.session, value: syntheticTimingView({ video: r.video, episodes, ...view }) }));
+  const shown = renderWithApp(<ReportTable />, { transport, locale, state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: null }, current: { video: SYNTHETIC_VIDEO, presIdx: 3 }, ...state } });
   fireEvent.click(screen.getByTestId("report-group"));
-  return { ...view, transport };
+  return { ...shown, transport };
 }
 const rowAt = async (seq: number): Promise<HTMLElement> => {
   await waitFor(() => expect(screen.queryAllByTestId("report-row").some((r) => r.dataset["seq"] === String(seq))).toBe(true));
@@ -64,6 +64,52 @@ describe("timing in the report", () => {
     await waitFor(() => expect(store.getState().viewRequest?.tab).toBe("timing"));
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(5));
     expect(timingOf(store.getState(), 1, SYNTHETIC_VIDEO).episode).toBeNull();
+  });
+
+  test("an audio stream chosen in the tree does not leave the tab without its video", async () => {
+    covers("UI.TIMING.07");
+    for (const row of [defect(1), defect(5), defect(5, { frame: null })]) {
+      const { store, unmount } = open([row], "fr", { selection: { video: null, pid: 0x0101 } });
+      fireEvent.click(await rowAt(row.seq));
+      fireEvent.click(screen.getByTestId("report-see-timing"));
+      await waitFor(() => expect(store.getState().viewRequest?.tab).toBe("timing"));
+      expect(store.getState().selection.video).toBe(SYNTHETIC_VIDEO);
+      unmount();
+    }
+  });
+
+  test("a message that nothing places on the graph says so", async () => {
+    covers("UI.TIMING.07");
+    const { store } = open([defect(5, { frame: null })]);
+    fireEvent.click(await rowAt(5));
+    fireEvent.click(screen.getByTestId("report-see-timing"));
+    await waitFor(() => expect(plain(document.body.textContent)).toContain("Ce message n'a pas de place sur le graphe"));
+    expect(store.getState().viewRequest?.tab).toBe("timing");
+  });
+
+  test("an empty report is green only once timing and buffers are judged", async () => {
+    covers("UI.TIMING.01");
+    const none: Partial<TimingView> = { verdict: "ok", episodes: [], episodes_total: 0 };
+    const led = (): string | undefined => screen.getByTestId("report-empty").querySelector<HTMLElement>(".led")?.dataset["state"];
+    const state = (videos: number): Partial<AppState> => {
+      const session = syntheticReadySession(1);
+      const [video] = session.file?.videos ?? [];
+      return session.file === null || video === undefined ? {} : { session: { ...session, file: { ...session.file, videos: Array.from({ length: videos }, () => video) } } };
+    };
+    const first = open([], "fr", state(1), { ...none, buffers: { type: "done" }, buffers_wait: null });
+    await screen.findByTestId("report-empty");
+    await waitFor(() => expect(led()).toBe("ok"));
+    first.unmount();
+    for (const [videos, view, said] of [
+      [1, { ...none }, "Buffers non contrôlés"],
+      [1, { ...none, timing: { type: "running", percent: 3 }, verdict: "pending" }, "Analyse pas terminée"],
+      [2, { ...none, buffers: { type: "done" }, buffers_wait: null }, "la vidéo choisie"],
+    ] as [number, Partial<TimingView>, string][]) {
+      const { unmount } = open([], "fr", state(videos), view);
+      await waitFor(() => expect(plain(screen.getByTestId("report-empty").textContent)).toContain(said));
+      expect(led()).toBe("info");
+      unmount();
+    }
   });
 
   test("the hint takes its place under the row, and moves nothing above", async () => {

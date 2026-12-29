@@ -8,7 +8,7 @@ import { Tooltip } from "../Tooltip/Tooltip";
 import { BREAK_MARKS, BreakMarks, placeOf } from "./AxisMarks";
 import { CurveChart, type ChartCurve, type ChartZone, type CurveColor } from "./CurveChart";
 import { type Span, columnOf, overlaps } from "./axis";
-import { BAND_TIPS, type Band, type BufferCurve, type FillUnit, bandName, fillText, isIn, marksOf, sizeText } from "./buffers";
+import { BAND_TIPS, type Band, type BufferCurve, type FillUnit, bandName, fillText, guessed, isIn, marksOf, sizeText } from "./buffers";
 import { episodeMeta, episodeTitle, timeText } from "./format";
 import { SEVERITY_LEDS } from "./verdict";
 
@@ -78,12 +78,13 @@ export function BufferBand({
   const l = useLocale() === "en" ? "en" : "fr";
   const { id, info } = band;
   const [from, to] = window;
-  const name = bandName(id, t);
+  const name = bandName(id, t, info.sizes_estimated === true);
+  const dotted = guessed(info);
   const { xs, curves } = useMemo(() => {
     const { xs, column } = columnOf(series?.points ?? []);
-    const curve: ChartCurve = { id, color: BAND_COLORS[id], dash: info.estimated ? [1.5, 4] : [], round: info.estimated, column };
+    const curve: ChartCurve = { id, color: BAND_COLORS[id], dash: dotted ? [1.5, 4] : [], round: dotted, column };
     return { xs, curves: [curve] };
-  }, [series, id, info.estimated]);
+  }, [series, id, dotted]);
   // Échelle : la taille, et ce qui la dépasse. Sans taille connue, le plus haut point.
   const seen = useMemo(() => (series?.points ?? []).reduce((m, p) => Math.max(m, p.broken === true ? 0 : (p.max ?? 0)), 0), [series]);
   const top = Math.max(info.max ?? 0, seen, 1);
@@ -136,7 +137,7 @@ export function BufferBand({
           const tip = [
             ...(m.count > 1 ? [t("timing-mark-several", { n: m.count, count: String(m.count) })] : []),
             `${episodeTitle(e, threshold, t)}, ${timeText(e.start)} · ${episodeMeta(e, l, t)}.`,
-            ...(info.estimated ? [t("timing-mark-estimated")] : []),
+            ...(info.estimated ? [t("timing-mark-estimated")] : info.sizes_estimated === true ? [t("timing-sizes-estimated")] : []),
             ...(id === "cpb" && cpbUnsure ? [t("timing-mark-cpbs")] : []),
           ].join(" ");
           return (
@@ -148,7 +149,7 @@ export function BufferBand({
           );
         })}
       </CurveChart>
-      <Tooltip content={`${t(BAND_TIPS[id])} ${sizeText(band, l, t)}.`}>
+      <Tooltip content={[`${t(BAND_TIPS[id])} ${sizeText(band, l, t)}.`, ...(info.sizes_estimated === true ? [t("timing-sizes-estimated")] : [])].join(" ")}>
         <span className="tm-band-name tm-help" tabIndex={0} data-testid={`timing-band-name-${id}`}>
           {name}
         </span>

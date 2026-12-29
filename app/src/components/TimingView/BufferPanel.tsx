@@ -18,7 +18,7 @@ import { EstimateBanner } from "./EstimateBanner";
 import { ModelMenu } from "./ModelMenu";
 import { Launch, Reopen, Stop } from "./PassBanner";
 import { type Span, TICKS_PER_S } from "./axis";
-import { type Band, type BufferCurve, type BufferModel, type FillUnit, BAND_TIPS, bandName, bufferGaps, cpbUnsure, fillText, missingText, modelGaps, sizeText } from "./buffers";
+import { type Band, type BufferCurve, type BufferModel, type FillUnit, BAND_TIPS, bandName, bufferGaps, cpbUnsure, fillText, guessed, missingText, modelGaps, sizeText } from "./buffers";
 import { behindText, gapsText, partialWhy, timeText, waitText } from "./format";
 
 /** Bandes montrées, sans celles que l'utilisateur a retirées. */
@@ -119,10 +119,10 @@ export function BufferStats({ view, shown, bands, series, unit }: { view: Timing
     if (s === null) return [];
     const [min, max] = [fillText(b, s.min, unit, l, t), fillText(b, s.max, unit, l, t)];
     const text =
-      b.info.unit === "pictures" && unit === "bits" ? t("timing-fill-pictures", { name: bandName(b.id, t), min, max, n: s.max }) : t("timing-fill", { name: bandName(b.id, t), min, max });
+      b.info.unit === "pictures" && unit === "bits" ? t("timing-fill-pictures", { name: bandName(b.id, t), min, max, n: s.max }) : t("timing-fill", { name: bandName(b.id, t, b.info.sizes_estimated === true), min, max });
     return [[text, ...(s.partial ? [partialWhy(modelGaps(view.unjudged, shown), t)] : [])].join(" · ")];
   });
-  const estimated = bands.some((b) => b.info.estimated);
+  const estimated = bands.some((b) => guessed(b.info));
   return (
     <Tooltip content={[...lines.map((x) => `${x}.`), t(estimated ? "timing-fill-estimated-tip" : "timing-fill-tip")].join(" ")}>
       <span className="tm-stats mono" data-testid="timing-fill" tabIndex={0}>
@@ -295,6 +295,12 @@ export function BufferPanel({
     <div className="tm-graph">
       {(pass.type !== "done" || view.buffers_rules != null || view.stale) && <PassLine view={view} analyses={analyses} models={models} card={false} />}
       {shown.estimated && <EstimateBanner video={view.video} assumptions={shown.bands[0]?.info.assumptions ?? null} />}
+      {shown.sizes && (
+        <div className="tm-note" role="note" data-testid="timing-sizes-estimated">
+          <Led state="info" size={12} label={t(LED_LABEL_IDS.info)} />
+          <span>{t("timing-sizes-estimated")}</span>
+        </div>
+      )}
       {(gaps !== null || !view.rules.buffer) && (
         <div className="tm-note" role="note" data-testid="timing-buffers-gaps">
           <Led state="info" size={12} label={t(LED_LABEL_IDS.info)} />

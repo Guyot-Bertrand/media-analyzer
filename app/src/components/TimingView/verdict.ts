@@ -36,8 +36,14 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
   if (view.timing.type !== "done") return { led, text: t("timing-pending"), notes: [] };
   const notes = notesOf(view.unjudged, l, t);
   const gaps = gapsText(view.unjudged, t);
-  if (view.episodes.length > 0) return { led, text: gaps ?? "", notes };
   const { rules } = view;
+  /** Ce que les réglages coupent, qu'il y ait des défauts ou non. */
+  const off = [
+    ...(rules.timing ? [] : [t("timing-rules-timing-off")]),
+    ...(rules.buffer ? [] : [t("timing-rules-buffer-off")]),
+    ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : []),
+  ];
+  if (view.episodes.length > 0) return { led, text: off.length === 0 ? (gaps ?? "") : [...(gaps === null ? [] : [`${gaps}.`]), ...off].join(" "), notes };
   if (!rules.timing && !rules.buffer) return { led, text: t("timing-rules-off"), notes: [] };
   const { buffers } = view;
   const passOver = buffers.type === "done" && view.buffers_rules == null && !view.stale;
@@ -47,9 +53,7 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
     ...(missing === null || !rules.timing ? [] : [t("timing-unmeasured", { why: whyText(missing, t) })]),
     // Une estimation n'est jamais un verdict.
     ...(passOver && rules.buffer && simulated.some((m) => m.estimated) ? [t("timing-estimate-unjudged")] : []),
-    ...(rules.timing ? [] : [t("timing-rules-timing-off")]),
-    ...(rules.buffer ? [] : [t("timing-rules-buffer-off")]),
-    ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : []),
+    ...off,
     // Des règles changées ne se disent que d'un contrôle fini : sinon, il n'a rendu aucun défaut.
     ...(view.buffers.type !== "done" ? [`${t("timing-buffers-unchecked")}.`] : view.buffers_rules != null ? [t("timing-buffers-rules")] : []),
   ];

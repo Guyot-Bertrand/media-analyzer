@@ -530,3 +530,21 @@ test("every tooltip of the panel exists in english", async () => {
   for (const el of panel().querySelectorAll<HTMLElement>("[data-tip]")) expect(el.dataset["tip"]).not.toMatch(/timing-|[àéè]/);
   expect(plain(screen.getByTestId("timing-band-name-cpb_estimated").textContent)).toBe("Estimated CPB");
 });
+
+test("a CPB filled with estimated sizes says so everywhere, and keeps its defects", async () => {
+  covers("UI.TIMING.01", "BUF.EST.01");
+  const curves = TIMING_TSTD.filter((c) => c.id === "cpb").map((c) => (c.cpb?.vcl === false ? { ...c, sizes_estimated: true, faults: 1 } : { ...c, faults: 0 }));
+  const defect = syntheticEpisode({ id: "buf-cpb-underflow", severity: "error", hint: "buf-cpb-underflow-hint" });
+  const { store } = show(engine(withBuffers(curves, { episodes: [defect], episodes_total: 1, verdict: "error" })));
+  const plot = await plotOf("cpb");
+  expect(plot.opts.series[1]?.dash).toBeTruthy();
+  expect(plain(screen.getByTestId("timing-sizes-estimated").textContent)).toContain("Remplissage estimé");
+  expect(within(screen.getByTestId("timing-model")).getAllByRole("option").map((o) => plain(o.textContent))[0]).toContain("remplissage estimé");
+  expect(plain(screen.getByTestId("timing-status").textContent)).toContain("CPB (estimé)");
+  // Le défaut garde sa gravité.
+  expect(screen.getByTestId("timing-mark").querySelector(".led")).toHaveAttribute("data-state", "err");
+  // L'autre CPB, compté sans ces octets, est exact.
+  act(() => store.getState().keepTiming(1, SYNTHETIC_VIDEO, { model: "cpb:vcl:1" }));
+  await waitFor(() => expect(screen.queryByTestId("timing-sizes-estimated")).toBeNull());
+  expect(plain(screen.getByTestId("timing-status").textContent)).not.toContain("estimé");
+});

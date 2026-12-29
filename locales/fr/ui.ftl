@@ -769,6 +769,8 @@ export-dlg-view-timing = Timing, une ligne par image, de { $from } à { $to }
 export-dlg-view-timing-all = Timing, une ligne par image, tout le fichier
 export-dlg-view-timing-text = Timing, tous les défauts de la vidéo, avec leurs pistes de solution
 export-dlg-timing-none = Buffers pas contrôlés : leurs colonnes resteront vides. Lancez leur contrôle dans l’onglet Timing pour les remplir.
+export-dlg-timing-index = Buffers pas contrôlés : l'indexation s'est arrêtée avant la fin. Leurs colonnes resteront vides. Rouvrez le contenu pour l'indexer en entier.
+export-dlg-timing-impossible = Buffers pas contrôlés : ce contenu ne le permet pas. Leurs colonnes resteront vides.
 export-dlg-timing-part = Contrôle des buffers arrêté à { $percent } % : leurs colonnes resteront vides au-delà. Relancez-le dans l’onglet Timing pour les remplir.
 export-dlg-timing-stale = Le fichier a été réécrit depuis son ouverture : ses images ne peuvent plus être relues, l'export en CSV échouera. Rouvrez-le pour l'analyser à nouveau.
 export-dlg-timing-wait = Contrôle des buffers en cours : l'export attendra sa fin pour remplir leurs colonnes.
@@ -3332,6 +3334,9 @@ report-check-others-cancelled = { $done ->
    *[other] Contrôle interrompu : { $done } vidéos sur { $total } contrôlées.
 }
 report-empty-gaps = Pas tout jugé : { $gaps }.
+report-empty-timing = Timing et buffers : { $said }
+report-empty-timing-one = Seule la vidéo choisie est comptée ici : chaque vidéo a son verdict dans l'onglet Timing.
+report-timing-unplaced = Ce message n'a pas de place sur le graphe : il ne cite ni image, ni défaut listé. L'onglet Timing est ouvert sur sa vidéo.
 
 ## Onglet Timing (M8f, TimingView.dc.html)
 
@@ -3560,6 +3565,7 @@ timing-note-exempt = { $n ->
    *[other] { $count } règles sans objet : { $why }.
 }
 timing-pending = Analyse pas terminée
+timing-reread = L'onglet n'a pas pu être relu, il peut être en retard : { $reason }
 timing-rules-off = Aucun contrôle : les règles de timing et de buffer sont coupées dans les réglages.
 timing-rules-timing-off = Les règles de timing sont coupées dans les réglages.
 timing-rules-buffer-off = Les règles de buffer sont coupées dans les réglages.
@@ -3627,6 +3633,9 @@ timing-model-cpb = CPB { $hrd ->
    *[vcl] VCL
 } · test { $index }
 timing-model-cpb-estimated = CPB estimé
+timing-model-sizes = { $name }, remplissage estimé
+timing-band-sizes = { $name } (estimé)
+timing-sizes-estimated = Remplissage estimé : ce format réécrit le découpage des images, dont la taille d'origine n'est connue qu'à peu près. Un défaut de très peu peut venir de là.
 timing-tstd-tip = Décodeur de référence d'un flux de transport (norme H.222.0) : trois buffers à la suite, TB, MB puis EB.
 timing-tb-tip = Buffer de transport (TB) : 512 octets, qui reçoivent chaque paquet de la vidéo et se vident vers MB. Il se remplit et se vide sans cesse, c'est normal ; il ne doit pas déborder.
 timing-mb-tip = Buffer de multiplexage (MB) : il absorbe l'irrégularité du multiplexage avant EB. S'il déborde, la vidéo arrive trop vite ou trop groupée.

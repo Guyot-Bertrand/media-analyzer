@@ -535,7 +535,10 @@ export function ReportTable({ onHide, ott = null, folded = false }: { onHide?: (
   const seeTiming = (row: ReportRow): void => {
     if (session === null) return;
     setNotice(null);
-    seeInTiming(client, store, session, row).catch((e: unknown) => setNotice({ session, text: failureText(asFailure(e)).message }));
+    const say = (placed: boolean): void => {
+      if (!placed) setNotice({ session, text: t("report-timing-unplaced") });
+    };
+    seeInTiming(client, store, session, row).then(say).catch((e: unknown) => setNotice({ session, text: failureText(asFailure(e)).message }));
   };
 
   const canExport = session !== null;

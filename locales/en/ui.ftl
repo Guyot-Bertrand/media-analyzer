@@ -769,6 +769,8 @@ export-dlg-view-timing = Timing, one row per picture, from { $from } to { $to }
 export-dlg-view-timing-all = Timing, one row per picture, whole file
 export-dlg-view-timing-text = Timing, all the defects of the video, with their possible fixes
 export-dlg-timing-none = Buffers not checked: their columns will stay empty. Run their check in the Timing tab to fill them.
+export-dlg-timing-index = Buffers not checked: indexing stopped before the end. Their columns will stay empty. Reopen the content to index it in full.
+export-dlg-timing-impossible = Buffers not checked: this content does not allow it. Their columns will stay empty.
 export-dlg-timing-part = Buffer check stopped at { $percent }%: their columns will stay empty beyond that. Run it again in the Timing tab to fill them.
 export-dlg-timing-stale = The file was rewritten since it was opened: its pictures can no longer be read, so the CSV export will fail. Open it again to analyse it.
 export-dlg-timing-wait = Buffer check running: the export will wait for its end to fill their columns.
@@ -3329,6 +3331,9 @@ report-check-others-cancelled = { $done ->
    *[other] Check interrupted: { $done } videos of { $total } checked.
 }
 report-empty-gaps = Not everything was judged: { $gaps }.
+report-empty-timing = Timing and buffers: { $said }
+report-empty-timing-one = Only the chosen video counts here: each video has its verdict in the Timing tab.
+report-timing-unplaced = This message has no place on the graph: it names neither a picture nor a listed defect. The Timing tab is open on its video.
 
 ## Timing tab (M8f, TimingView.dc.html)
 
@@ -3557,6 +3562,7 @@ timing-note-exempt = { $n ->
    *[other] { $count } rules not applicable: { $why }.
 }
 timing-pending = Analysis not finished
+timing-reread = The tab could not be read again, it may be out of date: { $reason }
 timing-rules-off = No check: the timing and buffer rules are turned off in the settings.
 timing-rules-timing-off = The timing rules are turned off in the settings.
 timing-rules-buffer-off = The buffer rules are turned off in the settings.
@@ -3624,6 +3630,9 @@ timing-model-cpb = { $hrd ->
    *[vcl] VCL
 } CPB · test { $index }
 timing-model-cpb-estimated = Estimated CPB
+timing-model-sizes = { $name }, estimated fullness
+timing-band-sizes = { $name } (estimated)
+timing-sizes-estimated = Estimated fullness: this format rewrites how pictures are split, so their original size is only known approximately. A very small defect can come from that.
 timing-tstd-tip = Reference decoder of a transport stream (H.222.0): three buffers in a row, TB, MB then EB.
 timing-tb-tip = Transport buffer (TB): 512 bytes that receive each packet of the video and drain into MB. It fills and empties all the time, which is normal; it must not overflow.
 timing-mb-tip = Multiplexing buffer (MB): it absorbs the irregularity of the multiplex before EB. If it overflows, the video arrives too fast or too bunched up.
