@@ -40,6 +40,7 @@ export const WHY_TEXTS = {
   profile_unjudged: { short: "sheet-why-profile-unjudged", long: "sheet-why-profile-unjudged-long" },
   start_lost: { short: "sheet-why-start-lost", long: "sheet-why-start-lost-long" },
   capture_start: { short: "sheet-why-capture-start", long: "sheet-why-capture-start-long" },
+  before_pmt: { short: "sheet-why-before-pmt", long: "sheet-why-before-pmt-long" },
   disabled: { short: "sheet-why-disabled", long: "sheet-why-disabled-long" },
   other: { short: "sheet-why-other", long: "sheet-why-other-long" },
 } as const satisfies Record<UnjudgedReason, WhyText>;

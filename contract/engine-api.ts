@@ -1598,7 +1598,7 @@ measured_max: number | null, };
 /**
  * Pourquoi une règle n'a pas été jugée dans la séquence.
  */
-export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "start_lost" | "capture_start" | "disabled" | "other";
+export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "start_lost" | "capture_start" | "before_pmt" | "disabled" | "other";
 
 /**
  * Règle qui n'a pas pu juger une ligne.
@@ -2023,7 +2023,7 @@ export type NoSlope = "unfinished" | "unjudged" | "measured" | "short";
 /**
  * Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
  */
-export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "backlog" | "no_schedule" | "before_buffering" | "buffering_late" | "hrd_delay" | "decoding_unit" | "unknown_size" | "stream_edge" | "sequence_edge" | "unreadable" | "unknown_refs" | "mixed_delays" | "removal_late" | "level_limit" | "nothing_declared" | "rate_too_high" | "buffer_too_large" | "unknown_schedule" | "several_cpbs" | "no_clock" | "extreme" | "dpb_too_large" | "no_rate" | "unknown_profile" | "mpeg1" | "maybe_still" | "no_hrd" | "no_sei" | "unknown_fill" | "start_lost" | "capture_start" | "other";
+export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "backlog" | "no_schedule" | "before_buffering" | "buffering_late" | "hrd_delay" | "decoding_unit" | "unknown_size" | "stream_edge" | "sequence_edge" | "unreadable" | "unknown_refs" | "mixed_delays" | "removal_late" | "level_limit" | "nothing_declared" | "rate_too_high" | "buffer_too_large" | "unknown_schedule" | "several_cpbs" | "no_clock" | "extreme" | "dpb_too_large" | "no_rate" | "unknown_profile" | "mpeg1" | "maybe_still" | "no_hrd" | "no_sei" | "unknown_fill" | "start_lost" | "capture_start" | "before_pmt" | "other";
 
 /**
  * Règles jugées par une analyse de timing : seuil et sous-familles.

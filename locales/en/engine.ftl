@@ -1658,6 +1658,7 @@ buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe 
     [unknown-fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full: the picture may not be complete in it
     [start-lost] the start of the picture is lost: it is not judged, and is not used to judge the others
     [capture-start] first picture, cut by the start of the capture: nothing is missing from the stream
+    [before-pmt] the start of the picture came before the table (PMT) that declares the video, and is not read: the picture is not judged, and is not used to judge the others
     [before-access] the stream starts before the first access point: these pictures cannot be decoded on their own
     [access-late] the first access point comes more than 10 s after the start of the stream
     [before-pcr] the first PCR has not arrived yet: the arrival time of the packets is unknown
@@ -1837,5 +1838,6 @@ export-timing-why = { $reason ->
     [unknown_fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full
     [start_lost] the start of the picture is lost: it is not judged, and is not used to judge the others
     [capture_start] first picture, cut by the start of the capture: nothing is missing from the stream
+    [before_pmt] the start of the picture came before the table (PMT) that declares the video, and is not read: the picture is not judged, and is not used to judge the others
    *[other] reason this version cannot name
 }

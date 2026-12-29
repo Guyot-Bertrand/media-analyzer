@@ -103,6 +103,7 @@ export const WHY_TEXTS = {
   unknown_fill: "timing-why-unknown-fill",
   start_lost: "timing-why-start-lost",
   capture_start: "timing-why-capture-start",
+  before_pmt: "timing-why-before-pmt",
   other: "timing-why-other",
 } as const satisfies Record<TimingReason, string>;
 

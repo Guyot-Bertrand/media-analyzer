@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ma_core::{AxisTime, Codec, Param, Severity};
+use ma_core::{AxisTime, Codec, Integrity, LostWhy, Param, Severity};
 use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{NetResolver, VariantRef, open_manifest};
@@ -492,6 +492,7 @@ fn unjudged_listed() {
 #[test]
 #[covers("BUF.PASS.01")]
 fn a_capture_cut_at_both_ends_stays_green() {
+    let mut unread = 0;
     for (name, rules) in [
         (
             "h264_hrd_cbr",
@@ -505,13 +506,22 @@ fn a_capture_cut_at_both_ends_stays_green() {
         let pid = |n: usize| u16::from_be_bytes([bytes[n * 188 + 1], bytes[n * 188 + 2]]) & 0x1FFF;
         let last = (0..count).rev().find(|&n| pid(n) == VIDEO_PID).unwrap();
         for from in [count / 7, count / 5] {
-            // Sans table avant la première image, sa perte n'est plus un bord : elle empêche « conforme ».
+            // Coupe brute : si une image commence avant la PMT, elle n'est pas lue, et ce n'est plus un bord.
+            // Elle seule empêche « conforme », et le reste est jugé.
             let raw = open("raw.ts", &bytes[from * 188..last * 188]);
             let s = analysed(raw.media.as_ref(), VIDEO);
             assert_eq!(s.faults(), [""; 0], "{name} {from}");
-            let real = s.unjudged.iter().filter(|u| !u.edge);
-            let real: Vec<_> = real.map(|u| (u.why.as_str(), u.count)).collect();
-            assert!(real.iter().all(|&u| u == ("start-lost", 1)), "{real:?}");
+            let head = raw.media.frame_info(VIDEO, 0).unwrap().unwrap().integrity;
+            let before = matches!(head, Integrity::StartLost(l) if l.why == LostWhy::BeforePmt);
+            unread += u32::from(before);
+            let want: &[_] = if before { &[("before-pmt", 1)] } else { &[] };
+            for rule in rules.iter().chain(&["buf-tb-overflow", "buf-eb-underflow"]) {
+                let real = (s.unjudged.iter()).filter(|u| u.rule == *rule && !u.edge);
+                let real: Vec<_> = real.map(|u| (u.why.as_str(), u.count)).collect();
+                assert_eq!(real, want, "{name} {from} {rule}");
+                let judged = s.rules.iter().find(|r| r.rule == *rule);
+                assert!(judged.is_some_and(|r| r.judged), "{name} {from} {rule}");
+            }
 
             let cut = cut_before(&bytes[..last * 188], from as u64);
             let media = open("t.ts", &cut);
@@ -527,6 +537,10 @@ fn a_capture_cut_at_both_ends_stays_green() {
             }
         }
     }
+    assert!(
+        unread > 0,
+        "aucune coupe brute dans une image d'avant la PMT"
+    );
 }
 
 /// VBV sans `vbv_delay` (0xFFFF) pris en route : la courbe ne montre pas un buffer supposé plein. Elle commence où

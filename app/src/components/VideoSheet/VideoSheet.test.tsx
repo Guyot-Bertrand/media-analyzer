@@ -794,8 +794,13 @@ describe("final review of the milestone", () => {
     expect(summary()).toContain("1 image non jugée, sans effet sur le verdict : première image, coupée par le début de la capture");
     expect(summary()).not.toContain("en entier");
     view.unmount();
-    await show(engine(of("start_lost")));
+    const lost = await show(engine(of("start_lost")));
     expect(summary()).toContain("vidéo non jugée en entier (début d'image perdu)");
+    lost.unmount();
+    // Reçu, mais pas lu : jamais dit perdu.
+    await show(engine(of("before_pmt")));
+    expect(summary()).toContain("vidéo non jugée en entier (début d'image reçu avant la PMT)");
+    expect(summary()).not.toContain("perdu");
   });
 
   test("rules turned off by the user are not a missed check", async () => {

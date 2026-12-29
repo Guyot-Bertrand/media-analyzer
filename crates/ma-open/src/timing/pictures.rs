@@ -90,7 +90,7 @@ impl Pic {
     /// Le PTS est estimé par l'index, ou celui du second champ, dont le premier n'a rien à lui.
     pub(crate) fn doubt(&self) -> Doubt {
         match self.stamps {
-            // Rien ne se juge d'elle, ni des images proches ([`Cut::Hole`](super::order::Cut)).
+            // Rien ne se juge d'elle : sa coupe ([`Cut`](super::order::Cut)) le dit déjà.
             _ if self.start_lost.is_some() => Doubt::None,
             Some(s) if !s.pts() => Doubt::Estimated,
             Some(s) if self.pair && !s.own_pes() => Doubt::SecondField,

@@ -295,6 +295,8 @@ pub enum UnjudgedReason {
     StartLost,
     /// La première image est coupée par le début de la capture. Bord normal : n'empêche pas « conforme ».
     CaptureStart,
+    /// Le début de la première image est arrivé avant la PMT qui déclare la vidéo : reçu, mais pas lu.
+    BeforePmt,
     /// Règle coupée dans les réglages au moment du contrôle.
     Disabled,
     /// Raison que cette version du contrat ne nomme pas.

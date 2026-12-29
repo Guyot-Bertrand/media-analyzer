@@ -452,13 +452,14 @@ pub(crate) fn reason(code: &str) -> TimingReason {
         "unknown-fill" => T::UnknownFill,
         "start-lost" => T::StartLost,
         "capture-start" => T::CaptureStart,
+        "before-pmt" => T::BeforePmt,
         _ => T::Other,
     }
 }
 
 /// Toutes les raisons nommées.
 #[cfg(test)]
-pub(crate) const REASONS: [TimingReason; 55] = {
+pub(crate) const REASONS: [TimingReason; 56] = {
     use TimingReason as T;
     [
         T::NoArrival,
@@ -516,6 +517,7 @@ pub(crate) const REASONS: [TimingReason; 55] = {
         T::UnknownFill,
         T::StartLost,
         T::CaptureStart,
+        T::BeforePmt,
     ]
 };
 

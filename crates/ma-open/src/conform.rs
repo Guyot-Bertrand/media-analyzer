@@ -63,6 +63,8 @@ const UNREACHABLE: &str = "segment_unreachable";
 const START_LOST: &str = "start_lost";
 /// la première image commence avant la capture : aucune séquence n'en manque.
 const CAPTURE_START: &str = "capture_start";
+/// le début de la première image est arrivé avant la PMT : reçu, mais pas lu.
+const BEFORE_PMT: &str = "before_pmt";
 /// la piste est chiffrée : aucune de ses images n'est lue.
 const ENCRYPTED: &str = "encrypted";
 /// profil que les règles ne connaissent pas ([`rule::PROFILE_UNJUDGED`] le dit) : jamais écrite en base,
@@ -617,7 +619,7 @@ impl Conform {
         let opens = (self.next.checked_sub(1)).is_some_and(|n| self.sequences[n].first == idx);
         let resume = std::mem::take(&mut self.resume);
         let discontinuity = read.lost || resume;
-        let said = [SKIPPED, UNREACHABLE, START_LOST];
+        let said = [SKIPPED, UNREACHABLE, START_LOST, BEFORE_PMT];
         if (read.lost || (resume && !opens)) && !said.iter().any(|w| self.is_said(w)) {
             self.missed(DAMAGED, sink);
         }
@@ -686,17 +688,21 @@ impl Conform {
         if self.closed(idx, place, from, sink)? {
             return Ok(());
         }
-        if why == LostWhy::CaptureStart {
-            self.gaps.insert(Gap::whole(CAPTURE_START));
-            return Ok(());
-        }
+        let code = match why {
+            LostWhy::CaptureStart => {
+                self.gaps.insert(Gap::whole(CAPTURE_START));
+                return Ok(());
+            }
+            LostWhy::BeforePmt => BEFORE_PMT,
+            LostWhy::SliceStart | LostWhy::PesStart | LostWhy::Nothing => START_LOST,
+        };
         self.turn(idx, from.place, sink)?;
         self.advance(idx, from.descriptors, from.cancel, sink)?;
         self.resume = true;
         if self.next == 0 {
-            self.gaps.insert(Gap::whole(START_LOST));
+            self.gaps.insert(Gap::whole(code));
         }
-        self.missed(START_LOST, sink);
+        self.missed(code, sink);
         self.messages(from.place, sink)
     }
 

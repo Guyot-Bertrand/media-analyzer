@@ -33,6 +33,7 @@ const VIDEOS: [&str; 7] = [
 ];
 const LOST: &str = "start-lost";
 const EDGE: &str = "capture-start";
+const UNREAD: &str = "before-pmt";
 
 /// Flux dont une image a son début perdu.
 struct Case {
@@ -282,17 +283,82 @@ fn a_head_that_is_not_the_capture_start_prevents_green() {
     let said = analysed(media);
     assert_eq!(said.faults, BTreeSet::new());
     for rows in [&said.timing, &said.buffers] {
-        let rows = of(rows, LOST);
+        // Son début est arrivé : il n'est pas dit perdu.
+        assert!(of(rows, LOST).is_empty(), "{rows:#?}");
+        let rows = of(rows, UNREAD);
         assert!(
             !rows.is_empty() && rows.iter().all(|u| !u.edge),
             "{rows:#?}"
         );
     }
-    assert!(said.gaps.iter().any(|g| g.why == "start_lost"));
+    let has = |why: &str| said.gaps.iter().any(|g| g.why == why);
+    assert!(has("before_pmt") && !has("start_lost"), "{:?}", said.gaps);
 }
 
-/// Les faits d'une séquence qui a perdu un début d'image ne sont plus sûrs, et disent combien d'images en
-/// sont cause ; le début de la capture n'y change rien.
+/// Rien ne manque après l'image coupée par le début de la capture : les suivantes se jugent toutes.
+#[covers("LOST.ANA.01")]
+#[test]
+fn a_step_just_after_the_capture_start_is_said() {
+    const GOP: u64 = 100;
+    const STEP: u32 = 6;
+    let head = GOP as usize - 1;
+    let fixed = Some((25, 1));
+    let mut aus = plain(4 * GOP, fixed, |i| {
+        90_000 + (i + i64::from(i >= GOP.cast_signed() - 1 + i64::from(STEP))) * 3_600
+    });
+    // Bourrage : l'image occupe plusieurs paquets.
+    aus[head].bytes.extend([0, 0, 0, 1, 12]);
+    aus[head].bytes.extend([0xFF; 1_000]);
+    aus[head].bytes.push(0x80);
+    let ts = mux(aus).build().0;
+    let map = picture_map(&ts, VIDEO_PID);
+    let media = open("t.ts", &cut_before(&ts, map[head].packets[2]));
+    let media = media.media.as_ref();
+    let found = lost(media);
+    assert!(
+        matches!(found[..], [ref f] if matches!(f.integrity, Integrity::StartLost(l) if l.why == LostWhy::CaptureStart)),
+        "{found:#?}"
+    );
+    let options = TimingOptions {
+        threshold_ms: 40,
+        families: Families::default(),
+    };
+    let timing = media.timing_analysis().unwrap();
+    let run = timing.run(VIDEO, None, options, &|| false).unwrap();
+    let store = media.store();
+    let steps: Vec<_> = (store.episodes(run, VIDEO).unwrap().into_iter())
+        .filter(|e| e.rule == "tim-cadence-step")
+        .map(|e| e.first_idx)
+        .collect();
+    let rows = store.rule_results(run, VIDEO).unwrap().1;
+    assert_eq!(steps, [STEP], "{rows:#?}");
+    let left: Vec<_> = (rows.iter().filter(|u| u.rule == "tim-cadence-step"))
+        .map(|u| (u.why.as_str(), u.count))
+        .collect();
+    assert_eq!(left, [(EDGE, 1)]);
+}
+
+/// Une image abîmée aux côtés d'une image au début perdu : ce qui manque peut venir de l'une ou de l'autre, et
+/// la fiche ne l'attribue pas à la seule image au début perdu.
+#[covers("LOST.ANA.01")]
+#[test]
+fn a_damaged_access_point_is_a_cause_too() {
+    let (ts, map) = load("h264_720p_closed");
+    let lost = &map[map.len() / 2].packets;
+    let first = &map[0];
+    let slice = (first.packets.iter()).position(|&n| n == first.first_slice);
+    let damaged = first.packets[slice.unwrap() + 2];
+    for (gone, want) in [(vec![], false), (vec![damaged], true)] {
+        let gone = [gone, lost[..].to_vec()].concat();
+        let media = open("t.ts", &drop_packets(&ts, &gone));
+        let access = media.media.syntax(VIDEO).unwrap();
+        let read = access.rated_facts(0, &|| false).unwrap().unwrap();
+        assert!(read.start_lost.is_some() && read.quality != FactsQuality::Sure);
+        assert_eq!(read.damaged, want);
+    }
+}
+
+/// Les faits d'une séquence qui a perdu un début d'image ne sont plus sûrs, et en disent la raison ; le début de la capture n'y change rien.
 #[covers("LOST.ANA.01")]
 #[test]
 fn sheet_not_sure() {
@@ -306,9 +372,9 @@ fn sheet_not_sure() {
             let access = media.media.syntax(VIDEO).unwrap();
             let read = access.rated_facts(0, &|| false).unwrap().unwrap();
             let want = if case.is_edge() {
-                (FactsQuality::Sure, false)
+                (FactsQuality::Sure, None)
             } else {
-                (FactsQuality::Partial, true)
+                (FactsQuality::Partial, Some(case.why))
             };
             assert_eq!((read.quality, read.start_lost), want, "{}", case.what);
         }

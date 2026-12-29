@@ -178,6 +178,8 @@ pub enum TimingReason {
     StartLost,
     /// Première image, coupée par le début de la capture : bord normal.
     CaptureStart,
+    /// Le début de l'image est arrivé avant la PMT qui déclare la vidéo : reçu, mais pas lu.
+    BeforePmt,
     /// Raison que cette version du contrat ne nomme pas.
     Other,
 }

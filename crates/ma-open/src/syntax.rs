@@ -571,9 +571,19 @@ pub struct RatedFacts {
     pub facts: VideoFacts,
     pub quality: FactsQuality,
     pub decode_idx: u32,
-    /// Une image de la séquence a perdu son début, sans que ce soit celui de la capture : `quality` n'est
-    /// jamais `Sure`.
-    pub start_lost: bool,
+    /// Pourquoi une image de la séquence, la première dans ce cas, n'a pas son début, hors début de la
+    /// capture : `quality` n'est alors jamais `Sure`.
+    pub start_lost: Option<LostWhy>,
+    /// Une autre image, abîmée ou illisible, a pu emporter ce qui manque.
+    pub damaged: bool,
+}
+
+/// Ce que rend [`SyntaxAccess::read_facts`].
+struct ReadFacts {
+    read: SequenceFacts,
+    decode_idx: u32,
+    /// Voir [`RatedFacts::damaged`].
+    damaged: bool,
 }
 
 /// Faits d'une séquence, selon ce que les pertes ont laissé d'elle ([`SyntaxAccess::facts_of`]).
@@ -1524,22 +1534,26 @@ impl SyntaxAccess {
         let sequences = self.sequences(cancel)?;
         let s = sequences.list.get(seq as usize).copied();
         let s = s.ok_or(SyntaxError::UnknownFrame)?;
-        let (read, decode_idx) = self.read_facts(&s, cancel)?;
-        let mut start_lost = false;
+        let ReadFacts {
+            read,
+            decode_idx,
+            damaged,
+        } = self.read_facts(&s, cancel)?;
+        let mut start_lost = None;
         // Un flux sans perte n'a rien à parcourir.
         if self.source.published_bytes().2 > 0 {
             for i in s.first..=s.last {
                 if cancel() {
                     return Err(SyntaxError::Cancelled);
                 }
-                if self.lost_since(i)? {
-                    start_lost = true;
+                start_lost = self.lost_since(i)?;
+                if start_lost.is_some() {
                     break;
                 }
             }
         }
         let (facts, quality) = match read {
-            SequenceFacts::Sure(f) if start_lost => (f, FactsQuality::Partial),
+            SequenceFacts::Sure(f) if start_lost.is_some() => (f, FactsQuality::Partial),
             SequenceFacts::Sure(f) => (f, FactsQuality::Sure),
             SequenceFacts::Partial(f) => (f, FactsQuality::Partial),
             SequenceFacts::Doubtful(f) => (f, FactsQuality::Doubtful),
@@ -1550,13 +1564,17 @@ impl SyntaxAccess {
             quality,
             decode_idx,
             start_lost,
+            damaged,
         }))
     }
 
-    /// L'entrée `i` a perdu son début, et ce n'est pas celui de la capture.
-    fn lost_since(&self, i: u32) -> Result<bool, SyntaxError> {
-        let lost = self.entry(i).is_some_and(|e| e.start_lost);
-        Ok(lost && self.place(&mut Place::new(i))?.torn())
+    /// Pourquoi l'entrée `i` n'a pas son début ; `None` si elle l'a, ou s'il est avant la capture.
+    fn lost_since(&self, i: u32) -> Result<Option<LostWhy>, SyntaxError> {
+        if !self.entry(i).is_some_and(|e| e.start_lost) {
+            return Ok(None);
+        }
+        let why = self.place(&mut Place::new(i))?.start_lost();
+        Ok(why.filter(|&w| w != LostWhy::CaptureStart))
     }
 
     /// Faits de la séquence `s`, et ce qu'ils valent ([`SequenceFacts`]).
@@ -1577,7 +1595,7 @@ impl SyntaxAccess {
         s: &Sequence,
         cancel: &dyn Fn() -> bool,
     ) -> Result<SequenceFacts, SyntaxError> {
-        Ok(self.read_facts(s, cancel)?.0)
+        Ok(self.read_facts(s, cancel)?.read)
     }
 
     /// [`Self::facts_of`], et l'image d'où ils viennent (la 1re de la séquence si aucune).
@@ -1585,7 +1603,13 @@ impl SyntaxAccess {
         &self,
         s: &Sequence,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<(SequenceFacts, u32), SyntaxError> {
+    ) -> Result<ReadFacts, SyntaxError> {
+        let mut other = false;
+        let done = |read, decode_idx, damaged| ReadFacts {
+            read,
+            decode_idx,
+            damaged,
+        };
         let (mut bare, mut whole, mut tried) = (None, true, 0);
         // Une image endommagée a été vue depuis le début de la séquence.
         let mut torn = false;
@@ -1598,7 +1622,7 @@ impl SyntaxAccess {
             }
             let entry = self.entry(i);
             // Un point d'accès perdu n'est plus un point d'accès : il a pu porter les métadonnées.
-            whole = whole && !self.lost_since(i)?;
+            whole = whole && self.lost_since(i)?.is_none();
             let rap = entry.map_or(RapKind::None, |e| e.rap);
             if rap == RapKind::None {
                 continue;
@@ -1607,26 +1631,35 @@ impl SyntaxAccess {
                 if cancel() {
                     return Err(SyntaxError::Cancelled);
                 }
-                torn = self.place(&mut Place::new(unseen))?.torn();
+                let mut at = Place::new(unseen);
+                let placed = self.place(&mut at)?;
+                torn = placed.torn();
+                other |= torn && placed.start_lost().is_none();
                 unseen += 1;
             }
             unseen = i + 1;
             let damaged = self.place(&mut Place::new(i))?.damaged();
             torn |= damaged;
+            other |= damaged;
             let facts = if damaged || (torn && !self.carries_sets(i, cancel)?) {
                 None
             } else {
                 self.facts_at(i, cancel)?
             };
             match facts {
-                Some(f) if f.hdr != Some(HdrNature::Pq) => return Ok((SequenceFacts::Sure(f), i)),
+                Some(f) if f.hdr != Some(HdrNature::Pq) => {
+                    return Ok(done(SequenceFacts::Sure(f), i, other));
+                }
                 Some(f) if whole && matches!(rap, RapKind::Idr | RapKind::Bla) => {
-                    return Ok((SequenceFacts::Sure(f), i));
+                    return Ok(done(SequenceFacts::Sure(f), i, other));
                 }
                 Some(f) => {
                     bare.get_or_insert((f, i));
                 }
-                None => whole = false,
+                None => {
+                    whole = false;
+                    other |= !torn;
+                }
             }
             tried += 1;
             if tried == SEQUENCE_PROBE {
@@ -1639,7 +1672,7 @@ impl SyntaxAccess {
             } else {
                 SequenceFacts::Partial(f)
             };
-            return Ok((read, i));
+            return Ok(done(read, i, other));
         }
         torn = false;
         for i in s.first..=s.last.min(s.first.saturating_add(SEQUENCE_PROBE - 1)) {
@@ -1649,6 +1682,7 @@ impl SyntaxAccess {
             let mut at = Place::new(i);
             let placed = self.place(&mut at)?;
             torn |= placed.torn();
+            other |= placed.torn() && placed.start_lost().is_none();
             if placed.start_lost().is_some() {
                 continue;
             }
@@ -1658,10 +1692,10 @@ impl SyntaxAccess {
                 } else {
                     SequenceFacts::Partial(f)
                 };
-                return Ok((read, i));
+                return Ok(done(read, i, other));
             }
         }
-        Ok((SequenceFacts::Unread, s.first))
+        Ok(done(SequenceFacts::Unread, s.first, other))
     }
 
     /// L'image `decode_idx` porte ses jeux de paramètres ([`has_sets`]).

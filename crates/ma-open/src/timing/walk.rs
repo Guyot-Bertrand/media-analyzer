@@ -199,7 +199,12 @@ impl<'a> Cutter<'a> {
                 .prev
                 .is_some_and(|prev| self.dropped(prev.offset, p.offset));
         let cut = if let Some(why) = p.start_lost {
-            Cut::Hole(why)
+            if why == UnjudgedWhy::CaptureStart {
+                // Rien ne manque entre elle et la suivante.
+                Cut::Clean(why)
+            } else {
+                Cut::Hole(why)
+            }
         } else if p.damaged {
             Cut::Hole(UnjudgedWhy::Damaged)
         } else if lost || crossed.iter().any(|s| s.cause == BreakCause::Loss) {

@@ -317,6 +317,8 @@ causes! {
     StartLost => "start-lost",
     /// L'image commence avant le début de la capture.
     CaptureStart => "capture-start",
+    /// Le début de l'image est arrivé avant la PMT qui déclare la vidéo : reçu, mais pas lu.
+    BeforePmt => "before-pmt",
 }
 
 impl UnjudgedWhy {
@@ -325,9 +327,8 @@ impl UnjudgedWhy {
     pub const fn of_lost(why: LostWhy) -> UnjudgedWhy {
         match why {
             LostWhy::CaptureStart => UnjudgedWhy::CaptureStart,
-            LostWhy::SliceStart | LostWhy::PesStart | LostWhy::Nothing | LostWhy::BeforePmt => {
-                UnjudgedWhy::StartLost
-            }
+            LostWhy::BeforePmt => UnjudgedWhy::BeforePmt,
+            LostWhy::SliceStart | LostWhy::PesStart | LostWhy::Nothing => UnjudgedWhy::StartLost,
         }
     }
 
@@ -379,7 +380,12 @@ mod tests {
             let cause = UnjudgedWhy::of_lost(why);
             let edge = why == LostWhy::CaptureStart;
             assert_eq!((cause.is_edge(), cause.is_exempt()), (edge, false));
-            let code = if edge { "capture-start" } else { "start-lost" };
+            let code = match why {
+                LostWhy::CaptureStart => "capture-start",
+                // Reçu, mais pas lu : ce n'est pas une perte.
+                LostWhy::BeforePmt => "before-pmt",
+                _ => "start-lost",
+            };
             assert_eq!(cause.code(), code);
         }
     }
