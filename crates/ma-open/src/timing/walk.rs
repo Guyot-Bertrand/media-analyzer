@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ma_core::{AxisTime, STAMP_TOLERANCE, StampFlags};
+use ma_core::{AxisTime, PictureType, STAMP_TOLERANCE, StampFlags};
 use ma_store::{
     CurveBatch, CurveBuilder, CurveId, CurveInfoRow, CurveSegmentRow, CurveStats, RuleResultRow,
     RuleUnjudgedRow, RunId, RunReporter, Store, TimingInfoRow,
@@ -34,11 +34,39 @@ const MAX_LOSSES: usize = 65_536;
 /// Durée d'une image dont la cadence est inconnue, pour l'axe seulement.
 const PICTURE: i64 = TICKS / 25;
 
+/// Une image de l'analyse, en ticks de 27 MHz ; `None` : sans objet, ou pas connu. Les trois horodatages sont dans
+/// le repère de [`super::PictureTimes`], les écarts sont ceux des courbes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureRow {
+    pub decode_idx: u32,
+    pub kind: PictureType,
+    /// Instant de décodage sur l'axe commun.
+    pub t: i64,
+    /// Arrivée de son dernier octet.
+    pub arrival: Option<i64>,
+    /// Son PTS, si elle ne porte pas de DTS.
+    pub dts: Option<i64>,
+    pub pts: Option<i64>,
+    pub margin: Option<i64>,
+    pub cadence: Option<i64>,
+    pub av: Option<i64>,
+}
+
+/// Reçoit des images, en ordre de décodage ; faux : elle n'en veut plus.
+pub(crate) type Rows<'a> = &'a dyn Fn(Vec<PictureRow>) -> bool;
+
+/// À qui vont les résultats.
+#[derive(Clone, Copy)]
+pub(crate) enum To<'a> {
+    Run(RunId, &'a RunReporter),
+    /// Rien n'est jugé, ni rangé.
+    Rows(Rows<'a>),
+}
+
 /// Ce qu'il faut pour analyser une vidéo.
 pub(crate) struct Job<'a> {
     pub store: &'a Arc<Store>,
-    pub run: RunId,
-    pub reporter: &'a RunReporter,
+    pub to: To<'a>,
     pub pictures: Pictures<'a>,
     /// Piste audio à comparer.
     pub audio: Option<u32>,
@@ -588,6 +616,7 @@ impl Job<'_> {
             margin_stats: Figures::default(),
             next: 0,
             waiting: BTreeMap::new(),
+            rows: Vec::new(),
         };
         let mut reader = Reader::new(self.pictures);
         let mut cutter = ground.cutter(self.pictures);
@@ -609,8 +638,13 @@ impl Job<'_> {
                     first_access = Some(at);
                 }
                 let (value, reading) = dates.margin(p, step.seg);
+                let picture = match self.to {
+                    To::Run(..) => None,
+                    To::Rows(_) => Some(dates.picture(p, at, value)),
+                };
                 let doubt = p.doubt();
                 let row = Row {
+                    picture,
                     au: self.times(p, &step, at, reading, declared),
                     margin: value,
                     cadence: None,
@@ -628,9 +662,11 @@ impl Job<'_> {
                 out.push(gaps.measure(row));
             }
             ended()?;
-            out.send()?;
-            if let Some(last) = pics.last() {
-                self.reporter.progress(last.offset.min(self.len))?;
+            if !out.send()? {
+                return Ok(());
+            }
+            if let (To::Run(_, reporter), Some(last)) = (self.to, pics.last()) {
+                reporter.progress(last.offset.min(self.len))?;
             }
         }
         order.finish(&mut placed);
@@ -957,6 +993,34 @@ impl Dates<'_> {
         proven(low, margin(first, stamp), p.pair)
     }
 
+    /// Horodatages et arrivée de `p`, dont la marge `value` vient d'être lue.
+    fn picture(&mut self, p: &Pic, t: AxisTime, value: Option<i64>) -> PictureRow {
+        let near = to_ticks(p.dts.unwrap_or(p.pts), p.time_base);
+        let arrival = match (value, p.end, &mut self.map) {
+            (Some(margin), ..) => Some(near.saturating_sub(margin)),
+            (None, Some(end), Some(map)) => {
+                let at = map.arrival(end.packet, 187);
+                let stamp = p.dts.unwrap_or(p.pts);
+                at.map(|at| near.saturating_sub(margin(at.1, stamp)))
+            }
+            _ => None,
+        };
+        // Dans le repère de l'index, que [`Reader`] a raccordé.
+        let own = to_ticks(p.joined, p.time_base);
+        let carried = p.stamps.is_none_or(StampFlags::pts);
+        PictureRow {
+            decode_idx: p.idx,
+            kind: p.kind,
+            t: t.0,
+            arrival: arrival.map(|t| t.saturating_sub(own)),
+            dts: p.dts.map(|t| to_ticks(t - p.joined, p.time_base)),
+            pts: carried.then(|| to_ticks(p.pts - p.joined, p.time_base)),
+            margin: None,
+            cadence: None,
+            av: None,
+        }
+    }
+
     /// Le premier PCR manque, ou vient plus d'une seconde de flux après l'image.
     fn late_clock(&self, packet: u64, dts: i64) -> bool {
         let Some(first) = self.first_pcr else {
@@ -1015,6 +1079,8 @@ type Shown = (i64, Option<i64>);
 /// Image en cours de jugement.
 struct Row {
     au: AuTimes,
+    /// Pour [`To::Rows`] seulement.
+    picture: Option<PictureRow>,
     margin: Option<i64>,
     cadence: Option<Shown>,
     av: Option<Shown>,
@@ -1228,6 +1294,7 @@ struct Output<'a> {
     margin_stats: Figures,
     next: u32,
     waiting: BTreeMap<u32, Row>,
+    rows: Vec<PictureRow>,
 }
 
 impl Output<'_> {
@@ -1241,6 +1308,15 @@ impl Output<'_> {
 
     fn judge(&mut self, row: &Row) {
         let au = &row.au;
+        if let Some(picture) = row.picture {
+            self.rows.push(PictureRow {
+                margin: row.margin,
+                cadence: row.cadence.map(|c| c.0),
+                av: row.av.map(|c| c.0),
+                ..picture
+            });
+            return;
+        }
         if let Some(rate) = row.rate {
             self.rules.set_cadence(rate);
         }
@@ -1268,8 +1344,15 @@ impl Output<'_> {
         }
     }
 
-    /// Envoie les blocs de courbe finis.
-    fn send(&mut self) -> Result<(), Stop> {
+    /// Envoie les blocs de courbe finis, ou les images ; faux : personne n'en veut plus.
+    fn send(&mut self) -> Result<bool, Stop> {
+        let run = match self.job.to {
+            To::Run(run, _) => run,
+            To::Rows(each) => {
+                let rows = std::mem::take(&mut self.rows);
+                return Ok(rows.is_empty() || each(rows));
+            }
+        };
         let mut blocks = self.margin.take();
         blocks.extend(self.cadence.take());
         blocks.extend(self.av.take());
@@ -1279,9 +1362,9 @@ impl Output<'_> {
                 blocks,
                 ..CurveBatch::default()
             };
-            self.job.store.put_curves(self.job.run, batch)?;
+            self.job.store.put_curves(run, batch)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn finish(
@@ -1294,6 +1377,10 @@ impl Output<'_> {
             self.judge(row);
         }
         let job = self.job;
+        let To::Run(run, _) = job.to else {
+            self.send()?;
+            return Ok(());
+        };
         let track = job.pictures.track();
         let mut blocks = self.margin.finish();
         blocks.extend(self.cadence.finish());
@@ -1329,8 +1416,8 @@ impl Output<'_> {
             unjudged: unjudged.collect(),
             ..CurveBatch::default()
         };
-        job.store.put_curves(job.run, batch)?;
-        let mut sink = job.store.message_sink_in(job.run);
+        job.store.put_curves(run, batch)?;
+        let mut sink = job.store.message_sink_in(run);
         for (seq, episode) in (0..).zip(&episodes.list) {
             (job.stopped)()?;
             let first = episode.first_idx;
@@ -1351,7 +1438,7 @@ impl Output<'_> {
         sink.flush()?;
         if let Pictures::Ts { pid, .. } = job.pictures {
             let said = self.rules.pts_said().to_vec();
-            job.store.mask_messages(job.run, NO_PTS, pid, said)?;
+            job.store.mask_messages(run, NO_PTS, pid, said)?;
         }
         Ok(())
     }

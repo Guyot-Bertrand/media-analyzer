@@ -88,7 +88,7 @@ fn percent(r: &Reflected) -> u8 {
     u8::try_from(part.min(99)).unwrap_or(99)
 }
 
-fn timing_of(media: &dyn MediaFile) -> Result<Arc<TimingAnalysis>, ApiError> {
+pub(crate) fn timing_of(media: &dyn MediaFile) -> Result<Arc<TimingAnalysis>, ApiError> {
     media
         .timing_analysis()
         .ok_or_else(|| convert::unsupported(UnsupportedReason::NoVideo))
@@ -452,6 +452,66 @@ pub(crate) fn reason(code: &str) -> TimingReason {
     }
 }
 
+/// Toutes les raisons nommées.
+#[cfg(test)]
+pub(crate) const REASONS: [TimingReason; 52] = {
+    use TimingReason as T;
+    [
+        T::NoArrival,
+        T::NoTimestamps,
+        T::TooFewPictures,
+        T::VariableRate,
+        T::NoAudio,
+        T::UnknownLevel,
+        T::UnknownRate,
+        T::Encrypted,
+        T::Loss,
+        T::Damaged,
+        T::BeforeAccess,
+        T::AccessLate,
+        T::BeforePcr,
+        T::AfterLastPcr,
+        T::PcrAbsent,
+        T::ClockBreak,
+        T::TooManySegments,
+        T::NoStamp,
+        T::UnknownDuration,
+        T::UnknownByte,
+        T::SecondField,
+        T::Picture24h,
+        T::LowDelay,
+        T::TrickMode,
+        T::Backlog,
+        T::NoSchedule,
+        T::BeforeBuffering,
+        T::BufferingLate,
+        T::HrdDelay,
+        T::DecodingUnit,
+        T::UnknownSize,
+        T::StreamEdge,
+        T::SequenceEdge,
+        T::Unreadable,
+        T::UnknownRefs,
+        T::MixedDelays,
+        T::RemovalLate,
+        T::LevelLimit,
+        T::NothingDeclared,
+        T::RateTooHigh,
+        T::BufferTooLarge,
+        T::UnknownSchedule,
+        T::SeveralCpbs,
+        T::NoClock,
+        T::Extreme,
+        T::DpbTooLarge,
+        T::NoRate,
+        T::UnknownProfile,
+        T::Mpeg1,
+        T::MaybeStill,
+        T::NoHrd,
+        T::NoSei,
+    ]
+};
+
 fn cause(code: &str) -> BreakCauseName {
     use BreakCauseName as B;
     match code {
@@ -517,13 +577,18 @@ pub(crate) struct Results {
 }
 
 impl Results {
-    pub(crate) fn read(store: &Store, run: u32, video: u32) -> Result<Results, StoreError> {
-        let (rules, unjudged) = store.rule_results(run, video)?;
+    pub(crate) fn read(
+        store: &Store,
+        lane: ReadLane,
+        run: u32,
+        video: u32,
+    ) -> Result<Results, StoreError> {
+        let (rules, unjudged) = store.rule_results_on(lane, run, video)?;
         Ok(Results {
-            infos: store.curve_infos(run, video)?,
-            segments: store.curve_segments(run, video)?,
-            timing: store.timing_info(run, video)?,
-            episodes: store.episodes(run, video)?,
+            infos: store.curve_infos_on(lane, run, video)?,
+            segments: store.curve_segments_on(lane, run, video)?,
+            timing: store.timing_info_on(lane, run, video)?,
+            episodes: store.episodes_on(lane, run, video)?,
             rules,
             unjudged,
         })
@@ -567,7 +632,7 @@ impl Results {
 /// normaux d'une capture si elle en a jugé d'autres. Le PTS obligatoire ne concerne que la première image de la
 /// vidéo et celle qui suit une discontinuité : prise en cours de diffusion, une capture n'a souvent ni l'une ni
 /// l'autre.
-fn harmless(u: &TimingUnjudged) -> bool {
+pub(crate) fn harmless(u: &TimingUnjudged) -> bool {
     let once = u.rule == ma_timing::messages::PTS_MISSING.def.id;
     u.exempt || (u.edge && (u.partial || once))
 }
@@ -611,12 +676,31 @@ pub(crate) fn view(
     video: u32,
     cancel: &dyn Fn() -> bool,
 ) -> Result<TimingView, ApiError> {
-    let tracks = timing_of(media)?.audio_tracks(video).map_err(db)?;
+    listed(
+        core,
+        session,
+        media,
+        (video, ReadLane::Query, false),
+        cancel,
+    )
+    .map(|l| l.0)
+}
+
+/// Vue de `video`, lue sur la voie `lane`, et, si `all`, tous ses défauts gardés, dans l'ordre du temps : la vue n'en liste que
+/// [`MAX_LISTED_EPISODES`].
+pub(crate) fn listed(
+    core: &Core,
+    session: &Session,
+    media: &dyn MediaFile,
+    (video, lane, all): (u32, ReadLane, bool),
+    cancel: &dyn Fn() -> bool,
+) -> Result<(TimingView, Vec<EpisodeRow>), ApiError> {
+    let tracks = timing_of(media)?.audio_tracks_on(lane, video).map_err(db)?;
     let store = media.store();
     let next = settings::timing(&core.settings.get());
     core.timing_read(session, media, video, cancel, |now, passed| {
         let mut results = match now.run().filter(|_| now.done()) {
-            Some(run) => Results::read(store, run, video).map_err(db)?,
+            Some(run) => Results::read(store, lane, run, video).map_err(db)?,
             None => Results::default(),
         };
         let mut curves: Vec<CurveInfo> = CURVES.map(|id| results.curve(id)).into();
@@ -624,7 +708,7 @@ pub(crate) fn view(
         if let Some(run) = now.run().filter(|_| !now.done()) {
             for c in &mut curves {
                 let id = curve_id(c.id, CpbTest::default());
-                let end = store.curve_end(run, video, id).map_err(db)?;
+                let end = store.curve_end_on(lane, run, video, id).map_err(db)?;
                 c.available = end.is_some();
                 duration = duration.max(end.map_or(0, |e| e.0));
             }
@@ -635,7 +719,7 @@ pub(crate) fn view(
             None => asked.or(tracks.first().copied()),
         };
         let options = now.launched.map_or(next, |l| l.options);
-        let mut filled = buffers::Filled::read(store, passed, video)?;
+        let mut filled = buffers::Filled::read(store, lane, passed, video)?;
         curves.append(&mut filled.curves);
         // Un flux élémentaire n'a que l'axe des buffers.
         duration = duration.max(filled.end);
@@ -665,8 +749,13 @@ pub(crate) fn view(
                 !asked
             };
         let verdict = concluded(verdict, now.done(), judged);
+        let mut every = Vec::new();
+        if all {
+            every.clone_from(&results.episodes);
+            in_time(&mut every);
+        }
         let groups = groups(&results.rules, &mut results.episodes);
-        Ok(TimingView {
+        let view = TimingView {
             video,
             audio: (tracks.iter())
                 .map(|&track| AudioChoice {
@@ -701,6 +790,37 @@ pub(crate) fn view(
                 .map(|a| a.0),
             no_access: results.timing.as_ref().is_some_and(|i| i.no_access),
             stale,
+        };
+        Ok((view, every))
+    })
+}
+
+fn in_time(episodes: &mut [EpisodeRow]) {
+    episodes.sort_by(|a, b| (a.start, a.first_idx, &a.rule).cmp(&(b.start, b.first_idx, &b.rule)));
+}
+
+/// Ce qu'il faut pour refaire les valeurs de `video` image par image.
+pub(crate) struct Redo {
+    /// Piste audio comparée ; `None` : la première du programme.
+    pub audio: Option<u32>,
+    pub threshold_ms: u32,
+    pub buffers: buffers::Resim,
+}
+
+/// Analyses de `video` au moment de l'export ; `audio` : piste demandée, à défaut celle de l'analyse.
+pub(crate) fn to_redo(
+    core: &Core,
+    session: &Session,
+    media: &dyn MediaFile,
+    (video, audio): (u32, Option<u32>),
+    cancel: &dyn Fn() -> bool,
+) -> Result<Redo, ApiError> {
+    let next = settings::timing(&core.settings.get());
+    core.timing_read(session, media, video, cancel, |now, passed| {
+        Ok(Redo {
+            audio: audio.or(now.launched.and_then(|l| l.audio)),
+            threshold_ms: now.launched.map_or(next, |l| l.options).threshold_ms,
+            buffers: buffers::Resim::read(media, passed, video)?,
         })
     })
 }
@@ -743,7 +863,7 @@ fn groups(rules: &[RuleResultRow], episodes: &mut Vec<EpisodeRow>) -> Vec<Episod
         });
         episodes.append(&mut list);
     }
-    episodes.sort_by(|a, b| (a.start, a.first_idx, &a.rule).cmp(&(b.start, b.first_idx, &b.rule)));
+    in_time(episodes);
     out.sort_by_key(|g| (rank(g.severity), Reverse(g.episodes)));
     out
 }

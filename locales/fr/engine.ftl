@@ -1652,3 +1652,115 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
    *[other] raison inconnue
 }.
 buf-unjudged-hint = Le reste du flux est peut-être jugé normalement. Si la cause se répète, vérifier d'abord les horodatages et les pertes de paquets pourrait aider.
+
+# Export texte de l'onglet Timing, et contrôles de timing et de buffers pas finis (ma-engine)
+export-view-title-timing = Défauts de timing et de buffers{ $video } : { $file }
+export-timing-video = { $scope ->
+    [pid] {" "}(PID { $video })
+   *[track] {" "}(piste { $video })
+}
+export-timing-count = Défauts trouvés : { $count }
+export-timing-pass = { $pass ->
+    [timing] Analyse de timing
+   *[buffers] Contrôle des buffers
+}{ $video } : { $state ->
+    [remote_media] pas fait (contenu distant : il se lance à la demande)
+    [on_demand] pas fait (il se lance à la demande)
+    [index_incomplete] pas fait (l'indexation s'est arrêtée avant la fin)
+    [decode_mode] pas encore fait (attend la première image décodée)
+    [waiting] pas encore fait
+    [running] en cours à l'export ({ $percent } %)
+    [cancelled] interrompu à { $percent } %, défauts pas cherchés
+    [failed] en échec à { $percent } %, défauts pas cherchés
+   *[off] pas fait
+}
+export-timing-stale = Fichier réécrit depuis son ouverture{ $video } : les résultats de timing et de buffers ne valent plus. Le rouvrir pour l'analyser à nouveau.
+export-timing-rules = { $part ->
+    [timing] Règles de timing coupées dans les réglages
+    [buffer] Règles de buffer coupées dans les réglages
+    [threshold] Seuil de dérive à 0{ $video } : marge basse, écart à la cadence et écart audio/vidéo pas contrôlés
+   *[changed] Règles changées depuis le contrôle des buffers{ $video } : ses défauts sont ceux des anciennes règles
+}
+export-timing-missing = Pas mesuré{ $video } : { $curves } ({ $why })
+export-timing-curve = { $curve ->
+    [margin] marge avant décodage
+    [cadence] écart à la cadence
+    [av] écart audio/vidéo
+    [tb] TB
+    [mb] MB
+    [eb] EB
+    [cpb] CPB
+    [dpb] DPB
+    [vbv] VBV
+    [cpb_estimated] CPB estimé
+   *[other] autre courbe
+}
+export-timing-unjudged = { $part ->
+    [none] Pas jugé
+   *[some] Jugé en partie
+}{ $video } : { $rules }, { $count ->
+    [one] { $count } image non jugée
+   *[other] { $count } images non jugées
+} ({ $why })
+export-timing-muted = Au-delà du seuil de sourdine : compté, pas listé au rapport ({ $rule })
+export-hint = Piste possible : { $hint }
+export-col-start = Début
+export-col-duration = Durée (s)
+export-col-decode-index = Image (ordre de décodage)
+export-col-pictures = Images
+export-col-hint = Piste possible
+export-timing-why = { $reason ->
+    [no_arrival] ce format n'a pas d'heure d'arrivée (elle vient des PCR d'un flux de transport)
+    [no_timestamps] les images n'ont pas d'horodatage
+    [too_few_pictures] trop peu d'images pour mesurer
+    [variable_rate] cadence variable, image absente plus tôt dans la suite ou forte gigue
+    [no_audio] aucune piste audio à comparer
+    [unknown_level] le niveau du flux est inconnu
+    [unknown_rate] la cadence n'est ni déclarée ni reconnue
+    [encrypted] le contenu est chiffré
+    [loss] des paquets sont peut-être perdus, ou un raccord n'est pas signalé
+    [damaged] des octets de l'image sont perdus
+    [before_access] avant le premier point d'accès, comme au début de toute capture
+    [access_late] aucun point d'accès dans les 10 premières secondes
+    [before_pcr] avant la première horloge (PCR), l'heure d'arrivée est inconnue
+    [after_last_pcr] après la dernière horloge (PCR), l'heure d'arrivée est estimée
+    [pcr_absent] l'horloge (PCR) manque pendant plus d'une seconde
+    [clock_break] l'horloge fait un saut à cet endroit
+    [too_many_segments] l'horloge est coupée trop souvent pour dater les images
+    [no_stamp] des images n'ont pas d'horodatage à elles
+    [unknown_duration] la durée d'affichage d'une image d'avant est inconnue
+    [unknown_byte] la fin exacte de l'image dans son paquet n'est pas connue
+    [second_field] l'instant de décodage du second champ n'est pas écrit dans le flux
+    [picture24h] le flux annonce des images de 24 heures, qui peuvent se passer d'horodatage
+    [low_delay] le flux déclare un faible délai, qui permet à une image d'arriver après son instant de décodage
+    [trick_mode] le flux est en lecture spéciale (ralenti, avance rapide), qui permet à une image d'arriver après son instant de décodage
+    [backlog] trop de données attendaient dans la simulation, qui est repartie d'un buffer vide
+    [no_schedule] le flux annonce des délais (HRD ou vbv_delay), mais ils manquent ou sont illisibles
+    [before_buffering] avant la première SEI buffering_period, qui fixe les instants du HRD, comme au début de toute capture
+    [buffering_late] la première SEI buffering_period, qui fixe les instants du HRD, vient plus de 10 s après le début, ou à un moment inconnu
+    [hrd_delay] le délai de retrait du HRD (cpb_removal_delay) n'avance pas ou repart de 0, ou les valeurs du HRD sont démesurées
+    [decoding_unit] le HRD est déclaré par unité de décodage, et seul celui par image est simulé
+    [unknown_size] la taille exacte des images est inconnue dans ce conteneur, et le résultat en dépend
+    [stream_edge] l'image d'avant la première, ou celle d'après la dernière, est inconnue
+    [sequence_edge] une séquence commence ou finit au milieu du flux, ou le contrôle reprend après une perte
+    [unreadable] des en-têtes d'image, ou les paramètres qu'ils citent, manquent ou sont illisibles
+    [unknown_refs] des images dépendent de références d'avant le début ou d'avant une perte
+    [mixed_delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres
+    [removal_late] en faible délai, une image sort du VBV plus tard que prévu, et les instants suivants ne sont plus sûrs
+    [level_limit] la limite de débit ou de buffer du niveau déclaré n'est pas utilisable
+    [nothing_declared] le débit ou la taille de buffer déclarés sont nuls
+    [rate_too_high] le débit déclaré dépasse dix fois celui du niveau, donc il est sans doute faux
+    [buffer_too_large] le buffer déclaré est plus grand que le maximum du niveau, et la norme ne définit plus le modèle
+    [unknown_schedule] le descripteur désigne un CPB (target_schedule_idx) que le flux ne déclare pas
+    [several_cpbs] le flux déclare plusieurs CPB, et rien ne dit lequel le transport suit
+    [no_clock] le HRD est déclaré sans son horloge (num_units_in_tick et time_scale)
+    [extreme] les valeurs du HRD sont démesurées, et ne se calculent pas exactement
+    [dpb_too_large] le DPB déclaré dépasse 16 images, le maximum de la norme
+    [no_rate] ni horodatage ni cadence déclarée, donc les images n'ont pas d'instant
+    [unknown_profile] l'analyse ne connaît pas les limites de débit et de buffer de ce profil
+    [mpeg1] la vidéo est en MPEG-1, dont le buffer n'est pas simulé
+    [maybe_still] une image est peut-être fixe, avec droit à 60 s dans les buffers, mais la PMT ne le dit pas
+    [no_hrd] le flux ne déclare pas de HRD, ce qui n'est pas une erreur
+    [no_sei] le flux déclare un HRD, mais pas les SEI qui en donnent les instants
+   *[other] raison que cette version ne sait pas nommer
+}

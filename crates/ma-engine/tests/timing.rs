@@ -13,14 +13,14 @@ use ma_core::{Codec, StampFlags};
 use ma_decode::{DecodeError, DecodeErrorKind, Decoder, DecoderFactory, ModePref};
 use ma_engine::api::{
     AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, BreakCauseName, BuffersLaunch,
-    BuffersRulesView, CadenceSourceName, CurveName, CurveUnit, DecodeModeName, FamilyName,
-    FrameIndex, FrameRequest, JobId, JobInfo, JobKind, JobResult, JobState, LaunchPolicy,
-    MAX_CURVE_POINTS, MAX_PAGE, NoSlope, NotReadyReason, PassState, PictureTiming, Reply,
-    ReportFilter, ReportFrom, ReportRow, RequestField, SeriesQuery, SessionId, SessionState,
-    Severity, TimingJob, TimingReason, TimingSeries, TimingSettings, TimingUnjudged, TimingView,
-    Verdict,
+    BuffersRulesView, CadenceSourceName, CurveName, CurveUnit, DecodeModeName, ExportFormat,
+    ExportedView, FamilyName, FrameIndex, FrameRequest, JobId, JobInfo, JobKind, JobResult,
+    JobState, LaunchPolicy, Locale, MAX_CURVE_POINTS, MAX_PAGE, NoSlope, NotReadyReason, PassState,
+    PictureTiming, Reply, ReportExport, ReportFilter, ReportFrom, ReportRow, RequestField,
+    SeriesQuery, SessionId, SessionState, Severity, TimingJob, TimingReason, TimingSeries,
+    TimingSettings, TimingUnjudged, TimingView, Verdict, ViewExport,
 };
-use ma_engine::{Engine, TestHooks};
+use ma_engine::{Engine, ExportPoint, TestHooks};
 use ma_open::FsResolver;
 use ma_testkit::corpus_file;
 use ma_testkit::http::TestServer;
@@ -1894,4 +1894,401 @@ fn an_unreadable_window_falls_back_to_slices() {
     let r = t.timing_picture(s, video, 130, true).expect("image");
     let p = value(&t, s, r, JobResult::into_timing_picture).expect("image");
     assert!(p.margin.is_some() && p.eb_delay.is_none());
+}
+
+// ------------------------------------------------------------------ export
+
+const TS_COLUMNS: &str =
+    "decode_index,picture_type,arrival_ms,dts_ms,pts_ms,margin_ms,cadence_gap_ms,av_gap_ms";
+
+fn whole(video: u32) -> ExportedView {
+    ExportedView::Timing {
+        video,
+        audio: None,
+        from: None,
+        to: None,
+    }
+}
+
+fn ask_export(
+    t: &TestEngine,
+    s: SessionId,
+    view: ExportedView,
+    format: ExportFormat,
+) -> Result<(std::path::PathBuf, JobId), ApiError> {
+    let path = t.files.path().join("export.out");
+    let _ = std::fs::remove_file(&path);
+    let req = ViewExport {
+        path: path.to_str().expect("chemin").to_owned(),
+        format,
+        lang: Some(Locale::En),
+        view,
+    };
+    t.export_view(s, req).map(|a| (path, a.value.job))
+}
+
+fn exported(t: &TestEngine, s: SessionId, view: ExportedView, format: ExportFormat) -> String {
+    let (path, job) = ask_export(t, s, view, format).expect("export");
+    finished(t, job);
+    std::fs::read_to_string(path).expect("fichier")
+}
+
+fn table(text: &str) -> (Vec<&str>, Vec<Vec<&str>>) {
+    let mut lines = text.lines().map(|l| l.split(',').collect::<Vec<_>>());
+    let header = lines.next().expect("en-tête");
+    (header, lines.collect())
+}
+
+/// Rapport en texte, en anglais.
+fn exported_report(t: &TestEngine, s: SessionId) -> String {
+    let path = t.files.path().join("report.txt");
+    let req = ReportExport {
+        path: path.to_str().expect("chemin").to_owned(),
+        format: ExportFormat::Text,
+        filter: ReportFilter::default(),
+        lang: Some(Locale::En),
+    };
+    let job = t.export_report(s, req).expect("export").value.job;
+    finished(t, job);
+    std::fs::read_to_string(path).expect("fichier")
+}
+
+/// Millisecondes exactes d'un nombre de ticks, à 6 décimales.
+fn ms6(ticks: i64) -> String {
+    let nanos = (i128::from(ticks.abs()) * 2_000 + 27) / 54;
+    let sign = if ticks < 0 { "-" } else { "" };
+    format!("{sign}{}.{:06}", nanos / 1_000_000, nanos % 1_000_000)
+}
+
+#[covers("EXP.TIMING.01")]
+#[test]
+fn csv_header_and_rows() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let v = checked(&t, s, video);
+    let text = exported(&t, s, whole(video), ExportFormat::Csv);
+    let (header, rows) = table(&text);
+    assert_eq!(
+        header.join(","),
+        format!("{TS_COLUMNS},tb_bits,mb_bits,eb_bits,dpb_pictures")
+    );
+    assert_eq!(rows.len(), 500);
+    for idx in [0, 1, 250, 499] {
+        let p = picture_of(&t, s, idx).expect("image");
+        let row = &rows[idx as usize];
+        assert_eq!(row[0], idx.to_string());
+        assert_eq!(row[1], if idx % 100 == 0 { "I" } else { "P" });
+        assert_eq!(row[2], ms6(p.arrival_last.unwrap()));
+        assert_eq!(row[3], ms6(p.dts.or(p.pts).unwrap()));
+        assert_eq!(row[4], ms6(p.pts.unwrap()));
+        assert_eq!(row[5], ms6(p.margin.unwrap()));
+        assert_eq!(row[7], "", "aucune piste audio");
+        assert!(row[8..].iter().all(|v| v.parse::<u64>().is_ok()), "{row:?}");
+    }
+
+    // Une fenêtre : ses images seulement, et le remplissage juste avant leur retrait.
+    let (from, to) = (5_000 * MS, 5_500 * MS);
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    let screen = store.lane_reads(ma_store::ReadLane::Query);
+    for format in [ExportFormat::Csv, ExportFormat::Text] {
+        exported(&t, s, whole(video), format);
+    }
+    let after = store.lane_reads(ma_store::ReadLane::Query);
+    assert_eq!(after, screen, "voie des requêtes de l'écran");
+    let near = ask(&t, s, query(&[CurveName::Eb], from, to, 4_000)).expect("séries");
+    let part = ExportedView::Timing {
+        video,
+        audio: None,
+        from: Some(from),
+        to: Some(to),
+    };
+    let text = exported(&t, s, part, ExportFormat::Csv);
+    let (_, rows) = table(&text);
+    let marks = near.pictures.as_deref().expect("images");
+    let marks: Vec<_> = marks.iter().filter(|p| p.t < to).collect();
+    assert!(marks.len() >= 12 && marks.len() == rows.len());
+    for (p, row) in marks.iter().zip(&rows) {
+        assert_eq!(row[0], p.decode_idx.to_string());
+        let mut at = near.series[0].points.iter().filter(|x| x.t == p.t);
+        let before = at.next().expect("point").max.expect("octets");
+        assert_eq!(row[10], (before * 8).to_string());
+    }
+    assert!(v.duration > to);
+}
+
+#[covers("EXP.TIMING.01")]
+#[test]
+fn csv_estimated_suffix() {
+    let t = engine(|_| {});
+    let (s, video) = open_path(&t, &corpus_file("es_h264"));
+    let bare = exported(&t, s, whole(video), ExportFormat::Csv);
+    let (header, all) = table(&bare);
+    assert_eq!(header.join(","), format!("{TS_COLUMNS},dpb_pictures"));
+    assert!(all.iter().all(|r| r[2..].iter().all(|v| v.is_empty())));
+
+    checked(&t, s, video);
+    let text = exported(&t, s, whole(video), ExportFormat::Csv);
+    let (header, rows) = table(&text);
+    assert_eq!(header.last(), Some(&"cpb_bits_estimated"));
+    assert_eq!(rows.len(), all.len());
+    let last = header.len() - 1;
+    for r in &rows {
+        assert!(r[2..8].iter().all(|v| v.is_empty()), "{r:?}");
+        assert!(r[last].parse::<u64>().is_ok(), "{r:?}");
+    }
+}
+
+/// Passe pas faite : colonnes vides, jamais 0. Passe en cours : l'export l'attend, et a tout.
+#[covers("EXP.TIMING.01")]
+#[test]
+fn csv_without_a_pass_is_blank_and_waits_for_a_running_one() {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        buffers_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, video) = open(&t, &drifting());
+    done(&t, s, video);
+    let text = exported(&t, s, whole(video), ExportFormat::Csv);
+    let (header, rows) = table(&text);
+    assert_eq!(
+        header[8..],
+        ["tb_bits", "mb_bits", "eb_bits", "dpb_pictures"]
+    );
+    assert_eq!(rows.len(), 500);
+    assert!(rows.iter().all(|r| r[8..].iter().all(|v| v.is_empty())));
+    assert!(rows.iter().all(|r| !r[5].is_empty()));
+
+    opened(&t, s, video);
+    gate.step();
+    let (path, job) = ask_export(&t, s, whole(video), ExportFormat::Csv).expect("export");
+    let state = |id| {
+        let all = jobs_of(&t, s, JobKind::Export);
+        all.into_iter().find(|j| j.job == id).expect("tâche").state
+    };
+    assert_eq!(state(job), JobState::Pending);
+    gate.allow(u64::MAX);
+    finished(&t, job);
+    let text = std::fs::read_to_string(path).expect("fichier");
+    let (_, rows) = table(&text);
+    assert!(rows.iter().all(|r| r[8..].iter().all(|v| !v.is_empty())));
+}
+
+#[covers("EXP.TIMING.01", "RPT.HINT.01")]
+#[test]
+fn text_export_has_hints() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let v = checked(&t, s, video);
+    assert!(v.episodes_total > 0);
+    let text = exported(&t, s, whole(video), ExportFormat::Text);
+    let (head, body) = text.split_once("\n\n").expect("en-tête");
+    assert!(
+        head.contains(&format!("Defects found: {}", v.episodes_total)),
+        "{head}"
+    );
+    let mut lines = body.lines();
+    let titles = lines.next().expect("titres");
+    assert!(titles.ends_with("Description\tPossible fix"), "{titles}");
+    let mut count = 0;
+    for l in lines {
+        let cells: Vec<_> = l.split('\t').collect();
+        assert_eq!(cells.len(), 7, "{l}");
+        assert!(!cells[5].is_empty() && !cells[6].is_empty(), "{l}");
+        // La piste n'est jamais dans le message.
+        assert!(!cells[5].contains(cells[6]), "{l}");
+        assert!(!l.contains("-hint"), "texte manquant : {l}");
+        count += 1;
+    }
+    assert_eq!(count, v.episodes_total);
+
+    // Au rapport, tout message qui a une piste, et lui seul.
+    let hints = report(&t, s).iter().filter(|r| r.hint.is_some()).count();
+    let text = exported_report(&t, s);
+    let hinted = text.lines().filter(|l| l.contains("Possible fix: "));
+    assert!(hints as u64 >= v.episodes_total);
+    assert_eq!(hinted.count(), hints, "{text}");
+}
+
+/// Un export long s'annule en moins de 500 ms, ne laisse rien, et n'arrête pas les autres requêtes.
+#[covers("EXP.TIMING.01")]
+#[test]
+fn export_cancel() {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on = Arc::clone(&armed);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        export_point: Some(Arc::new(move |p| {
+            if p == ExportPoint::PageWritten && on.load(std::sync::atomic::Ordering::SeqCst) {
+                hold.wait();
+            }
+        })),
+        ..TestHooks::default()
+    });
+    let (s, video) = open(&t, &mux(plain(9_000, at_25)).build().0);
+    checked(&t, s, video);
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (path, job) = ask_export(&t, s, whole(video), ExportFormat::Csv).expect("export");
+    gate.step();
+    let asked = Instant::now();
+    view(&t, s, video);
+    ask(&t, s, query(&[CurveName::Margin], 0, 1_000 * MS, 10)).expect("séries");
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+
+    let t0 = Instant::now();
+    t.cancel_job(s, job).expect("annulation");
+    gate.allow(u64::MAX);
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert!(!path.exists());
+    let left = std::fs::read_dir(t.files.path()).expect("dossier");
+    let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["t.ts"]);
+}
+
+/// Les deux exports en texte disent ce qui n'a pas été contrôlé, et pourquoi.
+#[covers("EXP.TIMING.01")]
+#[test]
+fn text_export_says_pass_not_done() {
+    let both = |t: &TestEngine, s, video| {
+        [
+            exported(t, s, whole(video), ExportFormat::Text),
+            exported_report(t, s),
+        ]
+    };
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        buffers_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    done(&t, s, video);
+    for text in both(&t, s, video) {
+        assert!(
+            text.contains("Buffer check: not run (started on demand)"),
+            "{text}"
+        );
+        assert!(!text.contains("Timing analysis"), "faite : {text}");
+    }
+    opened(&t, s, video);
+    gate.step();
+    for text in both(&t, s, video) {
+        assert!(
+            text.contains("Buffer check: running at export time ("),
+            "{text}"
+        );
+    }
+    t.cancel_job(s, passes(&t, s)[0].job).expect("annulation");
+    gate.allow(u64::MAX);
+    until(&t, s, video, cancelled);
+    for text in both(&t, s, video) {
+        assert!(text.contains("Buffer check: stopped at "), "{text}");
+        assert!(text.contains("%, defects not searched for"), "{text}");
+    }
+
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    done(&t, s, video);
+    std::fs::write(t.files.path().join("t.ts"), two_bases()).expect("fichier");
+    opened(&t, s, video);
+    until(&t, s, video, |v| {
+        matches!(v.buffers, PassState::Failed { .. })
+    });
+    for text in both(&t, s, video) {
+        assert!(text.contains("Buffer check: failed at "), "{text}");
+        assert!(
+            text.contains("File rewritten since it was opened"),
+            "{text}"
+        );
+    }
+    let (_, job) = ask_export(&t, s, whole(video), ExportFormat::Csv).expect("export");
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Failed);
+
+    // Règles coupées, puis règles sans jugement : dites aussi.
+    let t = engine(|c| {
+        c.buffer = false;
+        c.drift_threshold_ms = 0;
+    });
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    done(&t, s, video);
+    for text in both(&t, s, video) {
+        assert!(
+            text.contains("Buffer rules turned off in the settings"),
+            "{text}"
+        );
+        assert!(text.contains("Drift threshold at 0"), "{text}");
+    }
+    let t = engine(|_| {});
+    let lost = mux(plain(600, at_25)).drop_packets(900..930);
+    let (s, video) = open(&t, &lost.build().0);
+    checked(&t, s, video);
+    for text in both(&t, s, video) {
+        assert!(text.contains("Judged in part: "), "{text}");
+        assert!(text.contains("tim-"), "{text}");
+    }
+}
+
+#[covers("EXP.TIMING.01")]
+#[test]
+fn text_export_names_video() {
+    let t = engine(|_| {});
+    let (s, first) = open_path(&t, &corpus_file("ts_two_videos"));
+    done(&t, s, first);
+    let pid = format!("(PID 0x{first:04X})");
+    let text = exported(&t, s, whole(first), ExportFormat::Text);
+    assert!(text.lines().next().unwrap().contains(&pid), "{text}");
+    let report = exported_report(&t, s);
+    let said: Vec<_> = report
+        .lines()
+        .filter(|l| l.starts_with("Buffer check"))
+        .collect();
+    assert_eq!(said.len(), 2, "{report}");
+    assert!(
+        said[0].contains("(PID 0x") && said[0] != said[1],
+        "{said:?}"
+    );
+}
+
+/// Une fenêtre vide, une piste audio inconnue, une vidéo inconnue : refusées d'emblée.
+#[covers("EXP.TIMING.01")]
+#[test]
+fn a_bad_timing_export_is_refused() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let refused = |video, audio, from, to| {
+        let v = ExportedView::Timing {
+            video,
+            audio,
+            from,
+            to,
+        };
+        ask_export(&t, s, v, ExportFormat::Csv).expect_err("refus")
+    };
+    let field = |field| ApiError::InvalidRequest { field };
+    assert_eq!(
+        refused(video, None, Some(5), Some(5)),
+        field(RequestField::To)
+    );
+    assert_eq!(
+        refused(video, Some(7), None, None),
+        field(RequestField::Audio)
+    );
+    assert_eq!(
+        refused(0x1ABC, None, None, None),
+        ApiError::UnknownVideo { video: 0x1ABC }
+    );
 }

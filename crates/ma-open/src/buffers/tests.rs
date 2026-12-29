@@ -13,7 +13,7 @@ use ma_timing::Families;
 use ma_trace::covers;
 
 use super::out::Window;
-use super::{BuffersAnalysis, FineCurves, MAX_FINE};
+use super::{BuffersAnalysis, FineCurves, MAX_FINE, Removal};
 use crate::{FsResolver, Location, MediaFile, OpenOptions, Registry};
 
 fn open(path: &Path) -> Box<dyn MediaFile> {
@@ -56,10 +56,10 @@ fn from_start(a: &BuffersAnalysis, video: u32, from: i64, to: i64) -> FineCurves
     let done = a.with_job(None, (video, Families::default()), &stop, &|_| {}, |job| {
         job.fine(Window::new(from, to), None)
     });
-    let (window, pictures) = done.unwrap_or_else(|_| panic!("simulation"));
+    let window = done.unwrap_or_else(|_| panic!("simulation"));
     FineCurves {
         curves: window.curves,
-        pictures,
+        pictures: window.pictures,
     }
 }
 
@@ -258,4 +258,84 @@ fn fine_marks_pictures_at_their_removal() {
     for (t, p) in drops.iter().zip(&fine.pictures) {
         assert!(t.abs_diff(p.t) <= 300, "{t} {p:?}");
     }
+}
+
+/// Retraits de toute la vidéo : ceux des fenêtres fines, sans une fenêtre après l'autre.
+fn removed(
+    a: &BuffersAnalysis,
+    run: RunId,
+    video: u32,
+    curves: &[CurveId],
+    (from, to): (i64, i64),
+) -> Vec<Removal> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    std::thread::scope(|s| {
+        let got = s.spawn(|| rx.into_iter().flatten().collect());
+        let of = (AxisTime(from), AxisTime(to));
+        a.removals(run, video, curves, of, &|| false, tx).unwrap();
+        got.join().unwrap()
+    })
+}
+
+/// Chaque retrait a le remplissage que la fenêtre fine donne juste avant lui, depuis le début comme depuis un
+/// point de reprise.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn removals_match_the_fine_windows() {
+    for name in ["h264_hrd_cbr", "mpeg2_vbv_cbr", "mp4_hevc", "es_h264"] {
+        let media = open(&corpus_file(name));
+        let a = media.buffers_analysis().unwrap();
+        let video = media.videos()[0].id;
+        let run = analysed(&a, media.as_ref(), video);
+        let infos = media.store().curve_infos(run, video).unwrap();
+        let curves: Vec<_> = infos.iter().filter(|i| i.stats.is_ok()).collect();
+        let curves: Vec<_> = curves.iter().map(|i| i.curve).collect();
+        let all = removed(&a, run, video, &curves, (0, i64::MAX));
+        assert!(all.len() > 50, "{name}");
+        assert!(
+            (0..).zip(&all).all(|(i, r)| r.mark.decode_idx == i),
+            "{name}"
+        );
+        let mut known = 0;
+        for start in 0..4 {
+            let (from, to) = (start * MAX_FINE, (start + 1) * MAX_FINE);
+            let fine = a
+                .fine(run, video, AxisTime(from), AxisTime(to - 1), &|| false)
+                .unwrap();
+            let part = removed(&a, run, video, &curves, (from, to));
+            assert_eq!(part.len(), fine.pictures.len(), "{name} {start}");
+            for (r, p) in part.iter().zip(&fine.pictures) {
+                assert_eq!(r, &all[p.decode_idx as usize], "{name}");
+                assert_eq!(r.mark, *p);
+                for (id, level) in curves.iter().zip(&r.levels) {
+                    let c = fine.curves.iter().find(|c| c.0 == *id);
+                    let at = c.and_then(|c| c.1.iter().find(|q| q.0 == p.t));
+                    if let Some(at) = at {
+                        assert_eq!(*level, Some(at.1), "{name} {id:?} {p:?}");
+                        known += 1;
+                    }
+                }
+            }
+        }
+        assert!(known > 50, "{name} {known}");
+        media.close();
+    }
+}
+
+/// Qui n'écoute plus arrête la simulation, sans erreur.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn removals_stop_with_their_reader() {
+    let media = open(&corpus_file("h264_hrd_cbr"));
+    let a = media.buffers_analysis().unwrap();
+    let video = media.videos()[0].id;
+    let run = analysed(&a, media.as_ref(), video);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    drop(rx);
+    let of = (AxisTime(0), AxisTime(i64::MAX));
+    let done = a.removals(run, video, &[CurveId::Eb], of, &|| false, tx);
+    assert_eq!(done, Ok(()));
+    let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+    let done = a.removals(run, video, &[CurveId::Eb], of, &|| true, tx);
+    assert_eq!(done, Err(ma_core::AuReadError::Cancelled));
 }

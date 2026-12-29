@@ -81,16 +81,13 @@ struct Engine {
     said: Vec<Message>,
     unreachable: Unreachable,
     last: Spot,
-    marks: Vec<PictureMark>,
 }
 
 impl Engine {
     fn step(&mut self, u: &Unit<'_>, kind: PictureType, ts: Option<(Shot, Vec<Fed>)>) -> Digest {
         self.last = u.at;
-        if let Some(w) = self.out.window()
-            && (w.from..=w.to).contains(&u.at.axis)
-        {
-            self.marks.push(PictureMark {
+        if let Some(w) = self.out.window_mut() {
+            w.picture(PictureMark {
                 t: u.at.axis,
                 decode_idx: u.at.idx,
                 kind,
@@ -238,7 +235,7 @@ impl Job<'_> {
         &self,
         window: Window,
         from: Option<&CurveCheckpoint>,
-    ) -> Result<(Window, Vec<PictureMark>), Stop> {
+    ) -> Result<Window, Stop> {
         let mut out = Out::new(self.families, Some(window), Arc::clone(self.reader.stop()));
         let at = from.map(|c| {
             let mut b = open(VERSION, &c.state)?;
@@ -277,10 +274,11 @@ impl Job<'_> {
         if let Some(track) = &mut e.track {
             track.close(true, e.last, &mut e.out);
         }
-        let window = e.out.into_window();
-        window
-            .map(|w| (w, e.marks))
-            .ok_or(Stop::Failed(CheckError::Panicked))
+        let mut window = e.out.into_window();
+        if let Some(r) = window.as_mut().and_then(|w| w.removals.as_mut()) {
+            r.settle(i64::MAX, true);
+        }
+        window.ok_or(Stop::Failed(CheckError::Panicked))
     }
 
     fn engine(&self, codec: Codec, out: Out) -> Engine {
@@ -292,7 +290,6 @@ impl Job<'_> {
             said: Vec::new(),
             unreachable: Unreachable::default(),
             last: Spot::default(),
-            marks: Vec::new(),
         }
     }
 
@@ -331,8 +328,18 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// La fenêtre fine est couverte.
-    fn covered(e: &Engine) -> bool {
+    /// La fenêtre fine est couverte. Les retraits déjà sûrs s'en vont.
+    fn covered(e: &mut Engine) -> bool {
+        let axis = e.last.axis;
+        let reached = axis.saturating_sub(PAST_WINDOW);
+        let fed = e.track.as_ref().is_none_or(|t| t.past(reached));
+        if let Some(r) = e.out.window_mut().and_then(|w| w.removals.as_mut()) {
+            let late = if fed { PAST_WINDOW } else { PAST_STILLS };
+            r.settle(axis.saturating_sub(late), false);
+            if r.gone {
+                return true;
+            }
+        }
         e.out.window().is_some_and(|w| {
             let past = |by| e.last.axis > w.to.saturating_add(by);
             let fed = || e.track.as_ref().is_none_or(|t| t.past(w.to));

@@ -65,12 +65,12 @@ use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
     Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
-    BitrateStats, DecodeModeName, Event, ExportReport, ExportView, ExportedView, FormatChoice,
-    FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow,
-    GotoFrame, IndexInfo, JobId, JobKind, JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef,
-    NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts, ReportExport,
-    ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField, SeqStats,
-    Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
+    BitrateStats, DecodeModeName, Event, ExportFormat, ExportReport, ExportView, ExportedView,
+    FormatChoice, FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket,
+    FramesWindow, GotoFrame, IndexInfo, JobId, JobKind, JobResult, JobStep, Jobs, Lifecycle,
+    Locale, MsgRef, NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts,
+    ReportExport, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField,
+    SeqStats, Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
     SyntaxFrame, Thumbnails, TimingJob, TrDashboard, TrHistogram, TrIndicatorCode,
     UnsupportedReason, ViewExport,
 };
@@ -3792,6 +3792,8 @@ impl Engine {
                     file: s.path.to_string_lossy().into_owned(),
                     export: req,
                     locale,
+                    core: Arc::clone(&self.core),
+                    session: Arc::clone(&s),
                 };
                 let spec = JobSpec {
                     session,
@@ -3824,7 +3826,8 @@ impl Engine {
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "path" }`
     /// (chemin qui n'est pas absolu) ; arbre syntaxique et données d'image : `UnknownVideo`,
     /// `Unsupported { NoSyntax }` ; résumé TR 101 290 et débits : `Unsupported { NoTransport }`
-    /// (ES brut). La tâche, elle, finit `Failed` avec les erreurs de la lecture de la vue
+    /// (ES brut) ; onglet Timing : ceux de [`Engine::timing_series`], `NotReady { IndexIncomplete }` (indexation
+    /// arrêtée). La tâche, elle, finit `Failed` avec les erreurs de la lecture de la vue
     /// (`NotReady { NotCommitted }`, `UnknownFrame`, erreurs de la base, `Io`) ou de
     /// l'écriture (`Io { NotFound | AccessDenied | IsDirectory | Other }`).
     pub fn export_view(
@@ -3832,6 +3835,16 @@ impl Engine {
         session: SessionId,
         req: ViewExport,
     ) -> Result<Answer<ExportView>, ApiError> {
+        if let Some(what) = export::timing::What::of(&req.view) {
+            let job = Self::export_path(&req.path)
+                .and_then(|()| self.video_source(session, what.video))
+                .and_then(|(s, media, _)| self.submit_timing_export(&s, media, req, what));
+            self.still_open(session)?;
+            return job.map(|job| Answer {
+                session,
+                value: ExportView { job },
+            });
+        }
         let job = Self::export_path(&req.path)
             .and_then(|()| self.session_and_media(session))
             .and_then(|(s, media)| {
@@ -3869,6 +3882,72 @@ impl Engine {
             session,
             value: ExportView { job },
         })
+    }
+
+    /// Export de l'onglet Timing : il attend l'index ; un CSV, qui refait la passe des buffers, est une passe de
+    /// fichier de plus, donc après celle déjà demandée.
+    fn submit_timing_export(
+        &self,
+        s: &Arc<Session>,
+        media: Arc<dyn MediaFile>,
+        req: ViewExport,
+        what: export::timing::What,
+    ) -> Result<JobId, ApiError> {
+        let ta = timing::timing_of(media.as_ref())?;
+        if let Some(audio) = what.audio
+            && !ta
+                .audio_tracks(what.video)
+                .map_err(timing::db)?
+                .contains(&audio)
+        {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::Audio,
+            });
+        }
+        if what.from >= what.to {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::To,
+            });
+        }
+        let asked = self
+            .core
+            .buffers_now(s, media.as_ref(), what.video)
+            .launched
+            .is_some();
+        let waits_for_index = {
+            let d = s.lock();
+            if d.index_cancelled || d.index_failed {
+                return Err(ApiError::NotReady {
+                    reason: NotReadyReason::IndexIncomplete,
+                });
+            }
+            !d.index_done
+        };
+        let locale = req
+            .lang
+            .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+        let spec = JobSpec {
+            session: s.id,
+            kind: JobKind::Export,
+            priority: Priority::Background,
+            file_pass: asked && req.format == ExportFormat::Csv,
+            replaces: None,
+            waits_for_index,
+        };
+        let job = export::timing::TimingJob {
+            core: Arc::clone(&self.core),
+            session: Arc::clone(s),
+            file: s.path.to_string_lossy().into_owned(),
+            media,
+            path: req.path,
+            format: req.format,
+            locale,
+            what,
+        };
+        let hook = self.core.export_point.clone();
+        Ok(self.core.sched.submit(spec, move |ctx| {
+            export::timing::run(ctx, &job, hook.as_ref())
+        }))
     }
 
     /// Source des données de la vue `view` (mêmes contrôles, en mémoire, que sa requête) ;
@@ -3914,6 +3993,8 @@ impl Engine {
                 let (_, snap) = self.transport_source(session, AnalysisKind::Bitrate)?;
                 ViewSource::Bitrates { snap, window_ms }
             }
+            // Il a sa propre tâche ([`Engine::submit_timing_export`]).
+            ExportedView::Timing { .. } => return Err(convert::internal()),
         })
     }
 

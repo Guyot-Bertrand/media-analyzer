@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ma_bits::BitWriter;
 use ma_core::{AxisTime, Codec, Severity, StampFlags};
-use ma_open::{CheckError, FsResolver, MediaFile, TimingOptions};
+use ma_open::{CheckError, FsResolver, MediaFile, PictureRow, TimingOptions};
 use ma_store::{
     CurveId, CurveInfoRow, CurveStats, EpisodeRow, MessageFilter, PageFrom, ReadLane,
     RuleResultRow, RuleUnjudgedRow, RunId, RunKind, RunStatus,
@@ -1482,4 +1482,66 @@ fn audio_tracks_start_with_the_default() {
     assert_eq!(timing.audio_tracks(VIDEO).unwrap(), [u32::from(AUDIO_PID)]);
     assert_eq!(seen(&media).audio, Some(AUDIO_PID.into()));
     assert_eq!(timing.audio_tracks(0x1ABC).unwrap(), Vec::<u32>::new());
+}
+
+/// Images de l'export : celles de l'index, avec les valeurs de [`TimingAnalysis::picture_times`] et des courbes.
+#[test]
+#[covers("EXP.TIMING.01")]
+fn rows_are_the_pictures_of_the_index() {
+    let mut aus = plain(300, Some((25, 1)), at_25(0));
+    aus[50].stamps = StampFlags::OWN_PES;
+    let media = ts(mux(aus));
+    let seen = seen(&media);
+    let timing = media.media.timing_analysis().unwrap();
+    let mut rows = Vec::new();
+    timing
+        .rows(VIDEO, None, 40, &|| false, &mut |list| {
+            rows.extend(list);
+            true
+        })
+        .unwrap();
+    let count = u32::try_from(rows.len()).unwrap();
+    assert!(count >= 298 && (0..).zip(&rows).all(|(i, r)| r.decode_idx == i));
+    let store = media.media.store();
+    for id in [CurveId::Margin, CurveId::Cadence] {
+        let mut slices = Vec::new();
+        store
+            .curve_scan(seen.run, VIDEO, id, (AxisTime(0), seen.end), &mut |s| {
+                slices.push(*s);
+            })
+            .unwrap();
+        let of = |r: &PictureRow| {
+            if id == CurveId::Margin {
+                r.margin
+            } else {
+                r.cadence
+            }
+        };
+        let (low, high) = (
+            slices.iter().map(|s| s.min).min(),
+            slices.iter().map(|s| s.max).max(),
+        );
+        assert_eq!(rows.iter().filter_map(of).min(), low, "{id:?}");
+        assert_eq!(rows.iter().filter_map(of).max(), high, "{id:?}");
+    }
+    for r in &rows {
+        let p = timing
+            .picture_times(VIDEO, r.decode_idx, &|| false)
+            .unwrap()
+            .unwrap();
+        let of = (r.arrival, r.dts, r.pts, r.margin);
+        assert_eq!(of, (p.arrival_last, p.dts, p.pts, p.margin), "{r:?}");
+    }
+    assert_eq!((rows[50].pts, rows[50].cadence), (None, None));
+    // Qui n'écoute plus arrête le parcours.
+    let mut n = 0;
+    timing
+        .rows(VIDEO, None, 40, &|| false, &mut |list| {
+            n += list.len();
+            false
+        })
+        .unwrap();
+    assert!(n > 0 && n <= rows.len(), "{n}");
+    let stopped = timing.rows(VIDEO, None, 40, &|| true, &mut |_| true);
+    assert!(stopped.is_err());
 }

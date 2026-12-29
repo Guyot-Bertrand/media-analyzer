@@ -58,7 +58,7 @@ pub use bmff::{
     MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
     TimelineAggregate, TimelineBlock, TimelineData,
 };
-pub use buffers::{BuffersAnalysis, FineCurves, MAX_FINE, PictureMark};
+pub use buffers::{BuffersAnalysis, FineCurves, MAX_FINE, PictureMark, Removal};
 pub use check::{CheckError, CheckOptions, CheckState, CheckStatus, SyntaxAnalysis};
 pub use conform::Gap;
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
@@ -83,4 +83,4 @@ pub use syntax::{
     SyntaxError,
 };
 pub use task::{OpenStatus, OpenTask, Opener};
-pub use timing::{PictureTimes, TimingAnalysis, TimingOptions};
+pub use timing::{PictureRow, PictureTimes, TimingAnalysis, TimingOptions};

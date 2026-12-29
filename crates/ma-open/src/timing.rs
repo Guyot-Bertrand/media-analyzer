@@ -22,6 +22,7 @@ pub(crate) mod pictures;
 mod rate;
 pub(crate) mod walk;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +41,8 @@ use crate::check::{CheckError, Stop, Target};
 use crate::es_file::ES_TRACK;
 pub use picture::PictureTimes;
 use pictures::Pictures;
-use walk::Job;
+pub use walk::PictureRow;
+use walk::{Job, To};
 
 /// Lignes de taille fixe lues d'un coup (jamais des jeux de paramètres) : l'arrêt est consulté entre deux lectures.
 pub(crate) const PAGE: u32 = 4_096;
@@ -164,8 +166,17 @@ impl TimingAnalysis {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn audio_tracks(&self, video: u32) -> Result<Vec<u32>, StoreError> {
+        self.audio_tracks_on(ReadLane::Query, video)
+    }
+
+    /// [`TimingAnalysis::audio_tracks`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// Lecture de la base.
+    pub fn audio_tracks_on(&self, lane: ReadLane, video: u32) -> Result<Vec<u32>, StoreError> {
         let pictures = self.pictures(video);
-        pictures.map_or(Ok(Vec::new()), |p| audio_tracks(self.target.store(), &p))
+        let store = self.target.store();
+        pictures.map_or(Ok(Vec::new()), |p| audio_tracks((store, lane), &p))
     }
 
     /// Horodatages, arrivée et marge de l'image `decode_idx`, sans aucune analyse ; `None` : aucune image de
@@ -201,6 +212,65 @@ impl TimingAnalysis {
             }
         };
         picture::times(&pictures, decode_idx, &stopped).map_err(|stop| match stop {
+            Stop::Failed(e) => e,
+            Stop::Cancelled => CheckError::Store(StoreError::Discarded),
+        })
+    }
+
+    /// Images de `video`, en ordre de décodage et par paquets, avec les valeurs exactes des courbes d'une analyse
+    /// de même piste audio et de même seuil ; rien n'est jugé ni rangé. `each` rend faux pour s'arrêter là.
+    /// Aucune image pour un ES, qui n'a pas d'horodatage.
+    ///
+    /// # Errors
+    /// `Unindexed` : indexation pas finie ; `Io` : le fichier n'est plus celui de l'index ; `Store` ;
+    /// `MissingEntry`. Vrai de `cancel` : `Store(Discarded)`.
+    pub fn rows(
+        &self,
+        video: u32,
+        audio: Option<u32>,
+        threshold_ms: u32,
+        cancel: &dyn Fn() -> bool,
+        each: &mut dyn FnMut(Vec<PictureRow>) -> bool,
+    ) -> Result<(), CheckError> {
+        if self.target.indexed() != Some(true) {
+            return Err(CheckError::Unindexed);
+        }
+        let Some(pictures) = self.pictures(video) else {
+            return Ok(());
+        };
+        let stopped = || {
+            if cancel() || self.closed.load(Ordering::SeqCst) {
+                Err(Stop::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        let store = self.target.store();
+        let each = RefCell::new(each);
+        let each = |rows| (each.borrow_mut())(rows);
+        let work = || {
+            stopped()?;
+            let tracks = audio_tracks((store, ReadLane::Analysis), &pictures)?;
+            let audio = match audio {
+                None => tracks.first().copied(),
+                Some(audio) => tracks.into_iter().find(|&t| t == audio),
+            };
+            let job = Job {
+                store,
+                to: To::Rows(&each),
+                pictures,
+                audio,
+                options: TimingOptions {
+                    threshold_ms,
+                    families: Families::default(),
+                },
+                len: self.target.len(),
+                stopped: &stopped,
+            };
+            job.analyse()?;
+            self.unchanged(video, &stopped)
+        };
+        work().map_err(|stop| match stop {
             Stop::Failed(e) => e,
             Stop::Cancelled => CheckError::Store(StoreError::Discarded),
         })
@@ -303,13 +373,14 @@ impl TimingAnalysis {
             let pictures = self.pictures(video).ok_or_else(unknown)?;
             let job = Job {
                 store,
-                run,
-                reporter,
+                to: To::Run(run, reporter),
                 pictures,
                 audio: match audio {
-                    None => audio_tracks(store, &pictures)?.first().copied(),
+                    None => audio_tracks((store, ReadLane::Analysis), &pictures)?
+                        .first()
+                        .copied(),
                     // D'un autre programme, elle ne se compare pas.
-                    Some(audio) => audio_tracks(store, &pictures)?
+                    Some(audio) => audio_tracks((store, ReadLane::Analysis), &pictures)?
                         .into_iter()
                         .find(|&t| t == audio),
                 },
@@ -358,7 +429,10 @@ fn without_stamps(track: u32) -> CurveBatch {
 }
 
 /// Pistes audio du programme de la vidéo, dans l'ordre de la PMT ; un PID qui n'y est plus vient après.
-fn audio_tracks(store: &Store, pictures: &Pictures<'_>) -> Result<Vec<u32>, StoreError> {
+fn audio_tracks(
+    (store, lane): (&Store, ReadLane),
+    pictures: &Pictures<'_>,
+) -> Result<Vec<u32>, StoreError> {
     let (program, order) = match pictures {
         Pictures::Ts { index, pid } => {
             let program = index.program_of_video(*pid);
@@ -372,7 +446,7 @@ fn audio_tracks(store: &Store, pictures: &Pictures<'_>) -> Result<Vec<u32>, Stor
     let ts = matches!(pictures, Pictures::Ts { .. });
     let rank = |t: u32| order.iter().position(|&o| o == t).unwrap_or(usize::MAX);
     let tracks = store
-        .tracks()?
+        .tracks_on(lane)?
         .into_iter()
         .filter(|t| matches!(t.kind, TrackKind::Audio(_)) && (!ts || Some(t.program) == program));
     let mut tracks: Vec<u32> = tracks.map(|t| t.pid).collect();

@@ -1636,3 +1636,115 @@ buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe 
    *[other] unknown reason
 }.
 buf-unjudged-hint = The rest of the stream may be judged normally. If the cause repeats, checking the timestamps and the packet losses first might help.
+
+# Text export of the Timing tab, and timing and buffer checks not finished (ma-engine)
+export-view-title-timing = Timing and buffer defects{ $video }: { $file }
+export-timing-video = { $scope ->
+    [pid] {" "}(PID { $video })
+   *[track] {" "}(track { $video })
+}
+export-timing-count = Defects found: { $count }
+export-timing-pass = { $pass ->
+    [timing] Timing analysis
+   *[buffers] Buffer check
+}{ $video }: { $state ->
+    [remote_media] not run (remote content: started on demand)
+    [on_demand] not run (started on demand)
+    [index_incomplete] not run (indexing stopped before the end)
+    [decode_mode] not run yet (waits for the first decoded picture)
+    [waiting] not run yet
+    [running] running at export time ({ $percent }%)
+    [cancelled] stopped at { $percent }%, defects not searched for
+    [failed] failed at { $percent }%, defects not searched for
+   *[off] not run
+}
+export-timing-stale = File rewritten since it was opened{ $video }: the timing and buffer results no longer hold. Open it again to analyse it.
+export-timing-rules = { $part ->
+    [timing] Timing rules turned off in the settings
+    [buffer] Buffer rules turned off in the settings
+    [threshold] Drift threshold at 0{ $video }: low margin, cadence offset and audio/video offset not checked
+   *[changed] Rules changed since the buffer check{ $video }: its defects are those of the old rules
+}
+export-timing-missing = Not measured{ $video }: { $curves } ({ $why })
+export-timing-curve = { $curve ->
+    [margin] margin before decoding
+    [cadence] cadence offset
+    [av] audio/video offset
+    [tb] TB
+    [mb] MB
+    [eb] EB
+    [cpb] CPB
+    [dpb] DPB
+    [vbv] VBV
+    [cpb_estimated] estimated CPB
+   *[other] other curve
+}
+export-timing-unjudged = { $part ->
+    [none] Not judged
+   *[some] Judged in part
+}{ $video }: { $rules }, { $count ->
+    [one] { $count } picture not judged
+   *[other] { $count } pictures not judged
+} ({ $why })
+export-timing-muted = Above the mute threshold: counted, not listed in the report ({ $rule })
+export-hint = Possible fix: { $hint }
+export-col-start = Start
+export-col-duration = Duration (s)
+export-col-decode-index = Picture (decoding order)
+export-col-pictures = Pictures
+export-col-hint = Possible fix
+export-timing-why = { $reason ->
+    [no_arrival] this format has no arrival time (it comes from the PCR of a transport stream)
+    [no_timestamps] the pictures have no timestamps
+    [too_few_pictures] too few pictures to measure
+    [variable_rate] variable cadence, picture missing earlier in the sequence or strong jitter
+    [no_audio] no audio track to compare
+    [unknown_level] the level of the stream is unknown
+    [unknown_rate] the cadence is neither declared nor recognised
+    [encrypted] the content is encrypted
+    [loss] packets may be lost, or a splice is not announced
+    [damaged] bytes of the picture are lost
+    [before_access] before the first access point, as at the start of any capture
+    [access_late] no access point in the first 10 seconds
+    [before_pcr] before the first clock value (PCR), the arrival time is unknown
+    [after_last_pcr] after the last clock value (PCR), the arrival time is estimated
+    [pcr_absent] the clock (PCR) is missing for more than one second
+    [clock_break] the clock jumps at this point
+    [too_many_segments] the clock is cut too often to date the pictures
+    [no_stamp] some pictures have no timestamp of their own
+    [unknown_duration] the display duration of an earlier picture is unknown
+    [unknown_byte] the exact end of the picture in its packet is not known
+    [second_field] the decoding time of the second field is not written in the stream
+    [picture24h] the stream announces 24-hour pictures, which may go without a timestamp
+    [low_delay] the stream declares low delay, which allows a picture to arrive after its decoding time
+    [trick_mode] the stream is in trick mode (slow motion, fast forward), which allows a picture to arrive after its decoding time
+    [backlog] too much data was waiting in the simulation, which restarted from an empty buffer
+    [no_schedule] the stream announces delays (HRD or vbv_delay), but they are missing or unreadable
+    [before_buffering] before the first buffering_period SEI, which sets the HRD times, as at the start of any capture
+    [buffering_late] the first buffering_period SEI, which sets the HRD times, comes more than 10 s after the start, or at an unknown time
+    [hrd_delay] the HRD removal delay (cpb_removal_delay) does not advance or starts again from 0, or the HRD values are out of all proportion
+    [decoding_unit] the HRD is declared per decoding unit, and only the one per picture is simulated
+    [unknown_size] the exact size of the pictures is unknown in this container, and the result depends on it
+    [stream_edge] the picture before the first one, or after the last one, is unknown
+    [sequence_edge] a sequence starts or ends in the middle of the stream, or the check restarts after a loss
+    [unreadable] picture headers, or the parameters they refer to, are missing or unreadable
+    [unknown_refs] pictures depend on references from before the start or before a loss
+    [mixed_delays] vbv_delay gives a delay for some pictures and none (0xFFFF) for others
+    [removal_late] in low delay, a picture leaves the VBV later than planned, and the times after it are no longer certain
+    [level_limit] the bit rate or buffer limit of the declared level cannot be used
+    [nothing_declared] the declared bit rate or buffer size is zero
+    [rate_too_high] the declared bit rate is more than ten times that of the level, so it is probably wrong
+    [buffer_too_large] the declared buffer is larger than the maximum of the level, and the standard no longer defines the model
+    [unknown_schedule] the descriptor points to a CPB (target_schedule_idx) that the stream does not declare
+    [several_cpbs] the stream declares several CPBs, and nothing says which one the transport follows
+    [no_clock] the HRD is declared without its clock (num_units_in_tick and time_scale)
+    [extreme] the HRD values are out of all proportion, and cannot be computed exactly
+    [dpb_too_large] the declared DPB is larger than 16 pictures, the maximum of the standard
+    [no_rate] neither timestamps nor a declared frame rate, so the pictures have no time
+    [unknown_profile] the analysis does not know the bit rate and buffer limits of this profile
+    [mpeg1] the video is MPEG-1, whose buffer is not simulated
+    [maybe_still] a picture may be a still picture, allowed 60 s in the buffers, but the PMT does not say so
+    [no_hrd] the stream declares no HRD, which is not an error
+    [no_sei] the stream declares a HRD, but not the SEI that give its times
+   *[other] reason this version cannot name
+}

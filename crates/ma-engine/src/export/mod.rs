@@ -17,6 +17,7 @@
 
 mod csv;
 mod text;
+pub(crate) mod timing;
 pub(crate) mod views;
 
 use std::io::Write;
@@ -27,12 +28,14 @@ use ma_store::{PageFrom, ReadLane, RunScope, StoredMessage};
 
 use crate::api::{
     ApiError, EXPORT_PAGE, ExportFormat, JobResult, JobStep, Locale, ReportExport, ReportRow,
-    RootInfo, VideoCheck,
+    RootInfo, TimingView, VideoCheck,
 };
 use crate::convert;
+use crate::engine::Core;
 use crate::hooks::{ExportHook, ExportPoint};
 use crate::report::{self, Locator};
 use crate::sched::JobCtx;
+use crate::session::Session;
 
 use crate::atomic::{self, AtomicFile};
 
@@ -51,6 +54,29 @@ pub(crate) struct ExportJob {
     pub file: String,
     pub export: ReportExport,
     pub locale: Locale,
+    pub core: Arc<Core>,
+    pub session: Arc<Session>,
+}
+
+impl ExportJob {
+    /// Où en sont les contrôles de timing et de buffers de chaque vidéo ; aucune, si le format n'en a pas.
+    fn timings(&self, cancelled: &dyn Fn() -> bool) -> Result<Vec<TimingView>, ApiError> {
+        let media = self.media.as_ref();
+        if media.timing_analysis().is_none() {
+            return Ok(Vec::new());
+        }
+        let view = |v: &ma_open::VideoTrack| {
+            crate::timing::listed(
+                &self.core,
+                &self.session,
+                media,
+                (v.id, ReadLane::Analysis, false),
+                cancelled,
+            )
+            .map(|l| l.0)
+        };
+        media.videos().iter().map(view).collect()
+    }
 }
 
 /// Avancement : `written` lignes sur `total` (ramené à 1 ; un rapport vide est fini).
@@ -234,7 +260,8 @@ pub(crate) fn run(
             let several = !ts && job.media.videos().len() > 1;
             let t = text::TextExport::new(job.locale)
                 .with_tracks(several)
-                .with_checks(&job.checks, ts);
+                .with_checks(&job.checks, ts)
+                .with_timings(&job.timings(&|| sink.cancelled())?, ts);
             // Origine de l'heure d'arrivée, dite par la racine du fichier (TS seulement).
             let arrival = match convert::root(job.media.format()) {
                 RootInfo::TransportStream { arrival, .. } => Some(arrival),

@@ -2824,14 +2824,33 @@ export type ExportReport = { job: JobId, };
  * - `bitrates` : `pid`, `packets`, `share`, `mean_bps`, `min_bps`, `max_bps` ; 1re ligne : le
  *   multiplex (`pid` vide, `share` 1, débit du multiplex), puis un PID par ligne. `share` :
  *   6 décimales ; débits : 3 décimales ; point décimal.
+ * - `timing` : `decode_index`, `picture_type`, `arrival_ms`, `dts_ms`, `pts_ms`, `margin_ms`,
+ *   `cadence_gap_ms`, `av_gap_ms`, puis une colonne par buffer ; une ligne par image de la fenêtre,
+ *   en ordre de décodage. `arrival_ms` (dernier octet), `dts_ms` (le PTS, si l'image ne porte pas de
+ *   DTS) et `pts_ms` : repère des horodatages du flux (`PictureTiming`) ; écarts : ceux des courbes,
+ *   même là où aucune règle ne juge. Millisecondes, 6 décimales. Buffers : remplissage juste avant le
+ *   retrait de l'image : `tb_bits`, `mb_bits`, `eb_bits`, `cpb_nal_0_bits` (HRD NAL ou VCL, rang du
+ *   CPB), `vbv_bits`, `dpb_pictures` ; suffixe `_estimated` d'une estimation (`cpb_bits_estimated`).
+ *   Champ vide : sans objet ou inconnu, jamais 0 ; ainsi des buffers que la passe n'a pas simulés.
  *
  * `text` : les mêmes lignes dans la langue `lang` : deux lignes d'en-tête (vue et fichier, date
  * UTC), une ligne vide, les titres des colonnes, puis une ligne par ligne du CSV, colonnes
  * séparées par une tabulation ; titres et valeurs d'énumération rendus par Fluent, noms
  * d'éléments de norme non traduits, arbres indentés de deux espaces par niveau (sans colonne
  * `depth`), nombres décimaux avec le séparateur de la langue, valeur absente « — ».
+ *
+ * Le texte de `timing` fait exception : ce sont les défauts de la vidéo entière, un par ligne, chacun avec son
+ * message et sa piste de solution. Son en-tête dit aussi ce qui n'a pas été contrôlé, et pourquoi.
  */
-export type ExportedView = { "type": "structure" } | { "type": "syntax_tree", video: number, decode_idx: number, } | { "type": "frame_data", video: number, decode_idx: number, } | { "type": "tr_summary", pids?: Array<number>, } | { "type": "bitrates", window_ms: number, };
+export type ExportedView = { "type": "structure" } | { "type": "syntax_tree", video: number, decode_idx: number, } | { "type": "frame_data", video: number, decode_idx: number, } | { "type": "tr_summary", pids?: Array<number>, } | { "type": "bitrates", window_ms: number, } | { "type": "timing", video: number,
+/**
+ * Piste audio de `av_gap_ms` ; absente : celle de l'analyse.
+ */
+audio?: number | null,
+/**
+ * Fenêtre de l'axe du CSV, en ticks de 27 MHz : début compris, fin exclue ; absents : tout.
+ */
+from?: number | null, to?: number | null, };
 
 /**
  * Export du contenu d'une vue demandé à `Engine::export_view`.

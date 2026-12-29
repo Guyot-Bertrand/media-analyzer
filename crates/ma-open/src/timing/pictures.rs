@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use ma_core::{Codec, FrameEntry, ParamKind, RapKind, Rational, StampFlags};
+use ma_core::{Codec, FrameEntry, ParamKind, PictureType, RapKind, Rational, StampFlags};
 use ma_es::{TimingDecl, timing_decl};
 use ma_store::ReadLane;
 use ma_ts::{TsIndex, VideoIndex};
@@ -63,6 +63,9 @@ pub(crate) struct Pic {
     pub gap: bool,
     /// Ses PTS ne suivent pas ceux de l'image d'avant : l'index a ouvert un segment (TS).
     pub reset: bool,
+    /// Ce que [`Reader`] a ajouté à ses horodatages pour raccorder les segments de l'index.
+    pub joined: i64,
+    pub kind: PictureType,
 }
 
 impl Pic {
@@ -154,6 +157,8 @@ impl Pictures<'_> {
                         period: 0,
                         gap: false,
                         reset: false,
+                        joined: 0,
+                        kind: e.picture,
                     });
                 }
             }
@@ -182,6 +187,8 @@ impl Pictures<'_> {
                         period: s.period,
                         gap: s.after_gap(),
                         reset: false,
+                        joined: 0,
+                        kind: e.picture,
                     });
                 }
             }
@@ -297,6 +304,7 @@ impl<'a> Reader<'a> {
             p.pts = p.pts.saturating_add(self.shift);
             p.dts = p.dts.map(|t| t.saturating_add(self.shift));
             p.common = p.pts;
+            p.joined = self.shift;
             self.last = Some(p.pts);
         }
         Ok(pics)

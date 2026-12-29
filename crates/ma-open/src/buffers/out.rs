@@ -1,21 +1,25 @@
 //! Résultats de la passe : courbes, épisodes, et ce que chaque règle n'a pas jugé.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 
 use ma_buffer::messages::{self, Reason};
 use ma_buffer::{
     Assumptions, Buf, CpbParams, DpbClock, HrdTest, Sink, Transfer, TstdParams, VbvParams,
 };
 use ma_core::{
-    At, AxisTime, Codec, Episode, EpisodeRule, EpisodeTracker, MAX_EPISODES, Message, UnjudgedWhy,
+    At, AxisTime, Codec, Episode, EpisodeRule, EpisodeTracker, MAX_EPISODES, Message,
+    TICKS_PER_SECOND, UnjudgedWhy,
 };
 use ma_store::{
     CurveAssumptions, CurveBlock, CurveBuilder, CurveId, CurveInfoRow, CurveLimit, CurveStats,
     RuleResultRow, RuleUnjudgedRow,
 };
 use ma_timing::Families;
+
+use super::{PictureMark, Removal};
 
 /// Points gardés au plus dans une fenêtre fine : bien plus qu'une seconde n'en a, même à 1 Gb/s.
 const MAX_FINE_POINTS: usize = 1 << 21;
@@ -259,8 +263,146 @@ struct Tally {
     left: BTreeMap<&'static str, Left>,
 }
 
+/// Trou d'une courbe au-delà duquel rien ne relie ses deux points.
+const MAX_GAP: i64 = TICKS_PER_SECOND;
+/// Retraits envoyés ensemble.
+const REMOVALS: usize = 256;
+
+/// Point d'une courbe, et son tronçon.
+type Dot = (i64, u64, u32);
+
+/// Une courbe, lue à l'instant de chaque retrait.
+#[derive(Debug)]
+struct Gauge {
+    id: CurveId,
+    /// Points depuis le dernier d'avant l'image en cours : un modèle peut être en avance sur elle.
+    dots: VecDeque<Dot>,
+    /// Retraits qu'aucun point n'a encore atteints : leur rang dans [`Removals::rows`].
+    waiting: usize,
+}
+
+impl Gauge {
+    /// Remplissage en `t`, entre deux points de suite : juste avant la marche qui a lieu à cet instant.
+    fn between(before: Option<&Dot>, after: Dot, t: i64) -> Option<u64> {
+        if after.0 == t {
+            return Some(after.1);
+        }
+        let b = before.filter(|b| b.2 == after.2 && b.0 < t && after.0 - b.0 <= MAX_GAP)?;
+        let (from, to) = (i128::from(b.1), i128::from(after.1));
+        let (part, whole) = (i128::from(t - b.0), i128::from(after.0 - b.0));
+        u64::try_from(from + (to - from) * part / whole).ok()
+    }
+}
+
+/// Remplissage de chaque courbe au retrait de chaque image, au fil de la simulation : la mémoire ne dépend pas
+/// de la durée.
+#[derive(Debug)]
+pub(super) struct Removals {
+    gauges: Vec<Gauge>,
+    /// Images pas encore envoyées.
+    rows: VecDeque<Removal>,
+    to: SyncSender<Vec<Removal>>,
+    /// Plus personne ne les attend.
+    pub gone: bool,
+}
+
+impl Removals {
+    pub(super) fn new(curves: &[CurveId], to: SyncSender<Vec<Removal>>) -> Removals {
+        let gauge = |&id| Gauge {
+            id,
+            dots: VecDeque::new(),
+            waiting: 0,
+        };
+        Removals {
+            gauges: curves.iter().map(gauge).collect(),
+            rows: VecDeque::new(),
+            to,
+            gone: false,
+        }
+    }
+
+    fn push(&mut self, id: CurveId, dot: Dot) {
+        let Some(i) = self.gauges.iter().position(|g| g.id == id) else {
+            return;
+        };
+        let g = &mut self.gauges[i];
+        while let Some(row) = self.rows.get_mut(g.waiting).filter(|r| r.mark.t <= dot.0) {
+            row.levels[i] = Gauge::between(g.dots.back(), dot, row.mark.t);
+            g.waiting += 1;
+        }
+        g.dots.push_back(dot);
+    }
+
+    /// Les images suivantes sont à l'instant `t` ou après.
+    fn advance(&mut self, t: i64) {
+        for g in &mut self.gauges {
+            while g.dots.get(1).is_some_and(|d| d.0 < t) {
+                g.dots.pop_front();
+            }
+        }
+    }
+
+    fn mark(&mut self, mark: PictureMark) {
+        let mut row = Removal {
+            mark,
+            levels: vec![None; self.gauges.len()],
+        };
+        let rank = self.rows.len();
+        for (g, level) in self.gauges.iter_mut().zip(&mut row.levels) {
+            // Une image plus tôt attend : celle-ci aussi.
+            if g.waiting < rank {
+                continue;
+            }
+            if let Some(i) = g.dots.iter().position(|d| d.0 >= mark.t) {
+                let before = i.checked_sub(1).and_then(|b| g.dots.get(b));
+                *level = Gauge::between(before, g.dots[i], mark.t);
+                g.waiting = rank + 1;
+            }
+        }
+        self.rows.push_back(row);
+    }
+
+    /// Plus aucun octet ne vient : un buffer vide à son dernier point l'est encore aux derniers retraits.
+    fn finish(&mut self) {
+        for (i, g) in self.gauges.iter().enumerate() {
+            let Some(&(end, 0, _)) = g.dots.back() else {
+                continue;
+            };
+            for row in self.rows.iter_mut().skip(g.waiting) {
+                if (end..=end + MAX_GAP).contains(&row.mark.t) {
+                    row.levels[i] = Some(0);
+                }
+            }
+        }
+    }
+
+    /// Envoie les images que toutes les courbes ont atteintes, et celles d'avant `late`, qu'aucune n'atteindra
+    /// plus ; `all` : toutes, même peu.
+    pub(super) fn settle(&mut self, late: i64, all: bool) {
+        if all {
+            self.finish();
+        }
+        let reached = self.gauges.iter().map(|g| g.waiting).min();
+        let reached = reached.unwrap_or(self.rows.len());
+        let late = self.rows.partition_point(|r| r.mark.t < late);
+        let n = if all {
+            self.rows.len()
+        } else {
+            reached.max(late)
+        };
+        if n == 0 || (n < REMOVALS && !all) {
+            return;
+        }
+        let list = self.rows.drain(..n).collect();
+        for g in &mut self.gauges {
+            g.waiting = g.waiting.saturating_sub(n);
+        }
+        self.gone |= self.to.send(list).is_err();
+    }
+}
+
 /// Points exacts d'une fenêtre de l'axe, bornes comprises.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct Window {
     pub from: i64,
     pub to: i64,
@@ -268,6 +410,9 @@ pub(super) struct Window {
     points: usize,
     /// Dernier instant de chaque courbe, dans la fenêtre ou non.
     seen: Vec<(CurveId, i64)>,
+    pub pictures: Vec<PictureMark>,
+    /// Au lieu des points, le remplissage à chaque retrait.
+    pub removals: Option<Removals>,
 }
 
 impl Window {
@@ -278,15 +423,34 @@ impl Window {
             curves: Vec::new(),
             points: 0,
             seen: Vec::new(),
+            pictures: Vec::new(),
+            removals: None,
+        }
+    }
+
+    /// L'image qui suit, avant ce que les modèles en disent.
+    pub(super) fn picture(&mut self, mark: PictureMark) {
+        if let Some(r) = &mut self.removals {
+            r.advance(mark.t);
+        }
+        if !(self.from..=self.to).contains(&mark.t) {
+            return;
+        }
+        match &mut self.removals {
+            Some(r) => r.mark(mark),
+            None => self.pictures.push(mark),
         }
     }
 
     /// Toutes les courbes vues ont dépassé la fenêtre.
     pub(super) fn done(&self) -> bool {
-        !self.seen.is_empty() && self.seen.iter().all(|s| s.1 > self.to)
+        self.removals.is_none() && !self.seen.is_empty() && self.seen.iter().all(|s| s.1 > self.to)
     }
 
-    fn push(&mut self, id: CurveId, t: i64, value: u64) {
+    fn push(&mut self, id: CurveId, (t, value, seg): Dot) {
+        if let Some(r) = &mut self.removals {
+            return r.push(id, (t, value, seg));
+        }
         match self.seen.iter_mut().find(|s| s.0 == id) {
             Some(s) => s.1 = s.1.max(t),
             None => self.seen.push((id, t)),
@@ -360,6 +524,10 @@ impl Out {
 
     pub(super) fn window(&self) -> Option<&Window> {
         self.window.as_ref()
+    }
+
+    pub(super) fn window_mut(&mut self) -> Option<&mut Window> {
+        self.window.as_mut()
     }
 
     pub(super) fn into_window(self) -> Option<Window> {
@@ -484,7 +652,7 @@ impl Out {
     fn level(&mut self, id: CurveId, at: Spot, value: u64) {
         self.latest = self.latest.max(at.axis);
         if let Some(w) = &mut self.window {
-            w.push(id, at.axis, value);
+            w.push(id, (at.axis, value, at.seg));
             return;
         }
         let value = i64::try_from(value).unwrap_or(i64::MAX);

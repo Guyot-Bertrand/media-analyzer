@@ -15,9 +15,9 @@
 use std::cmp::Reverse;
 use std::sync::Arc;
 
-use ma_core::AxisTime;
+use ma_core::{AxisTime, Codec};
 use ma_open::{BmffMedia, Families, FineCurves, MAX_FINE, MediaFile};
-use ma_store::{CurveId, CurveInfoRow, CurveSegmentRow, Store, curve_points_end};
+use ma_store::{CurveId, CurveInfoRow, CurveSegmentRow, ReadLane, Store, curve_points_end};
 
 use crate::api::{
     AnalysisKind, AnalysisWait, ApiError, Assumptions, BuffersLaunch, CpbTest, CurveInfo,
@@ -383,16 +383,16 @@ pub(crate) struct Filled {
 }
 
 impl Filled {
-    pub fn read(store: &Store, now: &Now, video: u32) -> Result<Filled, ApiError> {
+    pub fn read(store: &Store, lane: ReadLane, now: &Now, video: u32) -> Result<Filled, ApiError> {
         let Some(run) = now.run() else {
             return Ok(Filled::default());
         };
         let results = if now.done() {
-            Results::read(store, run, video).map_err(db)?
+            Results::read(store, lane, run, video).map_err(db)?
         } else {
             Results::default()
         };
-        let (rows, end) = tables(store, now, run, video)?;
+        let (rows, end) = tables((store, lane), now, run, video)?;
         Ok(Filled {
             curves: rows.iter().filter_map(|i| info(i, now.done())).collect(),
             results,
@@ -404,23 +404,23 @@ impl Filled {
 /// Courbes de la passe, dans l'ordre de la vue, et fin de la partie faite. Pendant qu'elle tourne : celles qui
 /// ont déjà des points, sans chiffres.
 fn tables(
-    store: &Store,
+    (store, lane): (&Store, ReadLane),
     now: &Now,
     run: u32,
     video: u32,
 ) -> Result<(Vec<CurveInfoRow>, i64), ApiError> {
     if now.over() {
-        let mut rows = store.curve_infos(run, video).map_err(db)?;
+        let mut rows = store.curve_infos_on(lane, run, video).map_err(db)?;
         // Arrêtée, elle ne sait pas encore pourquoi une courbe manque.
         rows.retain(|i| now.done() || i.stats.is_ok());
         rows.sort_by_key(rank);
-        let segments = store.curve_segments(run, video).map_err(db)?;
+        let segments = store.curve_segments_on(lane, run, video).map_err(db)?;
         return Ok((rows, segments.last().map_or(0, |s| s.end.0)));
     }
     let mut ends = Vec::new();
     let mut rows = Vec::new();
-    for curve in store.curve_ids(run, video).map_err(db)? {
-        ends.extend(store.curve_end(run, video, curve).map_err(db)?);
+    for curve in store.curve_ids_on(lane, run, video).map_err(db)? {
+        ends.extend(store.curve_end_on(lane, run, video, curve).map_err(db)?);
         rows.push(CurveInfoRow {
             curve,
             stats: Ok(ma_store::CurveStats {
@@ -436,6 +436,62 @@ fn tables(
     }
     rows.sort_by_key(rank);
     Ok((rows, ends.iter().map(|e| e.0).min().unwrap_or(0)))
+}
+
+/// Courbes que l'export refait image par image.
+pub(crate) struct Resim {
+    /// Dans l'ordre des colonnes ; celles qui n'ont aucun point restent vides.
+    pub curves: Vec<CurveId>,
+    /// Passe finie ou arrêtée ; `None` : aucune, ou elle calcule encore.
+    pub run: Option<u32>,
+    /// Fin de la partie faite.
+    pub end: i64,
+    /// La passe est finie : la refaire doit réussir.
+    pub done: bool,
+}
+
+/// Rang d'une colonne : le chemin des octets, puis les autres modèles.
+fn column(id: CurveId) -> (u8, bool, u8) {
+    match id {
+        CurveId::Margin | CurveId::Cadence | CurveId::Av | CurveId::Tb => (0, false, 0),
+        CurveId::Mb => (1, false, 0),
+        CurveId::Eb => (2, false, 0),
+        CurveId::Cpb { vcl, index } => (3, vcl, index),
+        CurveId::Vbv => (4, false, 0),
+        CurveId::Dpb => (5, false, 0),
+        CurveId::CpbEstimated => (6, false, 0),
+    }
+}
+
+impl Resim {
+    pub fn read(media: &dyn MediaFile, now: &Now, video: u32) -> Result<Resim, ApiError> {
+        let run = now.run().filter(|_| now.over());
+        let (rows, end) = match run {
+            Some(run) => tables((media.store(), ReadLane::Analysis), now, run, video)?,
+            None => (Vec::new(), 0),
+        };
+        // Un CPB sans courbe n'est celui d'aucun HRD : le flux n'en déclare pas.
+        let real = |i: &&CurveInfoRow| i.stats.is_ok() || !matches!(i.curve, CurveId::Cpb { .. });
+        let mut curves: Vec<_> = rows.iter().filter(real).map(|i| i.curve).collect();
+        if curves.is_empty() {
+            // Rien n'est encore su du flux : les buffers que son format et son codec ont toujours.
+            let mpeg2 = media
+                .videos()
+                .iter()
+                .any(|v| v.id == video && v.codec == Codec::Mpeg2);
+            if media.ts_structure().is_some() {
+                curves.extend([CurveId::Tb, CurveId::Mb, CurveId::Eb]);
+            }
+            curves.push(if mpeg2 { CurveId::Vbv } else { CurveId::Dpb });
+        }
+        curves.sort_by_key(|&id| column(id));
+        Ok(Resim {
+            curves,
+            run: run.filter(|_| rows.iter().any(|i| i.stats.is_ok())),
+            end,
+            done: now.done(),
+        })
+    }
 }
 
 // ------------------------------------------------------------------ séries
@@ -457,7 +513,7 @@ pub(crate) fn series(
         out.complete_to = Some(0);
         return Ok(());
     };
-    let (rows, end) = tables(store, now, run, video)?;
+    let (rows, end) = tables((store, ReadLane::Query), now, run, video)?;
     if !now.done() {
         out.complete_to = Some(out.complete_to.map_or(end, |t| t.min(end)));
     }

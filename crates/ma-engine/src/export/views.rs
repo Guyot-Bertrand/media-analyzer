@@ -1124,6 +1124,8 @@ fn title(t: &Text, view: &ExportedView, file: &str) -> String {
             msg::EXPORT_VIEW_TITLE_BITRATES,
             vec![file, ("window_ms", ParamValue::UInt(u64::from(*window_ms)))],
         ),
+        // Son texte a son propre en-tête (`super::timing`).
+        ExportedView::Timing { .. } => String::new(),
     }
 }
 

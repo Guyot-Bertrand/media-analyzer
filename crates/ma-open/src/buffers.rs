@@ -24,6 +24,7 @@ mod tstd;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -41,7 +42,7 @@ use crate::check::{CheckError, Stop, Target};
 use crate::es_file::ES_TRACK;
 use crate::timing::pictures::Pictures;
 use crate::timing::walk::Ground;
-use out::{Found, Group, Kind, Window};
+use out::{Found, Group, Kind, Removals, Window};
 use pass::{Job, Summary};
 
 /// Plus longue fenêtre de [`BuffersAnalysis::fine`].
@@ -68,6 +69,15 @@ pub struct FineCurves {
     /// (instant de l'axe, valeur) ; deux points au même instant : avant, puis après une marche.
     pub curves: Vec<(CurveId, Vec<(i64, u64)>)>,
     pub pictures: Vec<PictureMark>,
+}
+
+/// Retrait d'une image, et le remplissage de chaque courbe demandée juste avant lui ; `None` : la courbe n'en
+/// dit rien à cet instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    pub mark: PictureMark,
+    /// Dans l'ordre des courbes demandées, dans leur unité.
+    pub levels: Vec<Option<u64>>,
 }
 
 /// Analyse des buffers d'un fichier ouvert (voir la documentation du module).
@@ -189,9 +199,52 @@ impl BuffersAnalysis {
         to: AxisTime,
         cancel: &dyn Fn() -> bool,
     ) -> Result<FineCurves, AuReadError> {
-        let store = self.target.store();
         let from = from.0.max(0);
         let to = to.0.clamp(from, from.saturating_add(MAX_FINE));
+        let window = Window::new(from, to);
+        let done = self.resimulate(run, video, (window, from, ReadLane::Query), cancel);
+        done.map(|w| FineCurves {
+            curves: w.curves,
+            pictures: w.pictures,
+        })
+    }
+
+    /// Remplissage de `curves` au retrait de chaque image de `from` (compris) à `to` (exclu), en ordre de
+    /// décodage, refait en une fois depuis le dernier point de reprise de l'analyse `run` ; envoyé à `each` au
+    /// fil de la simulation. Si plus personne ne reçoit, elle s'arrête là, sans erreur.
+    ///
+    /// # Errors
+    /// Celles de [`BuffersAnalysis::fine`].
+    pub fn removals(
+        &self,
+        run: RunId,
+        video: u32,
+        curves: &[CurveId],
+        (from, to): (AxisTime, AxisTime),
+        cancel: &dyn Fn() -> bool,
+        each: SyncSender<Vec<Removal>>,
+    ) -> Result<(), AuReadError> {
+        let from = from.0.max(0);
+        if to.0 <= from {
+            return Ok(());
+        }
+        let mut window = Window::new(from, to.0 - 1);
+        window.removals = Some(Removals::new(curves, each));
+        // Le premier retrait se lit aussi sur le point d'avant.
+        let start = from.saturating_sub(TICKS_PER_SECOND).max(0);
+        let done = self.resimulate(run, video, (window, start, ReadLane::Analysis), cancel);
+        done.map(|_| ())
+    }
+
+    /// Refait `window` depuis le dernier point de reprise avant `start`.
+    fn resimulate(
+        &self,
+        run: RunId,
+        video: u32,
+        (window, start, lane): (Window, i64, ReadLane),
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Window, AuReadError> {
+        let store = self.target.store();
         let current = || store.current_track_run(RunKind::Buffers, video) == Some(run);
         let stopped = || {
             if cancel() || self.closed.load(Ordering::SeqCst) || !current() {
@@ -202,13 +255,13 @@ impl BuffersAnalysis {
         };
         let work = || {
             stopped()?;
-            let point = store.curve_checkpoint(run, video, AxisTime(from))?;
+            let point = store.curve_checkpoint_on(lane, run, video, AxisTime(start))?;
             Self::supervised(
                 &stopped,
                 |stop| {
                     let ended =
                         self.with_job(None, (video, Families::default()), stop, &|_| {}, |job| {
-                            job.fine(Window::new(from, to), point.as_ref())
+                            job.fine(window, point.as_ref())
                         });
                     self.unchanged(video, stop)?;
                     ended
@@ -217,20 +270,17 @@ impl BuffersAnalysis {
             )
         };
         let done = catch_unwind(AssertUnwindSafe(work));
-        match done.unwrap_or(Err(Stop::Failed(CheckError::Panicked))) {
-            Ok((window, pictures)) => Ok(FineCurves {
-                curves: window.curves,
-                pictures,
-            }),
-            Err(_) if store.is_discarded() || !current() => Err(AuReadError::Discarded),
-            Err(Stop::Cancelled) => Err(AuReadError::Cancelled),
-            Err(Stop::Failed(CheckError::Io(e))) => Err(ma_ts::io_read_error(e)),
-            Err(Stop::Failed(CheckError::Store(e))) => Err(ma_ts::store_read_error(&e)),
-            Err(Stop::Failed(e)) => Err(AuReadError::Other {
-                kind: std::io::ErrorKind::Other,
-                detail: e.to_string(),
-            }),
-        }
+        done.unwrap_or(Err(Stop::Failed(CheckError::Panicked)))
+            .map_err(|stop| match stop {
+                _ if store.is_discarded() || !current() => AuReadError::Discarded,
+                Stop::Cancelled => AuReadError::Cancelled,
+                Stop::Failed(CheckError::Io(e)) => ma_ts::io_read_error(e),
+                Stop::Failed(CheckError::Store(e)) => ma_ts::store_read_error(&e),
+                Stop::Failed(e) => AuReadError::Other {
+                    kind: std::io::ErrorKind::Other,
+                    detail: e.to_string(),
+                },
+            })
     }
 
     /// Fermeture du média : toute analyse s'arrête, sans être attendue.

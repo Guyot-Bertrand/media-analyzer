@@ -1215,7 +1215,15 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn tracks(&self) -> Result<Vec<TrackRow>, StoreError> {
-        self.read(ReadLane::Query, units::tracks)
+        self.tracks_on(ReadLane::Query)
+    }
+
+    /// [`Store::tracks`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tracks_on(&self, lane: ReadLane) -> Result<Vec<TrackRow>, StoreError> {
+        self.read(lane, units::tracks)
     }
 
     /// Unités du PID telles que `time < to && time + max(min(duration, MAX_UNIT_TICKS), 1) > from`
@@ -1603,9 +1611,21 @@ impl Store {
         track: u32,
         id: CurveId,
     ) -> Result<Option<AxisTime>, StoreError> {
-        self.read(ReadLane::Query, |c| {
-            Ok(curves::end(c, run, track, id)?.map(AxisTime))
-        })
+        self.curve_end_on(ReadLane::Query, run, track, id)
+    }
+
+    /// [`Store::curve_end`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_end_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+        id: CurveId,
+    ) -> Result<Option<AxisTime>, StoreError> {
+        self.read(lane, |c| Ok(curves::end(c, run, track, id)?.map(AxisTime)))
     }
 
     /// Courbes de la piste qui ont déjà des tranches écrites, analyse finie ou non.
@@ -1613,7 +1633,20 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn curve_ids(&self, run: RunId, track: u32) -> Result<Vec<CurveId>, StoreError> {
-        self.read(ReadLane::Query, |c| curves::ids(c, run, track))
+        self.curve_ids_on(ReadLane::Query, run, track)
+    }
+
+    /// [`Store::curve_ids`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_ids_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+    ) -> Result<Vec<CurveId>, StoreError> {
+        self.read(lane, |c| curves::ids(c, run, track))
     }
 
     /// Donne à `each`, dans l'ordre, les tranches de 100 ms non vides de la courbe `id` qui touchent la
@@ -1639,7 +1672,20 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn curve_infos(&self, run: RunId, track: u32) -> Result<Vec<CurveInfoRow>, StoreError> {
-        self.read(ReadLane::Query, |c| curves::infos(c, run, track))
+        self.curve_infos_on(ReadLane::Query, run, track)
+    }
+
+    /// [`Store::curve_infos`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_infos_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+    ) -> Result<Vec<CurveInfoRow>, StoreError> {
+        self.read(lane, |c| curves::infos(c, run, track))
     }
 
     /// Tronçons de l'axe de la piste, dans l'ordre (65 536 au plus pour une analyse de timing).
@@ -1651,7 +1697,20 @@ impl Store {
         run: RunId,
         track: u32,
     ) -> Result<Vec<CurveSegmentRow>, StoreError> {
-        self.read(ReadLane::Query, |c| curves::segments(c, run, track))
+        self.curve_segments_on(ReadLane::Query, run, track)
+    }
+
+    /// [`Store::curve_segments`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_segments_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+    ) -> Result<Vec<CurveSegmentRow>, StoreError> {
+        self.read(lane, |c| curves::segments(c, run, track))
     }
 
     /// Dernier point de reprise de la piste à `at` ou avant ; `None` : repartir du début.
@@ -1664,7 +1723,21 @@ impl Store {
         track: u32,
         at: AxisTime,
     ) -> Result<Option<CurveCheckpoint>, StoreError> {
-        self.read(ReadLane::Query, |c| curves::checkpoint(c, run, track, at.0))
+        self.curve_checkpoint_on(ReadLane::Query, run, track, at)
+    }
+
+    /// [`Store::curve_checkpoint`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_checkpoint_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+        at: AxisTime,
+    ) -> Result<Option<CurveCheckpoint>, StoreError> {
+        self.read(lane, |c| curves::checkpoint(c, run, track, at.0))
     }
 
     /// Références de l'analyse de timing `run` de la piste ; `None` : pas encore connues.
@@ -1672,7 +1745,20 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn timing_info(&self, run: RunId, track: u32) -> Result<Option<TimingInfoRow>, StoreError> {
-        self.read(ReadLane::Query, |c| curves::timing(c, run, track))
+        self.timing_info_on(ReadLane::Query, run, track)
+    }
+
+    /// [`Store::timing_info`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn timing_info_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+    ) -> Result<Option<TimingInfoRow>, StoreError> {
+        self.read(lane, |c| curves::timing(c, run, track))
     }
 
     /// Épisodes de la piste, par ordre d'ouverture.
@@ -1680,7 +1766,20 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn episodes(&self, run: RunId, track: u32) -> Result<Vec<EpisodeRow>, StoreError> {
-        self.read(ReadLane::Query, |c| curves::episodes(c, run, track))
+        self.episodes_on(ReadLane::Query, run, track)
+    }
+
+    /// [`Store::episodes`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn episodes_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+    ) -> Result<Vec<EpisodeRow>, StoreError> {
+        self.read(lane, |c| curves::episodes(c, run, track))
     }
 
     /// Bilan des règles de la piste, et images qu'elles n'ont pas jugées. Une règle absente des deux
@@ -1693,7 +1792,20 @@ impl Store {
         run: RunId,
         track: u32,
     ) -> Result<(Vec<RuleResultRow>, Vec<RuleUnjudgedRow>), StoreError> {
-        self.read(ReadLane::Query, |c| curves::rules(c, run, track))
+        self.rule_results_on(ReadLane::Query, run, track)
+    }
+
+    /// [`Store::rule_results`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn rule_results_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        track: u32,
+    ) -> Result<(Vec<RuleResultRow>, Vec<RuleUnjudgedRow>), StoreError> {
+        self.read(lane, |c| curves::rules(c, run, track))
     }
 
     /// Résultats TR 101 290 de l'analyse `run` (voir [`TrBatch`] : états et résumés remplacent,
@@ -2012,7 +2124,19 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn message(&self, seq: u64) -> Result<Option<StoredMessage>, StoreError> {
-        self.read(ReadLane::Query, |c| report::message(c, seq))
+        self.message_on(ReadLane::Query, seq)
+    }
+
+    /// [`Store::message`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn message_on(
+        &self,
+        lane: ReadLane,
+        seq: u64,
+    ) -> Result<Option<StoredMessage>, StoreError> {
+        self.read(lane, |c| report::message(c, seq))
     }
 
     /// Erreurs et avertissements enregistrés sous `f` (analyses de `f.runs`), par couple
