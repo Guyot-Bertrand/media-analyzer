@@ -161,8 +161,8 @@ describe("lost and degraded thumbnails", () => {
     for (const theme of ["dark", "light"] as const) {
       const t = themeTokens()[theme];
       const text = t["overlay-text"] ?? "";
-      // Hachures de la case, fond de la vidéo, image blanche.
-      for (const back of [t["line"] ?? "", t["video-bg"] ?? "", "#ffffff"]) {
+      // Hachures de la case, fond de la vidéo, image blanche (le fond du thème clair).
+      for (const back of [t["line"] ?? "", t["video-bg"] ?? "", themeTokens().light["bg-1"] ?? ""]) {
         expect(contrast(text, over(t["overlay-bg"] ?? "", back)), `${theme} ${back}`).toBeGreaterThanOrEqual(4.5);
       }
       for (const back of [t["line"] ?? "", t["video-bg"] ?? ""]) {
