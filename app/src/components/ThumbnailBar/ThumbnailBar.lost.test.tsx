@@ -87,7 +87,7 @@ describe("lost and degraded thumbnails", () => {
       expect(mark(pres)?.querySelector("svg"), String(pres)).not.toBeNull();
       expect(card(pres).getAttribute("aria-label")).toContain("dégradée");
     }
-    expect(tip(11)).toContain("Peut dépendre de l'image 10, perdue");
+    expect(tip(11)).toContain("Peut dépendre de l'image 10, dont le début manque");
     expect(tip(14)).toContain("Des octets de cette image ont été perdus");
     // Images saines : inchangées.
     for (const pres of [7, 8, 9, 12, 15, 16, 17]) expect(mark(pres), String(pres)).toBeNull();
@@ -109,11 +109,30 @@ describe("lost and degraded thumbnails", () => {
     // Dite une seule fois ; la marque ne vaut que pour une image rendue.
     expect(tip(11).match(/dépendre/g)).toHaveLength(1);
     expect(mark(11)).toBeNull();
+    expect(card(11)).toHaveAttribute("aria-label", "Image 11 (B, non décodable)");
     await waitFor(() => expect(within(card(14)).getByTestId("thumb-undecodable")).toBeInTheDocument());
     expect(tip(14)).toContain("Des octets de cette image ont été perdus");
     // Horodatage en double : l'image n'est pas refusée par le décodeur.
     await waitFor(() => expect(tip(15)).toContain("Le décodeur n’a pas pu"));
     expect(within(card(15)).queryByTestId("thumb-undecodable")).toBeNull();
+  });
+
+  test("pictures after a cut head do not say it is lost", async () => {
+    covers("LOST.UI.02");
+    for (const why of ["capture_start", "before_pmt"] as const) {
+      const nav = syntheticNavEngine({
+        items: (i) => {
+          if (i.pres_idx === 0) return { ...i, ...LOST, lost: { why, count: { type: "one" } } };
+          return i.pres_idx < 5 ? { ...i, decodable: false, degraded_by: { pres_idx: 0, decode_idx: 0, lost: true } } : i;
+        },
+      });
+      const r = renderBar(nav, 3);
+      await waitFor(() => expect(cards()).toHaveLength(11));
+      expect(tip(3)).toContain("Peut dépendre de l'image 0, dont le début manque");
+      expect(tip(3)).not.toContain("perdue");
+      expect(card(3)).toHaveAttribute("aria-label", "Image 3 (P, non décodable)");
+      r.unmount();
+    }
   });
 
   test("lost_card_selectable_by_keyboard", async () => {

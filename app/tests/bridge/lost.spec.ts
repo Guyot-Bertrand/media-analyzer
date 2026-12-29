@@ -20,6 +20,7 @@ const LABELS: readonly LostPicture[] = [
   { why: "nothing", count: { type: "one" }, packets_min: 15 },
   { why: "nothing", count: { type: "about", pictures: 100_000 } },
   { why: "nothing", count: { type: "unknown", why: "clock_break" } },
+  { why: "before_pmt", count: { type: "one" } },
 ];
 
 /** Images dont `lost` est remplacé dans les réponses du moteur ; `null` : réponses telles quelles. */
@@ -128,6 +129,14 @@ test("a cut capture shows its lost and degraded pictures", async ({ app }) => {
   await expect(card(page, 51).getByTestId("thumb-degraded")).toHaveText("Dégradée");
   await expect(page.getByTestId("video-stage").locator(".empty-state-title")).toHaveText("Perdue");
   await expect(page.getByTestId("video-stage")).toContainText("(estimé)");
+  // Panneau Données : le moteur refuse `frame_data` d'une image sans octet ; ce n'est pas une erreur.
+  await page.keyboard.press("Control+3");
+  const panel = page.getByTestId("data-panel");
+  await expect(panel.getByTestId("data-group-lost")).toContainText("Perdue");
+  await expect(panel.locator('[data-key="data-type"]')).toContainText("type inconnu");
+  await expect(panel.locator('[data-key="data-frames"]')).toContainText("au début non lu");
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await page.keyboard.press("Control+3");
   // Clavier : de la case perdue à la suivante, et retour.
   await card(page, 50).focus();
   await page.keyboard.press("ArrowRight");
@@ -190,8 +199,8 @@ for (const width of [1314, 1366, 1920] as const) {
           document.documentElement.dataset["theme"] = t;
         }, theme);
         await expect(card(page, 60).getByTestId("thumb-lost")).toHaveText(lang === "fr" ? "Début perdu" : "Start lost");
-        // La 65 est dégradée par la perte de l'image 50 ; sans voyant, puis avec.
-        const cards = Array.from({ length: LABELS.length + 1 }, (_, i) => card(page, 60 + i));
+        // La 59 est dégradée par la perte de l'image 50 ; sans voyant, puis avec.
+        const cards = Array.from({ length: LABELS.length + 1 }, (_, i) => card(page, 59 + i));
         for (const c of cards) expect(await faults(c)).toEqual([]);
         for (const c of cards) await withLed(c);
         for (const c of cards) expect(await faults(c)).toEqual([]);

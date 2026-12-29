@@ -25,6 +25,19 @@ const head = (why: LostWhyName = "capture_start"): FrameItem =>
     lost: { why, count: { type: "one" } },
   });
 
+/** Image 0 perdue entière : aucun octet, horodatages déduits. */
+const lostWhole = (): FrameItem =>
+  syntheticFrameItem(0, {
+    picture: "UNKNOWN",
+    damaged: true,
+    decodable: false,
+    size: 0,
+    dts: null,
+    dts_estimated: 126_000,
+    pts_estimated: true,
+    lost: { why: "nothing", count: { type: "one" }, packets_min: 13 },
+  });
+
 function engine(first: FrameItem): SyntheticNav {
   const nav = syntheticDataEngine();
   nav.transport
@@ -36,8 +49,10 @@ function engine(first: FrameItem): SyntheticNav {
       return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: SYNTHETIC_NAV_FRAMES, items } };
     })
     .on("frame_data", (r) => {
+      // Image sans octet : le vrai moteur refuse (`SyntaxError::StartLost`, enregistrement `ts_lost`).
+      if (r.decode_idx === 0 && first.lost !== undefined && first.size === 0) return { type: "not_decodable", reason: "start_lost" };
       const f = syntheticFrameData(r.decode_idx, r.video);
-      const value = r.decode_idx !== 0 ? f : { ...f, entry: { ...f.entry, picture: first.picture, time: 0, pts_unknown: true }, pic: { ...f.pic, picture: first.picture, nal_unit_name: null, nal_unit_type: null } };
+      const value = r.decode_idx !== 0 ? f : { ...f, entry: { ...f.entry, picture: first.picture, time: 0, pts_unknown: true }, pic: { ...f.pic, picture: first.picture, nal_unit_name: null, nal_unit_type: null, slices: 0, tiles: null } };
       return { type: "ready", session: r.session, value };
     })
     .on("seq_stats", (r) => ({ type: "ready", session: r.session, value: { ...syntheticSeqStats(r.video), start_lost: 4 } }))
@@ -81,7 +96,7 @@ describe("data panel on a lost picture", () => {
     // Clé interne 0 du moteur : jamais montrée.
     await waitFor(() => expect(value("data-pts")).toBe("inconnu"));
     expect(value("data-pts-delta")).toBe("—");
-    expect(value("data-dts")).toMatch(/^126 000 · .*\(estimé/);
+    expect(value("data-dts")).toMatch(/^126 000 · 1,400 s \(estimé\)$/);
   });
 
   test("the offset counts from the first known pts", async () => {
@@ -129,6 +144,51 @@ describe("data panel on a lost picture", () => {
     expect(document.body.textContent).not.toContain("UNKNOWN");
     // Valeur par défaut du moteur, pas lue dans le flux.
     expect(value("data-structure")).toBe("—");
+    expect(value("data-slices")).toBe("—");
+  });
+
+  test("deduced stamps of a lost picture are not said absent from the stream", async () => {
+    covers("LOST.UI.01", "DATA.TS.01");
+    const first = lostWhole();
+    const r = renderPanel(engine(first), 0);
+    transport();
+    await waitFor(() => expect(value("data-pts")).toBe("129 600 · 1,440 s (estimé)"));
+    expect(value("data-pts-delta")).toBe("0 · 0,000 s (estimé)");
+    r.unmount();
+    // Écart compté depuis un PTS0 déduit.
+    renderPanel(engine(first), 6);
+    transport();
+    await waitFor(() => expect(value("data-pts-delta")).toBe("10 800 · 0,120 s (estimé)"));
+  });
+
+  test("a picture without a byte is no error, and keeps what is known", async () => {
+    covers("LOST.UI.01");
+    renderPanel(engine(lostWhole()), 0);
+    await waitFor(() => expect(value("data-type")).toBe("type inconnu"));
+    await waitFor(() => expect(value("data-frames")).toBe("25, dont 4 au début non lu"));
+    expect(value("data-duration")).not.toBe("—");
+    expect(value("data-bitrate")).not.toBe("—");
+    expect(value("data-decode")).toBe("0");
+    expect(value("data-pres")).toBe("0");
+    expect(value("data-size")).toBe("0 octets");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.body.textContent).not.toContain("non décodable");
+  });
+
+  test("a start before the PMT is not said lost", async () => {
+    covers("LOST.UI.01");
+    renderPanel(engine(head("before_pmt")), 0);
+    const group = await screen.findByTestId("data-group-lost");
+    expect(group).toHaveTextContent("Début non lu");
+    expect(group).not.toHaveTextContent("Début perdu");
+  });
+
+  test("another failure on a lost picture stays an error", async () => {
+    covers("LOST.UI.01");
+    const nav = engine(lostWhole());
+    nav.transport.on("frame_data", () => ({ type: "io", kind: "truncated" }));
+    renderPanel(nav, 0);
+    expect((await screen.findAllByRole("alert"))[0]).toHaveTextContent("Le fichier a été tronqué");
   });
 
   test("the picture count says how many starts were not read", async () => {

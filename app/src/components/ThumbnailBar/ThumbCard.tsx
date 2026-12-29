@@ -137,6 +137,7 @@ export function ThumbCard(p: ThumbCardProps): JSX.Element {
   if (imageError !== null) tip += `\n${imageError}`;
   const degraded = isDegraded(i) && i.decodable && !refusedImage;
   let said = isLost(i) ? lostLabel(t, i.lost) : unknownType ? t("type-unknown") : typeText;
+  if (!isLost(i) && (!i.decodable || refusedImage)) said = t("thumb-label-undecodable", { type: said });
   if (degraded) said = t("thumb-label-degraded", { type: said });
   return (
     <Tooltip content={tip}>

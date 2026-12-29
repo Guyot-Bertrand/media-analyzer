@@ -484,6 +484,33 @@ describe("video view", () => {
     expect(await within(alert).findByRole("button", { name: "Voir dans le rapport" })).toBeInTheDocument();
   });
 
+  test("a start before the PMT is titled not read, not lost", async () => {
+    covers("LOST.UI.01");
+    const engine = videoEngine(() => "hold");
+    engine.transport.on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: {
+        video: r.video,
+        mode: "all",
+        published: 25,
+        items: [
+          syntheticFrameItem(r.pres_idx ?? 0, {
+            picture: "UNKNOWN",
+            damaged: true,
+            decodable: false,
+            lost: { why: "before_pmt", count: { type: "one" } },
+          }),
+        ],
+      },
+    }));
+    renderVideo(engine, new FakeRenderer());
+    await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(0));
+    act(() => engine.release({ type: "not_decodable", reason: "start_lost" }));
+    expect(await screen.findByText("Début non lu")).toBeInTheDocument();
+    expect(screen.queryByText("Début perdu")).toBeNull();
+  });
+
   test("a decoded picture of unknown type shows a question mark", async () => {
     covers("LOST.UI.01");
     const engine = videoEngine((r) => frameFor(r), {

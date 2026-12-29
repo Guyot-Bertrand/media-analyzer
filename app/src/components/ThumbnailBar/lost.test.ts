@@ -33,10 +33,11 @@ describe("lost pictures", () => {
     const cases: [LostPicture, string, string][] = [
       [one("slice_start"), "Début perdu", "Start lost"],
       [one("pes_start"), "Début perdu", "Start lost"],
-      [one("before_pmt"), "Début perdu", "Start lost"],
+      [one("before_pmt"), "Début non lu", "Start not read"],
       [one("capture_start"), "Tronquée au début du fichier", "Cut at start of file"],
       [one("nothing"), "Perdue", "Lost"],
       [{ why: "nothing", count: { type: "about", pictures: 1500 } }, "Environ 1 500 images perdues", "About 1,500 pictures lost"],
+      [{ why: "nothing", count: { type: "about", pictures: 1 } }, "Environ 1 image perdue", "About 1 picture lost"],
       // Fin reçue de la dernière image d'une perte non dénombrée : la case dit la perte, pas la fin.
       ...doubts.map((why): [LostPicture, string, string] => [
         { why: "pes_start", count: { type: "unknown", why } },
@@ -81,6 +82,9 @@ describe("lost pictures", () => {
     const about = detail(item({ why: "nothing", count: { type: "about", pictures: 1500 } }));
     expect(about[0]).toContain("environ 1 500 images");
     expect(about.at(-1)).toBe(last);
+    expect(detail(item({ why: "nothing", count: { type: "about", pictures: 1 } }))[0]).toContain("environ 1 image manque ici");
+    // À cadence non établie, la perte est sûre, pas la perte d'une image.
+    expect(detail(item({ why: "nothing", count: { type: "unknown", why: "variable_rate" } }))[0]).not.toMatch(/images? (ont|a) été perdue/);
     // Chaque doute donne sa propre raison.
     const reasons = doubts.map((why) => detail(item({ why: "nothing", count: { type: "unknown", why } })));
     expect(new Set(reasons.map((d) => d[0])).size).toBe(doubts.length);
@@ -96,7 +100,7 @@ describe("lost pictures", () => {
       return d === null ? null : plain(d);
     };
     expect(say({})).toBeNull();
-    expect(say(from(true))).toBe("Peut dépendre de l'image 1 450, perdue");
+    expect(say(from(true))).toBe("Peut dépendre de l'image 1 450, dont le début manque");
     expect(say(from(false))).toBe("Peut dépendre de l'image 1 450, abîmée");
     // Ses propres octets perdus, d'abord.
     expect(say({ damaged: true, ...from(true) })).toContain("Des octets de cette image ont été perdus");

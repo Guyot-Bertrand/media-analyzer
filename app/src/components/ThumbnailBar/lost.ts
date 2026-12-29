@@ -24,8 +24,10 @@ export function lostLabel(t: Translate, lost: LostPicture): string {
   switch (lost.why) {
     case "slice_start":
     case "pes_start":
-    case "before_pmt":
       return t("lost-label-start");
+    case "before_pmt":
+      // Rien ne dit que ce début est perdu : il est avant la PMT.
+      return t("lost-label-not-read");
     case "capture_start":
       return t("lost-label-capture");
     case "nothing":
@@ -83,5 +85,6 @@ export function degradedDetail(t: Translate, i: FrameItem): string | null {
   if (isLost(i)) return null;
   if (i.damaged) return t("thumb-tip-damaged");
   const by = i.degraded_by;
+  // `lost` vaut aussi pour un début d'avant le fichier ou la PMT : il manque, il n'est pas dit perdu.
   return by === undefined ? null : t("lost-depends", { n: by.pres_idx, state: by.lost ? "lost" : "damaged" });
 }
