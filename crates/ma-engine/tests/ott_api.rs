@@ -498,6 +498,19 @@ fn line_of(playlist: ManifestRef, line: u32) -> ManifestPos {
     }
 }
 
+/// Lignes de l'en-tête d'un export texte qui disent une analyse pas finie.
+fn unfinished(lines: &[&str]) -> usize {
+    let states = [
+        "Video conformance check:",
+        "Timing analysis:",
+        "Buffer check:",
+    ];
+    lines
+        .iter()
+        .filter(|l| states.iter().any(|s| l.starts_with(s)))
+        .count()
+}
+
 /// Filtre du rapport par ligne de manifeste (Tâche 17c) : pages, compteurs, groupes et export
 /// ne gardent que les messages de cette ligne de cette playlist, combinés aux autres critères ;
 /// une playlist ou une ligne sans message ne rend rien.
@@ -605,12 +618,9 @@ fn report_filters_by_manifest_line() {
         // Nom de la playlist : celui de l'interface (hauteur de la variante).
         format!("Filter: line {} of 1080p", pos.line)
     );
-    // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), l'état du contrôle s'il n'est pas fini, une
-    // vide, les titres, puis les messages.
-    let check = lines
-        .iter()
-        .any(|l| l.starts_with("Video conformance check"));
-    assert_eq!(lines.len(), 7 + usize::from(check) + want.len(), "{out}");
+    // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), l'état de chaque analyse pas finie (contrôle
+    // vidéo, timing, buffers), une vide, les titres, puis les messages.
+    assert_eq!(lines.len(), 7 + unfinished(&lines) + want.len(), "{out}");
 }
 
 /// Sourdine sous le filtre par ligne (Tâche 17c, correction 1) : le 2e `EXTINF` trop long dépasse
