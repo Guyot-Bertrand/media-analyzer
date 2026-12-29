@@ -74,6 +74,18 @@ button.kv-value:hover {
   overflow-wrap: anywhere;
 }
 
+/* Rubrique « Timing de l'image » : ses valeurs sont longues (horodatage en 90 kHz et en secondes). Trop longue pour
+   rester à côté de sa clé, une valeur passe dessous, sur toute la largeur : jamais coupée au milieu d'un nombre. */
+.dp-group-timing .kv {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.dp-group-timing .kv-value {
+  flex: 1 1 auto;
+  max-width: 100%;
+}
+
 /* « Fiche › » (Profil, Niveau) : ouvre la fiche en clair à cette ligne. */
 /* Panneau étroit : le bouton passe sous la valeur, qui garde sa place. */
 .kv-with-action {

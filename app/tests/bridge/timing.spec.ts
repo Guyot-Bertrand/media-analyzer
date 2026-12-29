@@ -367,6 +367,21 @@ for (const [width, height] of [
       const group = page.getByTestId("data-group-timing");
       await expect(group.locator('[data-key="data-timing-dts"]')).toContainText(" s");
       await expect(group.locator('[data-key="data-timing-delay"]')).toContainText("ms");
+      // Une valeur trop longue passe à la ligne, jamais au milieu d'un nombre.
+      const cut = await group.getByTestId("kv-text").evaluateAll((all) =>
+        all.flatMap((e) => {
+          const text = e.firstChild;
+          if (text === null) return [];
+          return [...(text.textContent ?? "").matchAll(/\d[\d\s.,]*\d/gu)].flatMap((m) => {
+            const range = document.createRange();
+            range.setStart(text, m.index);
+            range.setEnd(text, m.index + m[0].length);
+            const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
+            return lines.size > 1 ? [m[0]] : [];
+          });
+        }),
+      );
+      expect(cut).toEqual([]);
       await group.scrollIntoViewIfNeeded();
       await shot(page, `data-timing-${width}`);
       // Export de l'onglet : une ligne par image.

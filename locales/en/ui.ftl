@@ -770,6 +770,7 @@ export-dlg-view-timing-all = Timing, one row per picture, whole file
 export-dlg-view-timing-text = Timing, all the defects of the video, with their possible fixes
 export-dlg-timing-none = Buffers not checked: their columns will stay empty. Run their check in the Timing tab to fill them.
 export-dlg-timing-part = Buffer check stopped at { $percent }%: their columns will stay empty beyond that. Run it again in the Timing tab to fill them.
+export-dlg-timing-stale = The file was rewritten since it was opened: its pictures can no longer be read, so the CSV export will fail. Open it again to analyse it.
 export-dlg-timing-wait = Buffer check running: the export will wait for its end to fill their columns.
 export-dlg-view-done = View exported: { $path }
 export-dlg-view-syntax-wait = Syntax of frame { $pres } (reading the decode order…)

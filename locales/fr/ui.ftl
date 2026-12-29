@@ -770,6 +770,7 @@ export-dlg-view-timing-all = Timing, une ligne par image, tout le fichier
 export-dlg-view-timing-text = Timing, tous les défauts de la vidéo, avec leurs pistes de solution
 export-dlg-timing-none = Buffers pas contrôlés : leurs colonnes resteront vides. Lancez leur contrôle dans l’onglet Timing pour les remplir.
 export-dlg-timing-part = Contrôle des buffers arrêté à { $percent } % : leurs colonnes resteront vides au-delà. Relancez-le dans l’onglet Timing pour les remplir.
+export-dlg-timing-stale = Le fichier a été réécrit depuis son ouverture : ses images ne peuvent plus être relues, l'export en CSV échouera. Rouvrez-le pour l'analyser à nouveau.
 export-dlg-timing-wait = Contrôle des buffers en cours : l'export attendra sa fin pour remplir leurs colonnes.
 export-dlg-view-done = Vue exportée : { $path }
 export-dlg-view-syntax-wait = Syntaxe de l’image { $pres } (rang de décodage en lecture…)

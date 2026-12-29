@@ -12,11 +12,6 @@ import { KeyValue } from "./KeyValue";
 
 /** Ticks de 27 MHz par tick de 90 kHz. */
 const TICKS_90K = 300;
-/** Retard d'arrondi d'un horodatage (ticks) : la règle du moteur ne le compte pas comme une image en retard. */
-const ROUNDING = 313;
-
-/** Marge négative, et jugée : l'image arrive après son décodage. */
-const isLate = (p: PictureTiming): boolean => p.margin !== null && p.margin < -ROUNDING && p.margin_reason === null;
 
 export function TimingGroup({ session, video, decodeIdx }: { session: number; video: number; decodeIdx: number }): JSX.Element {
   const t = useT();
@@ -35,7 +30,7 @@ export function TimingGroup({ session, video, decodeIdx }: { session: number; vi
     if (x.margin === null) return why === null ? null : `— · ${why}`;
     return why === null ? ms(x.margin) : t("data-timing-unjudged", { v: ms(x.margin), why });
   });
-  const late = p !== null && isLate(p);
+  const late = p?.late === true;
   return (
     <Group id="timing" titleId="data-group-timing">
       <KeyValue keyId="data-timing-arrival" tipId="data-timing-arrival-tip" value={of((x) => stamp(x.arrival_last))} />

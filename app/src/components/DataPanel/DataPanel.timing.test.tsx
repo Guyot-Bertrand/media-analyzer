@@ -43,6 +43,7 @@ describe("picture timing group", () => {
       dts: 2 * S - 20 * TIMING_MS,
       pts: 2 * S + 60 * TIMING_MS,
       margin: -20 * TIMING_MS,
+      late: true,
       pes: 188_000,
       size: 12_345,
       eb_delay: 850 * TIMING_MS,
@@ -68,6 +69,7 @@ describe("picture timing group", () => {
     expect(within(row("data-timing-margin")).queryByRole("img")).toBeNull();
   });
 
+  // Le moteur dit si l'image est en retard : l'arrondi des horodatages n'est connu que de lui.
   test("the rounding of timestamps is not a late picture", async () => {
     const { value, row } = await open({ margin: -300 });
     await waitFor(() => expect(value("data-timing-margin")).toBe("−0,011 ms"));

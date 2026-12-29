@@ -1,5 +1,5 @@
 import type { ExportReportRequest, ExportViewRequest, JobInfo } from "@contract";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { describe, expect, test } from "vitest";
 import type { Host } from "../../api/types";
@@ -289,6 +289,18 @@ describe("export of the timing tab", () => {
     open({ buffers: { type: "cancelled", percent: 30 }, buffers_wait: null });
     fireEvent.click(screen.getByTestId("export-format-csv"));
     expect(await note()).toContain("30 %");
+  });
+
+  test("a rewritten file asks to be opened again, whatever its pass", async () => {
+    covers("EXP.TIMING.01");
+    for (const type of ["done", "failed"] as const) {
+      open({ stale: true, buffers: type === "done" ? { type } : { type, percent: 30 }, buffers_wait: null });
+      fireEvent.click(screen.getByTestId("export-format-csv"));
+      const text = await note();
+      expect(text).toContain("Rouvrez-le");
+      expect(text).not.toContain("Relancez");
+      cleanup();
+    }
   });
 
   test("a finished pass needs no note", async () => {

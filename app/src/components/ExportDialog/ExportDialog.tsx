@@ -84,8 +84,18 @@ type Phase =
 function TimingNote({ session, video }: { session: SessionId; video: number }): JSX.Element | null {
   const t = useT();
   const { view } = useTimingView(session, video);
-  if (view === null || view.buffers.type === "done") return null;
+  if (view === null) return null;
+  // Avant tout état de passe : relancer un contrôle sur un fichier réécrit échouerait.
+  if (view.stale) {
+    return (
+      <span className="export-partial" role="status" data-testid="export-timing-note">
+        <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
+        {t("export-dlg-timing-stale")}
+      </span>
+    );
+  }
   const { buffers } = view;
+  if (buffers.type === "done") return null;
   const wait = buffers.type === "waiting" || buffers.type === "running";
   const state = wait ? "run" : "info";
   const text =
