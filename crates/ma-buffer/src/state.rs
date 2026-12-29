@@ -3,14 +3,14 @@
 use std::collections::VecDeque;
 
 use crate::steps::{Steps, div};
-use crate::wire::{Wire, wire};
+use crate::wire::{Follow, Run, Wire, wire};
 use crate::{Tolerance, Transfer, TstdParams};
 
 /// Hors de toute date possible, sans risque de dépassement.
 pub(crate) const FAR: i128 = 1 << 120;
 
 /// Octets d'un paquet qui vont dans MB : en-tête PES, puis charge.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Batch {
     /// Entrée dans MB de l'octet `i` du paquet : la plus tardive des deux.
     pub queued: Steps,
@@ -64,7 +64,38 @@ impl Passing {
     }
 }
 
+impl Follow for Batch {
+    fn put_after(&self, before: Option<&Batch>, out: &mut Vec<u8>) {
+        let same = before.map(Batch::next) == Some(*self);
+        same.put(out);
+        if !same {
+            self.put(out);
+        }
+    }
+
+    fn get_after(before: Option<&Batch>, from: &mut &[u8]) -> Option<Batch> {
+        if bool::get(from)? {
+            before.map(Batch::next)
+        } else {
+            Batch::get(from)
+        }
+    }
+}
+
 impl Batch {
+    /// Paquet semblable, qui suit celui-ci dans TB sans l'avoir vu vide.
+    fn next(&self) -> Batch {
+        let queued = Steps {
+            t0: self.queued.at(self.end),
+            ..self.queued
+        };
+        Batch {
+            queued,
+            direct: queued,
+            ..*self
+        }
+    }
+
     /// Octets entrés dans MB jusqu'à l'instant `t` compris, parmi ceux du paquet d'avant `to`.
     pub(crate) fn entered(&self, t: i128, to: u64) -> u64 {
         let first = self.end - self.payload - self.header;
@@ -106,7 +137,11 @@ wire!(Count {
     judged
 });
 
-/// Octets de charge dans MB, entrés à intervalles égaux.
+/// Instant d'entrée qui ne sert plus.
+pub(crate) const PAST: Steps = Steps { t0: -FAR, step: 0 };
+
+/// Octets de charge dans MB, entrés à intervalles égaux ; [`PAST`] : l'octet d'avant y est encore, et plus rien ne
+/// dépend de leur entrée.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Piece {
     pub n: u64,
@@ -115,12 +150,50 @@ pub(crate) struct Piece {
     pub header: u64,
     pub header_at: i128,
 }
-wire!(Piece {
-    n,
-    arrive,
-    header,
-    header_at
-});
+
+impl Follow for Piece {
+    fn put_after(&self, before: Option<&Piece>, out: &mut Vec<u8>) {
+        let past = self.arrive == PAST;
+        let same = before.is_some_and(|b| b.n == self.n);
+        let led = self.header > 0;
+        out.push(u8::from(past) | u8::from(same) << 1 | u8::from(led) << 2);
+        if !same {
+            self.n.put(out);
+        }
+        if led {
+            self.header.put(out);
+            self.header_at.put(out);
+        }
+        if !past {
+            self.arrive.put(out);
+        }
+    }
+
+    fn get_after(before: Option<&Piece>, from: &mut &[u8]) -> Option<Piece> {
+        let how = u8::get(from)?;
+        let n = if how & 2 == 0 {
+            u64::get(from)?
+        } else {
+            before?.n
+        };
+        let (header, header_at) = if how & 4 == 0 {
+            (0, 0)
+        } else {
+            (u64::get(from)?, i128::get(from)?)
+        };
+        let arrive = if how & 1 == 0 {
+            Steps::get(from)?
+        } else {
+            PAST
+        };
+        Some(Piece {
+            n,
+            arrive,
+            header,
+            header_at,
+        })
+    }
+}
 
 wire!(Steps { t0, step });
 
@@ -209,7 +282,7 @@ pub(crate) struct State {
     pub au_first: Option<i128>,
 
     /// Paquets encore dans TB, puis celui qui entre dans MB.
-    pub coming: VecDeque<Batch>,
+    pub coming: Run<Batch>,
     pub entering: Option<Entering>,
     /// Dernier paquet entré dans MB, et [`State::entered`] avant lui.
     pub newest: Option<(Batch, u64)>,
@@ -217,7 +290,7 @@ pub(crate) struct State {
     /// Plus grande occupation comptée pour le paquet en cours.
     pub peak: u64,
 
-    pub mb: VecDeque<Piece>,
+    pub mb: Run<Piece>,
     /// Octets entrés dans MB et sortis de MB, en-têtes compris.
     pub entered: u64,
     pub left: u64,
@@ -321,12 +394,12 @@ impl State {
             recent: VecDeque::new(),
             au_start: 0,
             au_first: None,
-            coming: VecDeque::new(),
+            coming: Run::default(),
             entering: None,
             newest: None,
             counts: VecDeque::new(),
             peak: 0,
-            mb: VecDeque::new(),
+            mb: Run::default(),
             entered: 0,
             left: 0,
             tail: 0,
@@ -352,7 +425,7 @@ impl State {
 }
 
 /// À augmenter dès que l'état change de forme ou de sens.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 wire!(TstdParams {
     tb_bytes,

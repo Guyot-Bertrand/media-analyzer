@@ -227,6 +227,27 @@ fn fine_equals_full_simulation() {
     }
 }
 
+/// Débit au-delà de celui du niveau : MB grossit sans fin, et les points de reprise ne s'arrêtent pas.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn a_lasting_overflow_keeps_its_checkpoints() {
+    let media = open(&corpus_file("ts_cbr25"));
+    let a = media.buffers_analysis().unwrap();
+    let video = media.videos()[0].id;
+    let run = analysed(&a, media.as_ref(), video);
+    let segments = media.store().curve_segments(run, video).unwrap();
+    let end = segments.last().unwrap().end.0;
+    let mut most = 0;
+    for s in 3..end / MAX_FINE {
+        let at = AxisTime(s * MAX_FINE);
+        let point = media.store().curve_checkpoint(run, video, at).unwrap();
+        let point = point.unwrap();
+        assert!(at.0 - point.t.0 < 3 * MAX_FINE, "{s} : {}", point.t.0);
+        most = most.max(point.state.len());
+    }
+    assert!(end > 9 * MAX_FINE && most < 32 << 10, "{end} {most}");
+}
+
 /// Un retrait de la fenêtre fine est à l'instant de son image, et fait baisser EB ; plus d'une seconde est
 /// coupée.
 #[test]

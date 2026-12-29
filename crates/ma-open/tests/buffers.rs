@@ -888,7 +888,12 @@ fn cancel_under_500ms() {
             buffers
                 .run(VIDEO, Families::default(), &cancel, &|_| {})
                 .unwrap();
-            let took = asked.get().unwrap().elapsed();
+            let Some(asked) = asked.get() else {
+                // Finie avant : rien à arrêter.
+                assert!(wait >= 150 && status(m, VIDEO) == RunStatus::Complete);
+                continue;
+            };
+            let took = asked.elapsed();
             assert_eq!(status(m, VIDEO), RunStatus::Cancelled, "{wait}");
             assert!(took < Duration::from_millis(500), "{wait} : {took:?}");
         }
@@ -1290,7 +1295,7 @@ const PROVEN: [(&str, u32, &str, Sum); 22] = [
         "ts_cbr25_loop",
         256,
         "buf-mb-overflow",
-        (343, 12_044_981, 2),
+        (343, 12_044_829, 2),
     ),
     ("ts_cbr25", 256, "buf-cpb-initial-delay", (25, 39, 1)),
     // Niveau 1.2, profil High : TB se vide à 0,69 Mb/s et MB à 0,46 Mb/s, et les images partent d'un bloc au
@@ -1345,4 +1350,37 @@ fn big_clean_files_are_not_accused() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Détail exact d'une seconde loin dans un flux au-dessus du débit de son niveau : MB y grossit sans fin, et la fenêtre
+/// repart quand même d'un point de reprise proche (`--release`).
+#[test]
+#[ignore = "mesure"]
+fn fine_window_far_into_an_overflow() {
+    let Some(path) = corpus_file_if_present("ts_cbr25_loop") else {
+        println!("ts_cbr25_loop : absent");
+        return;
+    };
+    let media = open_with(&path, Arc::new(FsResolver));
+    let video = media.videos()[0].id;
+    let buffers = media.buffers_analysis().unwrap();
+    let t = Instant::now();
+    let s = analysed(media.as_ref(), video);
+    println!("passe : {:?}", t.elapsed());
+    for at in [20, 80, 120, 200] {
+        let from = AxisTime(at * SECOND);
+        let point = media.store().curve_checkpoint(s.run, video, from).unwrap();
+        let point = point.expect("point de reprise");
+        let t = Instant::now();
+        let to = AxisTime(from.0 + SECOND);
+        let fine = buffers.fine(s.run, video, from, to, &|| false).unwrap();
+        let took = t.elapsed();
+        println!(
+            "{at} s : {took:?}, reprise à {} s, {} octets",
+            point.t.0 / SECOND,
+            point.state.len()
+        );
+        assert!(fine.pictures.len() >= 25, "{at}");
+        assert!(from.0 - point.t.0 < 45 * SECOND, "{at} : {}", point.t.0);
+    }
 }

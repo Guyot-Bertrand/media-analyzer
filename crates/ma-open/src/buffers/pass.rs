@@ -31,7 +31,7 @@ use crate::timing::pictures::{Pic, Pictures, Reader};
 use crate::timing::walk::{AxisState, Ground, Step, blocks};
 use crate::timing::{PAGE, Stopped, clock};
 
-const VERSION: u32 = u32::from_le_bytes(*b"pas1");
+const VERSION: u32 = u32::from_le_bytes(*b"pas2");
 /// Entre deux points de reprise ; les essais, sur des fichiers courts, en veulent plus.
 const CHECKPOINT_EVERY: i64 = if cfg!(test) { TICKS } else { 10 * TICKS };
 /// Octets de points de reprise au-delà desquels l'écart double.

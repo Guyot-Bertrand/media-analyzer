@@ -1,8 +1,10 @@
-//! Écriture d'un état en octets, et sa lecture : entiers petit-boutistes, dans l'ordre des champs.
+//! Écriture d'un état en octets, et sa lecture : champs dans l'ordre, entiers de longueur variable (7 bits par
+//! octet, les plus faibles d'abord ; signés en zigzag).
 //!
 //! L'appelant des modèles y range son propre état à côté des leurs, avec les mêmes garanties.
 
 use std::collections::VecDeque;
+use std::ops::{Deref, DerefMut};
 
 use ma_core::UnjudgedWhy;
 
@@ -13,21 +15,75 @@ pub trait Wire: Sized {
     fn get(from: &mut &[u8]) -> Option<Self>;
 }
 
+impl Wire for u128 {
+    fn put(&self, out: &mut Vec<u8>) {
+        let mut v = *self;
+        while v >= 0x80 {
+            out.push(v.to_le_bytes()[0] | 0x80);
+            v >>= 7;
+        }
+        out.push(v.to_le_bytes()[0]);
+    }
+
+    fn get(from: &mut &[u8]) -> Option<u128> {
+        let mut v = 0;
+        for shift in (0..u128::BITS).step_by(7) {
+            let b = u8::get(from)?;
+            let bits = u128::from(b & 0x7F);
+            if bits.leading_zeros() < shift {
+                return None;
+            }
+            v |= bits << shift;
+            if b < 0x80 {
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
+impl Wire for i128 {
+    fn put(&self, out: &mut Vec<u8>) {
+        ((self << 1) ^ (self >> 127)).cast_unsigned().put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Option<i128> {
+        let v = u128::get(from)?;
+        Some((v >> 1).cast_signed() ^ -(v & 1).cast_signed())
+    }
+}
+
+impl Wire for u8 {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(*self);
+    }
+
+    fn get(from: &mut &[u8]) -> Option<u8> {
+        let (&b, rest) = from.split_first()?;
+        *from = rest;
+        Some(b)
+    }
+}
+
 macro_rules! number {
-    ($($t:ty),*) => {$(
+    ($($t:ty as $wide:ty),*) => {$(
         impl Wire for $t {
             fn put(&self, out: &mut Vec<u8>) {
-                out.extend(self.to_le_bytes());
+                <$wide>::from(*self).put(out);
             }
             fn get(from: &mut &[u8]) -> Option<$t> {
-                let (n, rest) = from.split_first_chunk()?;
-                *from = rest;
-                Some(<$t>::from_le_bytes(*n))
+                <$t>::try_from(<$wide>::get(from)?).ok()
             }
         }
     )*};
 }
-number!(u8, u16, i32, u32, u64, i64, i128);
+number!(
+    u16 as u128,
+    u32 as u128,
+    u64 as u128,
+    i32 as i128,
+    i64 as i128
+);
 
 impl Wire for usize {
     fn put(&self, out: &mut Vec<u8>) {
@@ -133,6 +189,56 @@ macro_rules! __wire {
 }
 pub use crate::__wire as wire;
 
+/// Valeur d'une suite, écrite d'après celle d'avant.
+pub(crate) trait Follow: Sized {
+    fn put_after(&self, before: Option<&Self>, out: &mut Vec<u8>);
+    fn get_after(before: Option<&Self>, from: &mut &[u8]) -> Option<Self>;
+}
+
+/// File dont les voisins se ressemblent : quelques octets par valeur.
+#[derive(Debug, Clone)]
+pub(crate) struct Run<T>(VecDeque<T>);
+
+impl<T> Default for Run<T> {
+    fn default() -> Run<T> {
+        Run(VecDeque::new())
+    }
+}
+
+impl<T> Deref for Run<T> {
+    type Target = VecDeque<T>;
+
+    fn deref(&self) -> &VecDeque<T> {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for Run<T> {
+    fn deref_mut(&mut self) -> &mut VecDeque<T> {
+        &mut self.0
+    }
+}
+
+impl<T: Follow> Wire for Run<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.0.len().put(out);
+        let mut before = None;
+        for v in &self.0 {
+            v.put_after(before, out);
+            before = Some(v);
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Option<Run<T>> {
+        let n = usize::get(from)?;
+        let mut all = VecDeque::new();
+        for _ in 0..n {
+            all.push_back(T::get_after(all.back(), from)?);
+        }
+        Some(Run(all))
+    }
+}
+
 /// Somme FNV-1a : tout octet changé la change.
 fn checksum(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| {
@@ -146,7 +252,8 @@ pub fn seal(version: u32, put: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut out = Vec::new();
     version.put(&mut out);
     put(&mut out);
-    checksum(&out).put(&mut out);
+    let sum = checksum(&out);
+    out.extend(sum.to_le_bytes());
     out
 }
 
@@ -158,4 +265,40 @@ pub fn open(version: u32, b: &[u8]) -> Option<&[u8]> {
         return None;
     }
     Some(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn same<T: Wire + PartialEq + std::fmt::Debug>(v: T) {
+        let mut out = Vec::new();
+        v.put(&mut out);
+        let mut from = &out[..];
+        assert_eq!((T::get(&mut from), from.len()), (Some(v), 0), "{out:x?}");
+        // Coupé, il ne se lit pas.
+        assert_eq!(T::get(&mut &out[..out.len() - 1]), None);
+    }
+
+    #[test]
+    fn numbers_come_back() {
+        for bit in 0..127 {
+            for near in [-1, 0, 1] {
+                same((1_i128 << bit) + near);
+                same(-(1_i128 << bit) - near);
+            }
+        }
+        same(i128::MIN);
+        same(i128::MAX);
+        same(u128::MAX);
+        same(i64::MIN);
+        same(i64::MAX);
+        same(u64::MAX);
+        same(u32::MAX);
+        same(i32::MIN);
+        same(u16::MAX);
+        // Trop grand pour son type, ou pour 128 bits.
+        assert_eq!(u32::get(&mut &[0xFF, 0xFF, 0xFF, 0xFF, 0x1F][..]), None);
+        assert_eq!(u128::get(&mut &[0xFF; 19][..]), None);
+    }
 }

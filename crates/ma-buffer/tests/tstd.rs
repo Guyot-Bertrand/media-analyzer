@@ -1566,6 +1566,68 @@ fn backlog_restarts_and_says_so() {
     assert_eq!(out.faults[before..], [("buf-eb-underflow", 10, 1122 - 374)]);
 }
 
+/// Flux d'images de 100 paquets, reçues à `rate` ; un paquet sur 23 porte moins de charge, comme avec un PCR. Rend
+/// le plus gros état.
+fn sustained(p: TstdParams, rate: u64, count: usize, rng: &mut Rng, out: &mut Log) -> usize {
+    let mut model = Tstd::new(p);
+    let (mut t, mut payload, mut idx, mut most) = (0, 0, 0, 0);
+    for n in 0..count {
+        let first = n % 100 == 0;
+        let entry = Entry {
+            pes_header: if first { 14 } else { 0 },
+            payload: match n {
+                _ if first => 170,
+                _ if n % 23 == 7 => 176,
+                _ if n % 100 == 99 => 60,
+                _ => 184,
+            },
+            ..full(t, t + span(188, rate * 11 / 10), idx)
+        };
+        model.packet(&entry, out);
+        payload += u64::from(entry.payload);
+        if n % 700 == 300 {
+            model.packet(
+                &Entry {
+                    duplicate: true,
+                    t0: entry.t1,
+                    ..entry
+                },
+                out,
+            );
+        }
+        if n % 100 == 99 {
+            model.access_unit(&au(idx, payload - 1, t + SECOND / 2), out);
+            idx += 1;
+        }
+        if n % 1_000 == 500 {
+            let state = model.save();
+            most = most.max(state.len());
+            model = Tstd::restore(&state).unwrap();
+        }
+        t += span(188, rate) + rng.time(3);
+    }
+    model.finish(out);
+    most
+}
+
+/// Débit au-delà de celui du niveau, longtemps : MB, ou TB, se remplit sans fin. L'état décrit des suites de
+/// paquets semblables, pas chaque paquet : il tient dans un point de reprise (512 Kio).
+#[test]
+#[covers("BUF.CURVE.01", "BUF.ROBUST.01")]
+fn a_lasting_overflow_keeps_a_small_state() {
+    for (rate, must_empty) in [(30_000_000, false), (30_000_000, true), (40_000_000, false)] {
+        let p = TstdParams {
+            mb_must_empty: must_empty,
+            ..plain()
+        };
+        let mut out = Log::default();
+        let most = sustained(p, rate, 24_000, &mut Rng::new(7), &mut out);
+        assert!(!out.unjudged.contains(&UnjudgedWhy::Backlog));
+        assert!(out.ids().contains(&"buf-mb-overflow") || rate > 36_000_000);
+        assert!(most < 100_000, "{rate} : {most}");
+    }
+}
+
 /// Des paquets datés du même tick, à un débit sans limite : l'attente reste bornée.
 #[test]
 #[covers("BUF.ROBUST.01")]

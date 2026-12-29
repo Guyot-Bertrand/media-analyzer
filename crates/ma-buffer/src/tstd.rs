@@ -19,8 +19,8 @@ use crate::messages::{
     TB_NOT_EMPTY, TB_OVERFLOW,
 };
 use crate::state::{
-    Batch, Behind, Count, Entering, FAR, Interval, Passing, Piece, Recent, Span, State, VERSION,
-    Waiting,
+    Batch, Behind, Count, Entering, FAR, Interval, PAST, Passing, Piece, Recent, Span, State,
+    VERSION, Waiting,
 };
 use crate::steps::{Steps, busy, catch_up, div};
 use crate::wire::{Wire, open, seal};
@@ -376,10 +376,12 @@ impl Tstd {
             return;
         }
         let s = &mut self.s;
+        let switch = catch_up(queued, arrive, n);
         s.coming.push_back(Batch {
             queued,
-            direct: arrive,
-            switch: catch_up(queued, arrive, n),
+            // Aucun octet n'arrive après son tour : seul celui-ci compte.
+            direct: if switch == n { queued } else { arrive },
+            switch,
             header,
             payload,
             end: n,
@@ -607,6 +609,7 @@ impl Tstd {
             return;
         };
         self.drain(t - 1, out);
+        self.forget(t);
         let held = self.s.entered - self.s.left;
         out.level(Buf::Mb, self.tick(t), held);
         if held == 0 {
@@ -617,10 +620,27 @@ impl Tstd {
         let size = batch.payload + batch.header;
         let first = batch.end - size;
         let end = batch.at(batch.end - 1) + self.u.mb_wait;
-        if held.saturating_add(size) > self.p.mb_bytes && !self.stalled(end, to) {
+        let over = held.saturating_add(size) > self.p.mb_bytes;
+        if over && !self.stalled(end, to) && !self.rising(&batch, t, end) {
             self.fill(&batch, first, first + 1);
         } else {
             self.fill(&batch, first, batch.end);
+        }
+    }
+
+    /// Oublie l'entrée des octets qui ne peuvent plus sortir de MB avant l'instant `t`, et que celle-ci précède : un
+    /// état se décrit alors en peu de place, même quand MB grossit sans fin. L'octet d'avant doit être encore dans
+    /// MB : sinon l'entrée dit si MB s'est vidé.
+    fn forget(&mut self, t: i128) {
+        // Une date déclarée peut être plus tôt que l'entrée, et ce retard se juge.
+        if self.p.transfer == Transfer::Schedule {
+            return;
+        }
+        for p in self.s.mb.iter_mut().skip(1).rev() {
+            if p.arrive == PAST || p.arrive.at(p.n - 1) >= t {
+                return;
+            }
+            (p.arrive, p.header_at) = (PAST, PAST.t0);
         }
     }
 
@@ -631,6 +651,30 @@ impl Tstd {
         matches!(self.p.transfer, Transfer::Leak { .. })
             && s.out >= s.removed.saturating_add(self.p.eb_bytes)
             && next.map_or(end <= to, |a| a.removal > end)
+    }
+
+    /// Un octet sort au plus de MB entre deux entrées du paquet, de l'instant `t` à `end` : son occupation ne baisse
+    /// jamais, et la compter au dernier octet suffit.
+    fn rising(&self, b: &Batch, t: i128, end: i128) -> bool {
+        let rbx = self.u.rbx;
+        let quick = |s: Steps| s.step <= rbx;
+        if rbx == 0 || !quick(b.queued) || (b.switch < b.end && !quick(b.direct)) {
+            return false;
+        }
+        // Un en-tête PES sort d'un coup, avec l'octet qui le suit.
+        let most = u64::try_from(div(end - t, rbx)).unwrap_or(u64::MAX);
+        let most = most.saturating_add(2);
+        let mut ahead = 0_u64;
+        for p in self.s.mb.iter() {
+            if p.header > 0 {
+                return false;
+            }
+            ahead += p.n;
+            if ahead >= most {
+                return true;
+            }
+        }
+        b.header == 0 && self.s.tail == 0
     }
 
     /// Les octets `from` à `to` exclu du paquet entrent dans MB.
