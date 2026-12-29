@@ -25,6 +25,23 @@ ts-pes-invalid = En-tête PES invalide ou incomplet sur le PID { $pid } : PES 
 ts-au-no-pts = Image sans PTS sur le PID { $pid } : PTS estimé.
 ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus que la taille maximale d'une image.
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
+ts-capture-starts-mid-picture = La vidéo du PID { $pid } commence au milieu d'une image : { $why ->
+        [before_pmt] le début de cette image est arrivé avant la table (PMT) qui déclare la vidéo
+       *[capture_start] le début de cette image est avant le début du fichier
+    }. Il en reste { $bytes ->
+        [one] { $bytes } octet
+       *[other] { $bytes } octets
+    } dans { $packets ->
+        [one] { $packets } paquet
+       *[other] { $packets } paquets
+    }.
+ts-pictures-before-pmt = { $pictures ->
+        [one] { $pictures } image reçue
+       *[other] { $pictures } images reçues
+    } sur le PID { $pid } ({ $packets ->
+        [one] { $packets } paquet
+       *[other] { $packets } paquets
+    }) avant la table (PMT) qui déclare la vidéo. L'index commence après cette table.
 ts-picture-missing = Paquets perdus sur le PID { $pid } : { $count ->
         [one] { $count } image manque, placée d'après les images voisines
        *[other] { $count } images manquent, placées d'après les images voisines

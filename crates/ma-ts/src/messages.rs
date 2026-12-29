@@ -97,6 +97,19 @@ pub(crate) const PICTURE_START_LOST: MsgDef = MsgDef {
     params: &["pid", "bytes", "packets"],
 };
 
+/// La vidéo commence dans une image : `bytes` octets de celle-ci, dans `packets` paquets, avant le premier
+/// début de PES. `why` : `capture_start`, ou `before_pmt` si son début est arrivé avant la PMT.
+pub(crate) const CAPTURE_STARTS_MID_PICTURE: MsgDef = MsgDef {
+    id: "ts-capture-starts-mid-picture",
+    params: &["pid", "bytes", "packets", "why"],
+};
+/// `pictures` débuts de PES d'une vidéo, et `packets` paquets, reçus avant la PMT qui la déclare : ces
+/// images ne sont pas dans l'index.
+pub(crate) const PICTURES_BEFORE_PMT: MsgDef = MsgDef {
+    id: "ts-pictures-before-pmt",
+    params: &["pid", "pictures", "packets"],
+};
+
 /// `count` images perdues d'affilée, dont le début n'a pas été reçu : une entrée chacune, au PTS déduit.
 pub(crate) const PICTURE_MISSING: MsgDef = MsgDef {
     id: "ts-picture-missing",

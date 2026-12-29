@@ -17,7 +17,8 @@ use ma_es::framer;
 use ma_io::testing::MemSource;
 use ma_testkit::corpus_file;
 use ma_testkit::cut::{
-    SourcePicture, coded_pictures, drop_packets, paired_fields, picture_map, scramble, split_heads,
+    SourcePicture, coded_pictures, cut_before, drop_packets, paired_fields, picture_map, scramble,
+    split_heads,
 };
 use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_trace::covers;
@@ -1498,4 +1499,512 @@ fn slice_start_lost_where_fields_meet_frames() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+const HEAD: &str = "ts-capture-starts-mid-picture";
+const BEFORE_PMT: &str = "ts-pictures-before-pmt";
+
+/// Vidéos coupées à chaque endroit de leurs premières images.
+const CUT: [&str; 5] = [
+    "h264_720p_nob",
+    "h264_720p_closed",
+    "h264_720p_recovery",
+    "hevc_720p_open_gop",
+    "mpeg2_576i_open",
+];
+/// Images coupées, au début de chaque vidéo.
+const CUT_PICTURES: usize = 60;
+
+/// Applique `f` à chaque rang de `0..n`, sur huit fils.
+fn in_parallel(n: usize, f: impl Fn(usize) + Sync) {
+    let f = &f;
+    std::thread::scope(|s| {
+        for first in 0..8 {
+            s.spawn(move || (first..n).step_by(8).for_each(f));
+        }
+    });
+}
+
+/// Empreinte (FNV-1a) des entrées et des messages.
+fn fingerprint(got: &[Got], sink: &VecSink) -> u64 {
+    let entries = got.iter().map(|g| format!("{:?} {:?}", g.entry, g.au));
+    let messages = sink.messages.iter().map(|m| format!("{m:?}"));
+    entries
+        .chain(messages)
+        .flat_map(String::into_bytes)
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        })
+}
+
+/// Capture qui commence sur un début d'image, à chacune des premières : mêmes entrées, numéros et
+/// messages qu'à 47ca4354, avant que les octets de tête soient comptés.
+#[covers("LOST.PIC.02")]
+#[test]
+fn cut_on_a_picture_start_is_unchanged() {
+    const BEFORE: [u64; 5] = [
+        0x4ab0_45bf_ddf4_6444,
+        0x7a1f_4655_3552_98de,
+        0x705c_e210_1a6a_3e4b,
+        0x8553_a2de_0a98_3dad,
+        0x0616_bccc_6c29_d01f,
+    ];
+    let now = CUT.map(|name| {
+        let ts = load(name);
+        let map = picture_map(&ts, VIDEO_PID);
+        let all: Vec<std::sync::OnceLock<u64>> = (0..CUT_PICTURES)
+            .map(|_| std::sync::OnceLock::default())
+            .collect();
+        in_parallel(CUT_PICTURES, |k| {
+            let (_, got, sink) = indexed(cut_before(&ts, map[k].packets[0]));
+            assert_eq!(got.len(), map.len() - k, "{name}, image {k}");
+            all[k].set(fingerprint(&got, &sink)).unwrap();
+        });
+        all.iter().fold(0, |h: u64, one| {
+            h.wrapping_mul(31).wrapping_add(*one.get().unwrap())
+        })
+    });
+    assert_eq!(now, BEFORE, "{now:#x?}");
+}
+
+type Said<'a> = (Option<u32>, &'a [(&'static str, Param)]);
+
+/// Messages `id` de la vidéo : image, et paramètres après le PID.
+fn said<'a>(sink: &'a VecSink, id: &str) -> Vec<Said<'a>> {
+    sink.messages
+        .iter()
+        .filter(|m| m.id == id)
+        .map(|m| {
+            assert_eq!(
+                (m.severity, m.family, m.pid),
+                (Severity::Info, Family::Video, Some(VIDEO_PID))
+            );
+            assert!(m.offset.is_some());
+            assert_eq!(m.params[0], ("pid", Param::Pid(VIDEO_PID)));
+            (m.decode_idx, &m.params[1..])
+        })
+        .collect()
+}
+
+/// La vidéo commence par la fin d'une image, de `packets` paquets, coupée pour la raison `why` ; `rest` :
+/// PTS des images qui la suivent, tous lus. Rend la 1re entrée.
+fn assert_head<'a>(
+    got: &'a [Got],
+    sink: &VecSink,
+    (why, packets): (LostWhy, usize),
+    rest: &[SourcePicture],
+    what: &str,
+) -> &'a Got {
+    let head = got.first().expect(what);
+    let lost_start = LostStart {
+        why,
+        count: LostCount::One,
+        packets: None,
+    };
+    assert_eq!(head.start_lost(), Some(lost_start), "{what}");
+    assert_eq!(lost(got), [0], "{what}");
+    assert_eq!(
+        (head.entry.picture, head.entry.rap, head.entry.leading),
+        (PictureType::Unknown, RapKind::None, Leading::None),
+        "{what}"
+    );
+    assert!(head.au.damaged && head.au.pts_estimated && head.au.dts.is_none());
+    let read: Vec<_> = got[1..].iter().map(|g| (g.au.pts_raw, g.au.dts)).collect();
+    let intact: Vec<_> = rest.iter().map(|m| (m.pts, Some(m.dts))).collect();
+    assert_eq!(read, intact, "{what} : images suivantes");
+    assert!(got[1..].iter().all(|g| !g.au.damaged), "{what}");
+    // Toujours inconnu : montrée en tête.
+    assert_eq!(
+        (head.au.pts_source, head.entry.pres_idx),
+        (StampSource::Unknown, 0),
+        "{what}"
+    );
+    let said = said(sink, HEAD);
+    let name = match why {
+        LostWhy::BeforePmt => "before_pmt",
+        _ => "capture_start",
+    };
+    let params = [
+        ("bytes", Param::UInt(u64::from(head.au.size))),
+        ("packets", Param::UInt(packets as u64)),
+        ("why", Param::Text(name.into())),
+    ];
+    assert_eq!(said, [(Some(0), &params[..])], "{what}");
+    assert!(missing_reports(sink).is_empty() && reports(sink).is_empty());
+    head
+}
+
+/// Rangs où couper l'image `p` : au quart, à la moitié, aux trois quarts et au dernier paquet.
+fn cuts(p: &SourcePicture) -> BTreeSet<usize> {
+    let n = p.packets.len();
+    let at = [n / 4, n / 2, 3 * n / 4, n - 1];
+    at.into_iter().filter(|&j| j > 0).collect()
+}
+
+/// Coupée n'importe où dans une image, la capture commence par une entrée au PTS inconnu, et
+/// toutes les autres gardent les leurs.
+#[covers("LOST.PIC.02")]
+#[test]
+fn every_cut_is_right_or_unknown() {
+    for name in CUT {
+        let ts = load(name);
+        let map = picture_map(&ts, VIDEO_PID);
+        in_parallel(CUT_PICTURES, |k| {
+            let p = &map[k];
+            for j in cuts(p) {
+                let what = format!("{name}, image {k} ({}), paquet {j}", p.kind);
+                let cut = cut_before(&ts, p.packets[j]);
+                assert!(cut.len() < ts.len(), "{what}");
+                let (idx, got, sink) = indexed(cut.clone());
+                let why = (LostWhy::CaptureStart, p.packets.len() - j);
+                let head = assert_head(&got, &sink, why, &map[k + 1..], &what);
+                assert_eq!(head.au.dts_estimated, Some(p.dts), "{what}");
+                // Relue, elle a tous ses octets.
+                let (mut buf, mut es) = (Vec::new(), EsMap::default());
+                idx.read_entry(&MemSource::new(cut), VIDEO_PID, &head.au, &mut buf, &mut es)
+                    .unwrap();
+                assert_eq!(buf.len(), head.au.size as usize, "{what}");
+            }
+        });
+    }
+}
+
+/// Une I de GOP ouvert et une B dont la référence précède le fichier laissent la même place vide devant les
+/// mêmes images : ce qui est la place de l'une n'est pas celle de l'autre. Les deux restent inconnues.
+#[covers("LOST.PIC.02")]
+#[test]
+fn never_takes_a_neighbour_hole() {
+    let ts = load("h264_720p_recovery");
+    let map = picture_map(&ts, VIDEO_PID);
+    let step = 3600;
+    // Instants des 3 images qui suivent `k`, comptés depuis son DTS.
+    let next = |k: usize| -> Vec<(i64, i64)> {
+        let after = map[k + 1..k + 4].iter();
+        after
+            .map(|m| (m.pts - map[k].dts, m.dts - map[k].dts))
+            .collect()
+    };
+    let i = (1..CUT_PICTURES)
+        .find(|&k| map[k].kind == 'I' && map[k + 1].pts < map[k].pts)
+        .unwrap();
+    let b = (1..CUT_PICTURES)
+        .find(|&k| map[k].kind == 'B' && next(k) == next(i))
+        .unwrap();
+    // La place vide est à l'I, mais à la P d'avant la B.
+    let hole = |k: usize| map[k].dts + 2 * step;
+    assert_eq!((map[i].pts, map[b - 1].pts), (hole(i), hole(b)));
+    assert_ne!(map[b].pts, hole(b));
+    for k in [i, b] {
+        let p = &map[k];
+        for j in cuts(p) {
+            let what = format!("image {k}, paquet {j}");
+            let (_, got, sink) = indexed(cut_before(&ts, p.packets[j]));
+            assert!(got.iter().all(|g| g.au.pts_raw != hole(k)), "{what}");
+            let why = (LostWhy::CaptureStart, p.packets.len() - j);
+            assert_head(&got, &sink, why, &map[k + 1..], &what);
+        }
+    }
+}
+
+/// Premier PTS plus petit que le pas, ou juste avant le retour à zéro : le DTS de la tête est négatif,
+/// les suivants sont ceux d'une capture qui commence à l'image suivante.
+#[covers("LOST.PIC.02")]
+#[test]
+fn head_before_a_small_pts() {
+    for name in ["h264_720p_nob", "h264_720p_recovery"] {
+        let ts = load(name);
+        let map = picture_map(&ts, VIDEO_PID);
+        let k = (1..CUT_PICTURES)
+            .find(|&k| map[k].kind == 'I' && (name.ends_with("nob") || map[k + 1].pts < map[k].pts))
+            .unwrap();
+        let half = map[k].packets.len() / 2;
+        // Le 1er DTS lu vaut 100, ou l'horloge repasse par zéro entre les images qui suivent.
+        for first in [100, (1 << 33) - 5000] {
+            let shift = (first - map[k + 1].dts).cast_unsigned() & common::MASK_33;
+            let mut moved = ts.clone();
+            common::shift_pes_pts(&mut moved, VIDEO_PID, shift);
+            common::shift_pcr(&mut moved, shift);
+            let (_, after, _) = indexed(cut_before(&moved, map[k + 1].packets[0]));
+            let (_, got, sink) = indexed(cut_before(&moved, map[k].packets[half]));
+            let what = format!("{name}, DTS {first}");
+            assert_eq!(said(&sink, HEAD).len(), 1, "{what}");
+            assert_eq!(got[1].au.dts, Some(first), "{what}");
+            assert_eq!(got[0].au.dts_estimated, Some(first - 3600), "{what}");
+            let own = |g: &Got| (g.au.pts, g.au.pts_raw, g.au.dts, g.au.size, g.entry.picture);
+            assert!(got[1..].iter().map(own).eq(after.iter().map(own)), "{what}");
+        }
+    }
+}
+
+/// Fin d'image embrouillée, ou image entière dont seul le début l'est : aucune entrée.
+#[covers("LOST.PIC.02", "LOST.MSG.01")]
+#[test]
+fn scrambled_head_creates_nothing() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
+    let p = &map[k].packets;
+    for (from, hidden) in [(p[2], &p[2..]), (p[0], &p[..1])] {
+        let mut cut = ts.clone();
+        scramble(&mut cut, hidden);
+        assert_ne!(cut, ts);
+        let (_, got, sink) = indexed(cut_before(&cut, from));
+        assert!(said(&sink, HEAD).is_empty() && lost(&got).is_empty());
+        let pts: Vec<i64> = got.iter().map(|g| g.au.pts_raw).collect();
+        let want: Vec<i64> = map[k + 1..].iter().map(|m| m.pts).collect();
+        assert_eq!(pts, want);
+    }
+}
+
+/// `ts` dont les PMT sont remplacées : chacune, devant le paquet donné, déclare la vidéo ou non.
+fn with_pmts(ts: &[u8], tables: &[(u64, bool)]) -> Vec<u8> {
+    use ma_ts::testutil::{pmt, psi_packets};
+    let mut out = Vec::new();
+    let mut tables = (0u8..).zip(tables).peekable();
+    let mut removed = 0;
+    for (n, p) in (0u64..).zip(ts.chunks(188)) {
+        while let Some((version, &(_, video))) = tables.next_if(|t| t.1.0 == n) {
+            let all: [(u8, u16, &[u8]); 2] = [(0x1B, VIDEO_PID, &[]), (0x0F, 0x1F0, &[])];
+            let streams = if video { &all[..] } else { &all[1..] };
+            let table = pmt(1, version, VIDEO_PID, &[], streams);
+            out.extend(psi_packets(common::PMT_PID, &table, version).concat());
+        }
+        if common::pid_of(p) == common::PMT_PID {
+            removed += 1;
+        } else {
+            out.extend_from_slice(p);
+        }
+    }
+    assert!(tables.peek().is_none() && removed > 0);
+    out
+}
+
+fn before_pmt(sink: &VecSink) -> Vec<u64> {
+    let all = said(sink, BEFORE_PMT);
+    all.iter()
+        .map(|(_, params)| match params {
+            [("pictures", Param::UInt(n)), ("packets", Param::UInt(p))] if p >= n => *n,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// PMT reçue après des images entières : leur nombre est dit, aucune n'a d'entrée.
+#[covers("LOST.MSG.01")]
+#[test]
+fn pmt_late_message_only() {
+    let ts = load("h264_720p_closed");
+    let map = picture_map(&ts, VIDEO_PID);
+    let (_, intact, sink) = indexed(with_pmts(&ts, &[(map[0].packets[0], true)]));
+    assert_eq!(intact.len(), map.len());
+    assert!(before_pmt(&sink).is_empty() && said(&sink, HEAD).is_empty());
+    // Sans PAT non plus avant les images : le compte part du 1er paquet.
+    let table = |n: u64| common::pid_of(&ts[n as usize * 188..]) == 0;
+    for k in [1, 7, 40] {
+        for no_pat in [false, true] {
+            let at = map[k].packets[0];
+            let mut late = with_pmts(&ts, &[(at, true)]);
+            if no_pat {
+                let gone: Vec<u64> = (0..at).filter(|&n| table(n)).collect();
+                // Une PAT doit revenir devant la PMT.
+                let pat = &ts[gone[0] as usize * 188..][..188];
+                let pmt = late
+                    .chunks(188)
+                    .position(|p| common::pid_of(p) == common::PMT_PID);
+                late.splice(pmt.unwrap() * 188..pmt.unwrap() * 188, pat.iter().copied());
+                let kept: Vec<u64> = (0..pmt.unwrap() as u64)
+                    .filter(|&n| common::pid_of(&late[n as usize * 188..]) == 0)
+                    .collect();
+                late = drop_packets(&late, &kept);
+            }
+            let what = format!("image {k}, sans PAT : {no_pat}");
+            let (_, got, sink) = indexed(late);
+            assert_eq!(before_pmt(&sink), [k as u64], "{what}");
+            assert!(
+                said(&sink, HEAD).is_empty() && lost(&got).is_empty(),
+                "{what}"
+            );
+            let pts: Vec<i64> = got.iter().map(|g| g.au.pts_raw).collect();
+            let want: Vec<i64> = map[k..].iter().map(|m| m.pts).collect();
+            assert_eq!(pts, want, "{what}");
+        }
+    }
+}
+
+/// PMT reçue au milieu d'une image dont le début est arrivé : c'est la table qui manquait, pas le début
+/// du fichier.
+#[covers("LOST.PIC.02", "LOST.MSG.01")]
+#[test]
+fn picture_across_the_pmt_says_so() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    for k in [0, 25] {
+        let p = &map[k].packets;
+        let half = p.len() / 2;
+        let what = format!("image {k}");
+        let (_, got, sink) = indexed(with_pmts(&ts, &[(p[half], true)]));
+        let why = (LostWhy::BeforePmt, p.len() - half);
+        assert_head(&got, &sink, why, &map[k + 1..], &what);
+        assert_eq!(before_pmt(&sink), [k as u64 + 1], "{what}");
+    }
+    // Une 2e PMT ajoute la vidéo : même si aucun début de PES n'a été vu, le fichier était commencé.
+    let p = &map[25].packets;
+    let first = map[0].packets[0];
+    let late = with_pmts(&ts, &[(first, false), (p[3], true)]);
+    let gone: Vec<u64> = (0..p[3] + 2)
+        .filter(|&n| common::pid_of(&late[n as usize * 188..]) == VIDEO_PID)
+        .collect();
+    let cut = drop_packets(&late, &gone[..gone.len() - 2]);
+    assert!(cut.len() < late.len());
+    let (_, got, sink) = indexed(cut);
+    assert_eq!(got[0].start_lost().unwrap().why, LostWhy::BeforePmt);
+    assert_eq!(before_pmt(&sink), [0u64; 0]);
+}
+
+/// La capture commence dans une image, et la PMT arrive avant sa fin : son début est bien avant le
+/// fichier (R14).
+#[covers("LOST.PIC.02")]
+#[test]
+fn late_pmt_in_the_first_picture_is_a_capture_start() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
+    let p = &map[k].packets;
+    let (cut, pmt) = (p[p.len() / 4], p.len() / 2);
+    let late = with_pmts(&ts, &[(p[pmt], true)]);
+    // Coupe avant la table : elle n'a pas décalé les paquets d'avant elle, sauf les PMT retirées.
+    let own = |ts: &[u8], n: u64| {
+        let before = ts[..n as usize * 188].chunks(188);
+        before
+            .filter(|q| common::pid_of(q) == common::PMT_PID)
+            .count() as u64
+    };
+    let from = cut - own(&ts, cut);
+    let pat = &ts[..188 * 4];
+    let pat: Vec<u8> = pat
+        .chunks(188)
+        .filter(|q| common::pid_of(q) == 0)
+        .flatten()
+        .copied()
+        .collect();
+    let capture = [&pat[..188], &late[from as usize * 188..]].concat();
+    let (_, got, sink) = indexed(capture);
+    let why = (LostWhy::CaptureStart, p.len() - pmt);
+    assert_head(&got, &sink, why, &map[k + 1..], "PMT dans l'image");
+    assert_eq!(before_pmt(&sink), [0u64; 0]);
+}
+
+/// Une vidéo retirée puis revenue au milieu d'une image : la capture n'y commence pas.
+#[covers("LOST.PIC.02")]
+#[test]
+fn returning_pid_has_no_head() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let back = &map[50].packets;
+    let tables = [
+        (map[0].packets[0], true),
+        (map[30].packets[0], false),
+        (back[back.len() / 2], true),
+    ];
+    let (_, got, sink) = indexed(with_pmts(&ts, &tables));
+    assert_eq!(got.len(), 30 + map.len() - 51);
+    assert!(lost(&got).is_empty() && said(&sink, HEAD).is_empty() && before_pmt(&sink).is_empty());
+}
+
+/// Une vidéo qui apparaît au milieu d'une image après une jonction déclarée n'a pas de tête.
+#[covers("LOST.PIC.02")]
+#[test]
+fn junction_has_no_head() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let p = &map[25].packets;
+    let cut = cut_before(&ts, p[p.len() / 2]);
+    let (_, got, _) = indexed(cut.clone());
+    assert_eq!(lost(&got), [0]);
+    // Jonction devant la tête, ou dedans.
+    for junction in [0, 6 * 188] {
+        let opts = IndexOptions {
+            discontinuities: ma_core::Discontinuities::new(vec![junction]),
+            ..IndexOptions::default()
+        };
+        let (got, sink) = indexed_with(cut.clone(), &opts);
+        assert!(lost(&got).is_empty() && said(&sink, HEAD).is_empty());
+        assert_eq!(got.len(), map.len() - 26);
+    }
+}
+
+/// Une perte entre la tête et le premier PES : d'autres images peuvent manquer, rien n'est déduit.
+#[covers("LOST.PIC.02")]
+#[test]
+fn loss_after_the_head_leaves_it_unknown() {
+    let ts = load("h264_720p_recovery");
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = (1..map.len())
+        .find(|&k| map[k].kind == 'I' && map[k + 1].pts < map[k].pts)
+        .unwrap();
+    let p = &map[k].packets;
+    let half = p.len() / 2;
+    let cut = drop_packets(&ts, &[p[half + 1]]);
+    assert_eq!(cut.len(), ts.len() - 188);
+    let (_, got, sink) = indexed(cut_before(&cut, p[half]));
+    let why = (LostWhy::CaptureStart, p.len() - half - 1);
+    let head = assert_head(&got, &sink, why, &map[k + 1..], "perte dans la tête");
+    assert_eq!(head.au.dts_estimated, None);
+}
+
+/// Vidéo codée en champs. Coupée dans le 2e champ d'une image, elle a une tête ; dans le 1er, le 2e fait
+/// l'image à lui seul. Les suivantes restent par paire.
+#[covers("LOST.PIC.02")]
+#[test]
+fn cut_in_a_field_keeps_one_entry_per_picture() {
+    let ts = paired_fields(60);
+    let map = picture_map(&ts, VIDEO_PID);
+    for k in [0, 1, 5, 11, 12, 13, 20] {
+        let p = &map[k].packets;
+        let opens: Vec<usize> = (0..p.len())
+            .filter(|&i| ts[p[i] as usize * 188 + 1] & 0x40 != 0)
+            .collect();
+        assert_eq!(opens.len(), 2);
+        for (second, at) in [(false, opens[0] + 2), (true, opens[1] + 2)] {
+            let what = format!("image {k}, 2e champ : {second}");
+            let (_, got, sink) = indexed(cut_before(&ts, p[at]));
+            assert_eq!(got.len(), map.len() - k, "{what}");
+            assert_eq!(said(&sink, HEAD).len(), 1, "{what}");
+            let lost = lost(&got);
+            assert_eq!(lost, if second { vec![0] } else { vec![] }, "{what}");
+            assert!(got[0].au.damaged, "{what}");
+            for (g, m) in got[1..].iter().zip(&map[k + 1..]) {
+                assert_eq!((g.au.pts_raw, g.au.fields), (m.pts, 2), "{what}");
+                assert!(!g.au.damaged, "{what}");
+            }
+        }
+    }
+}
+
+/// La tête a les mêmes instants, que l'index soit publié à chaque paquet ou seulement à la fin.
+#[covers("LOST.PIC.02")]
+#[test]
+fn publish_period_keeps_the_head() {
+    for name in ["h264_720p_recovery", "h264_720p_nob"] {
+        let ts = load(name);
+        let map = picture_map(&ts, VIDEO_PID);
+        let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
+        let cut = cut_before(&ts, map[k].packets[map[k].packets.len() / 2]);
+        let run = |every, chunk_size| {
+            let opts = IndexOptions {
+                publish_every: every,
+                chunk_size,
+                ..IndexOptions::default()
+            };
+            let (got, sink) = indexed_with(cut.clone(), &opts);
+            assert_eq!(lost(&got), [0]);
+            fingerprint(&got, &sink)
+        };
+        let each = run(std::time::Duration::ZERO, 188);
+        assert_eq!(
+            each,
+            run(std::time::Duration::from_secs(3600), 4 << 20),
+            "{name}"
+        );
+    }
 }

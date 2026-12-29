@@ -172,6 +172,20 @@ pub struct EsChunk<'a> {
     pub unreadable: bool,
 }
 
+/// Octets d'ES reçus avant le premier début de PES : la fin d'une image dont le début n'est pas là.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub(crate) bytes: u64,
+    /// Paquets qui les portent.
+    pub(crate) packets: u32,
+    /// 1er de ces paquets : offset et numéro.
+    pub(crate) offset: u64,
+    pub(crate) packet: u64,
+    /// Fin du dernier, et son numéro.
+    pub(crate) end: EsPos,
+    pub(crate) last_packet: u64,
+}
+
 /// Phase d'un PES.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -252,6 +266,9 @@ pub struct PesAssembler {
     /// Le PES ouvert avant la dernière jonction ([`PesAssembler::junction`]) a pu perdre sa fin :
     /// c'est le cas si le 1er paquet à charge utile qui suit le continue.
     cut: bool,
+    /// Un début de PES a été reçu, même illisible, ou une jonction franchie : la tête est finie.
+    started: bool,
+    head: Option<Head>,
 }
 
 impl PesAssembler {
@@ -272,7 +289,40 @@ impl PesAssembler {
             header: Vec::with_capacity(MAX_PES_HEADER + 184),
             header_packet: (0, 0, false),
             cut: false,
+            started: false,
+            head: None,
         }
+    }
+
+    /// Les octets reçus avant le premier début de PES, embrouillés exceptés ; rendus une fois, quand le
+    /// chunk qui ouvre ce PES l'est.
+    pub(crate) fn head(&mut self) -> Option<Head> {
+        self.head.take()
+    }
+
+    fn see_head(&mut self, pkt: &ScannedPacket<'_>) {
+        let len = pkt.packet.payload.len();
+        if len == 0 {
+            return;
+        }
+        let head = self.head.get_or_insert(Head {
+            bytes: 0,
+            packets: 0,
+            offset: pkt.offset,
+            packet: pkt.index,
+            end: EsPos {
+                packet_offset: pkt.offset,
+                skip: 0,
+            },
+            last_packet: pkt.index,
+        });
+        head.bytes += len as u64;
+        head.packets = head.packets.saturating_add(1);
+        head.end = EsPos {
+            packet_offset: pkt.offset,
+            skip: u16::try_from(len).unwrap_or(u16::MAX),
+        };
+        head.last_packet = pkt.index;
     }
 
     /// Assembleur qui reprend au milieu d'un PES (relecture à partir d'un paquet de données) :
@@ -296,6 +346,7 @@ impl PesAssembler {
     pub fn junction(&mut self, pkt: &ScannedPacket<'_>, lost: bool, sink: &mut dyn MessageSink) {
         self.last_cc = None;
         self.duplicate_seen = false;
+        (self.started, self.head) = (true, None);
         self.cut = lost && self.phase != Phase::Skip;
         if self.phase == Phase::Header {
             if !lost {
@@ -409,6 +460,7 @@ impl PesAssembler {
             self.duplicate_seen = false;
         }
         (self.last_cc, self.last) = (Some(h.cc), Some(sample));
+        self.started |= h.pusi;
         if h.scrambling != 0 {
             if !self.scrambled_reported {
                 self.scrambled_reported = true;
@@ -440,7 +492,12 @@ impl PesAssembler {
             return self.decode_header(pkt, 0, sink);
         }
         match self.phase {
-            Phase::Skip => None,
+            Phase::Skip => {
+                if !self.started {
+                    self.see_head(pkt);
+                }
+                None
+            }
             Phase::Header => {
                 let before = self.header.len();
                 self.header.extend_from_slice(payload);
@@ -855,6 +912,64 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].data, es(30, 4));
         assert!(!got[0].gap && sink.messages.is_empty());
+    }
+
+    /// Tête rendue une fois, au premier PES ouvert ; ni doublon, ni paquet embrouillé, ni octet d'un PES
+    /// au début illisible.
+    #[ma_trace::covers("LOST.PIC.02")]
+    #[test]
+    fn head_is_what_precedes_the_first_pes() {
+        let tail = |cc| packet(PID, false, cc, None, &es(184, cc));
+        let scrambled = |mut p: [u8; 188]| {
+            p[3] |= 0x80;
+            p
+        };
+        let pes = |cc| pes_packets(PID, cc, &pes_bytes(Some(1), None, &es(300, 4)), 184);
+        let head_of = |packets: &[[u8; 188]]| {
+            let mut asm = PesAssembler::new(PID);
+            let mut heads = Vec::new();
+            for (i, raw) in (0u64..).zip(packets) {
+                let sp = ScannedPacket {
+                    offset: i * 188,
+                    index: i,
+                    packet: parse_packet(raw).unwrap(),
+                };
+                let opens = asm
+                    .push(&sp, &mut VecSink::default())
+                    .is_some_and(|c| c.pes_start.is_some());
+                if opens {
+                    heads.push(asm.head());
+                }
+            }
+            heads
+        };
+        let want = Head {
+            bytes: 2 * 184,
+            packets: 2,
+            offset: 0,
+            packet: 0,
+            end: EsPos {
+                packet_offset: 2 * 188,
+                skip: 184,
+            },
+            last_packet: 2,
+        };
+        let start = [tail(3), tail(3), tail(4)];
+        assert_eq!(
+            head_of(&[&start[..], &pes(5), &pes(7)].concat()),
+            [Some(want), None]
+        );
+        assert_eq!(head_of(&pes(5)), [None]);
+        let hidden = start.map(scrambled);
+        assert_eq!(head_of(&[&hidden[..], &pes(5)].concat()), [None]);
+        // Le premier début de PES est embrouillé : la suite est à lui.
+        let mut first = pes(5);
+        first[0] = scrambled(first[0]);
+        assert_eq!(head_of(&[&first[..], &pes(7)].concat()), [None]);
+        assert_eq!(
+            head_of(&[&start[..], &first, &pes(7)].concat()),
+            [Some(want)]
+        );
     }
 
     /// Trois PES de 1000 octets d'ES (cc de 0 à 17 environ).

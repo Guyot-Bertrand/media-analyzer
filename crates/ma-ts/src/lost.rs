@@ -14,16 +14,20 @@
 //!
 //! - **Paquets embrouillés** : leurs images ne sont pas perdues, mais rien ne dit combien il y en a.
 //!   L'écart de DTS qui en contient ne prouve donc rien, même à côté d'une perte.
+//! - **Tête** : la fin d'une image coupée par le début de la vidéo fait la 1re entrée. Son DTS est un pas
+//!   avant le premier lu. Son PTS reste inconnu, même devant une seule place vide : une image I ou P y
+//!   irait, mais une B dont la référence précède la vidéo laisse la même place, celle de la référence, et
+//!   rien de ce qui est reçu ne dit laquelle des deux est coupée.
 //!
-//! La porte rend tout dans l'ordre où elle l'a reçu. Sans perte, elle ne retient rien.
+//! La porte rend tout dans l'ordre où elle l'a reçu. Sans perte ni tête, elle ne retient rien.
 
 use std::collections::VecDeque;
 
 use ma_core::{CountDoubt, LostCount, LostWhy, PictureType};
-use ma_es::Field;
+use ma_es::{Field, RapClass};
 
 use crate::index::{ResolvedAu, wrap_diff};
-use crate::pes::EsPos;
+use crate::pes::{EsPos, Head};
 
 /// Entrées ajoutées au plus par vidéo ; au-delà, une par perte.
 pub const MAX_LOST_PICTURES: u32 = 20_000;
@@ -180,6 +184,51 @@ pub(crate) fn places(seen: &[i64], first_dts: i64, step: i64, n: u32) -> Option<
     holes(seen, first_dts, step, n).filter(|p| p.len() == n)
 }
 
+/// Parité du 1er champ des images codées en deux champs, d'après des AU qui se suivent ; `None` : rien ne le
+/// dit.
+///
+/// - H.264 : deux champs de référence de même `frame_num` et de parités opposées font une image.
+/// - MPEG-2 : une image ne mêle pas les types, sauf un 1er champ I suivi d'un P (H.262 §6.1.1.4.1) ; tout
+///   autre changement de type ouvre donc une image.
+fn first_parity(aus: &[&ResolvedAu]) -> Option<Field> {
+    aus.windows(2).find_map(|w| {
+        let (a, b) = (w[0], w[1]);
+        if !is_field(a) || !is_field(b) || a.hole.is_some() || a.unreadable {
+            return None;
+        }
+        let (kind, next) = (a.meta.picture, b.meta.picture);
+        if a.meta.frame_num.is_some() {
+            let pair = a.meta.reference
+                && a.meta.frame_num == b.meta.frame_num
+                && a.meta.field != b.meta.field;
+            return pair.then_some(a.meta.field);
+        }
+        let opens = kind != next && (kind, next) != (PictureType::I, PictureType::P);
+        opens.then_some(b.meta.field)
+    })
+}
+
+/// Fin d'une image coupée par le début de la vidéo.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CutHead {
+    pub(crate) why: LostWhy,
+    pub(crate) head: Head,
+    /// Une perte ou de l'embrouillage avant le premier PES : d'autres images peuvent manquer.
+    pub(crate) lossy: bool,
+}
+
+/// La même, décidée.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HeadPicture {
+    pub(crate) cut: CutHead,
+    /// PTS de l'AU suivante (33 bits), et de combien le DTS déduit de la tête le précède.
+    pub(crate) next: Option<(u64, i64)>,
+    /// 1, ou 2 si la vidéo est codée en champs.
+    pub(crate) fields: u8,
+    /// C'est le 1er champ d'une image dont le 2e est lu : pas d'entrée à elle.
+    pub(crate) mate: bool,
+}
+
 /// Dernière perte dans une AU, ou à sa fin : où l'AU s'arrête si ce qui suit est à une autre image.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Hole {
@@ -227,6 +276,8 @@ pub(crate) struct LostPicture {
 pub(crate) enum Item {
     Au(ResolvedAu),
     Lost(LostPicture),
+    /// Fin d'une image dont le début précède la vidéo ; avant toute AU.
+    Head(HeadPicture),
     /// AU écartée, commencée à cet offset s'il est connu.
     Skip(Option<u64>),
     /// Paquet d'un `discontinuity_indicator` du PCR.
@@ -500,6 +551,8 @@ pub(crate) struct Gate {
     cadence: Cadence,
     /// Entrées ajoutées.
     added: u32,
+    /// Tête pas encore placée : tout ce qui la suit attend.
+    head: Option<CutHead>,
 }
 
 impl Gate {
@@ -522,7 +575,8 @@ impl Gate {
 
     /// AU suivante du flux ; sans perte, elle va droit dans `out`.
     pub(crate) fn push(&mut self, au: ResolvedAu, out: &mut Vec<Item>) {
-        if self.queue.is_empty() && self.losses.is_empty() && au.hole.is_none() {
+        let quiet = self.losses.is_empty() && self.head.is_none();
+        if self.queue.is_empty() && quiet && au.hole.is_none() {
             self.emit(Item::Au(au), out);
             return;
         }
@@ -533,7 +587,7 @@ impl Gate {
 
     /// Autre chose qu'une AU, à sa place dans le flux.
     pub(crate) fn pass(&mut self, item: Item, out: &mut Vec<Item>) {
-        if self.queue.is_empty() {
+        if self.queue.is_empty() && self.head.is_none() {
             out.push(item);
             return;
         }
@@ -560,6 +614,11 @@ impl Gate {
             }
         }
         self.hold(item);
+    }
+
+    /// La vidéo commence par la fin d'une image ; aucune AU n'est encore venue.
+    pub(crate) fn cut_head(&mut self, cut: CutHead) {
+        self.head = Some(cut);
     }
 
     fn hold(&mut self, item: Item) {
@@ -600,6 +659,23 @@ impl Gate {
 
     /// Rend ce qui n'attend plus rien. `Full` et `End` vident la porte.
     fn settle(&mut self, rest: Rest, out: &mut Vec<Item>) {
+        if let Some(cut) = self.head {
+            let Some(head) = self.place(cut, rest) else {
+                return;
+            };
+            self.head = None;
+            if head.mate
+                && let Some(Item::Au(second)) = self
+                    .queue
+                    .iter_mut()
+                    .map(|h| &mut h.item)
+                    .find(|i| matches!(i, Item::Au(_)))
+            {
+                second.lose_first_field();
+                second.meta.rap = RapClass::None;
+            }
+            out.push(Item::Head(head));
+        }
         while let Some(front) = self.queue.front() {
             if front.judged || front.au().is_none() {
                 self.next(out);
@@ -669,12 +745,7 @@ impl Gate {
             a.alone = true;
         }
         if let Some(c) = after.filter(|_| mates.after) {
-            c.alone = true;
-            c.loss = c.loss.or(Some(c.packet_index));
-            // Un 2e champ P suit aussi bien un I qu'un P.
-            if c.meta.picture == PictureType::P {
-                c.meta.picture = PictureType::Unknown;
-            }
+            c.lose_first_field();
         }
     }
 
@@ -738,6 +809,68 @@ impl Gate {
             .iter()
             .find(|l| l.0 > from && l.0 <= to)
             .copied()
+    }
+
+    /// Ce que les AU d'après disent de la tête `cut` : son DTS, d'après leur cadence, et, dans une vidéo codée
+    /// en champs, si la 1re finit la même image. `None` : attendre d'autres AU.
+    fn place(&self, cut: CutHead, rest: Rest) -> Option<HeadPicture> {
+        let more = rest == Rest::More && self.held < MAX_HELD;
+        let aus: Vec<&ResolvedAu> = self.aus(0).map(|x| x.1).collect();
+        let Some(&first) = aus.first() else {
+            return (!more).then_some(HeadPicture {
+                cut,
+                next: None,
+                fields: 1,
+                mate: false,
+            });
+        };
+        let parity = first_parity(&aus);
+        if is_field(first) && parity.is_none() && more {
+            return None;
+        }
+        let second = |au: &ResolvedAu| is_field(au) && parity.is_some_and(|p| p != au.meta.field);
+        let mut out = HeadPicture {
+            cut,
+            next: None,
+            fields: 1 + u8::from(is_field(first)),
+            mate: second(first),
+        };
+        if cut.lossy || out.mate {
+            return Some(out);
+        }
+        // DTS des images qui se suivent sans rien qui les sépare, tête comprise.
+        let (mut stamps, mut before) = (Vec::new(), cut.head.offset);
+        for au in &aus {
+            let start = au.start.packet_offset;
+            let lost = self.losses.iter().any(|l| l.0 > before && l.0 <= start);
+            if stamps.len() > FIXED || lost || self.broken(before, start) {
+                break;
+            }
+            before = start;
+            if !second(au) {
+                let Some(d) = dated(au) else {
+                    return Some(out);
+                };
+                stamps.push(d);
+            }
+            if au.hole.is_some() || au.unreadable || (is_field(au) && parity.is_none()) {
+                return Some(out);
+            }
+        }
+        if stamps.len() <= FIXED && more {
+            return None;
+        }
+        let steps: Vec<i64> = stamps
+            .windows(2)
+            .map(|w| wrap_diff(w[1].dts, w[0].dts))
+            .collect();
+        if let (Some((step, true)), [from, ..]) = (median(&steps), &stamps[..])
+            && steps.len() >= FIXED
+            && self.trusted()
+        {
+            out.next = Some((from.pts, wrap_diff(from.pts, from.dts) + step));
+        }
+        Some(out)
     }
 
     fn judge(&self, rest: Rest) -> Verdict {
