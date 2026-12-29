@@ -17,7 +17,7 @@ use ma_es::framer;
 use ma_io::testing::MemSource;
 use ma_testkit::corpus_file;
 use ma_testkit::cut::{
-    SourcePicture, drop_packets, paired_fields, picture_map, scramble, split_heads,
+    SourcePicture, coded_pictures, drop_packets, paired_fields, picture_map, scramble, split_heads,
 };
 use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_trace::covers;
@@ -1265,4 +1265,170 @@ fn publish_period_changes_nothing() {
     let last = run(std::time::Duration::from_secs(3600), 4 << 20);
     assert_eq!(each, last);
     assert!(each.1.iter().filter(|m| m.id == MISSING).count() >= 3);
+}
+
+/// Rang d'un paquet du milieu de chaque PES de l'image : ni son début, ni celui de sa tranche.
+fn middles(ts: &[u8], p: &SourcePicture) -> Vec<u64> {
+    let starts = |i: usize| ts[p.packets[i] as usize * 188 + 1] & 0x40 != 0;
+    let at = (0..p.packets.len()).filter(|&i| starts(i));
+    at.map(|i| p.packets[i + 2]).collect()
+}
+
+/// La cadence s'apprend encore après une perte : 50 i/s, une perte, 25 i/s, une perte.
+#[covers("LOST.PIC.03")]
+#[test]
+fn rate_change_after_a_loss_adds_nothing() {
+    let ts = coded_pictures((0..80).map(|i| (false, if i < 30 { 1800 } else { 3600 })));
+    let map = picture_map(&ts, VIDEO_PID);
+    assert_eq!(map.len(), 80);
+    let first = middles(&ts, &map[10])[0];
+    let (_, got, sink) = indexed(amputated(&ts, &[first, middles(&ts, &map[60])[0]]));
+    assert_all_there(&got, &map, "pertes internes");
+    assert!(lost(&got).is_empty() && missing_reports(&sink).is_empty());
+    // Et une image perdue à la nouvelle cadence se compte.
+    let gone = [&[first], &map[60].packets[..]].concat();
+    let (_, got, sink) = indexed(amputated(&ts, &gone));
+    assert_missing(&got, &sink, &map, &[60], "image à la nouvelle cadence");
+}
+
+/// Images codées en champs et en trames mêlées : une perte interne n'ajoute rien, une image perdue
+/// compte pour une, quel que soit son genre et celui de ses voisines.
+#[covers("LOST.PIC.03")]
+#[test]
+fn fields_and_frames_mixed() {
+    // 10 images en champs, 8 trames, puis une image sur 3 en champs.
+    let fields = |i: u32| i < 10 || (i >= 18 && i.is_multiple_of(3));
+    let ts = coded_pictures((0..70).map(|i| (fields(i), 3600)));
+    let map = picture_map(&ts, VIDEO_PID);
+    assert_eq!(map.len(), 70);
+    for k in 6..45 {
+        for gone in middles(&ts, &map[k]) {
+            let what = format!("image {k}, paquet {gone}");
+            let (_, got, sink) = indexed(amputated(&ts, &[gone]));
+            assert_all_there(&got, &map, &what);
+            assert!(
+                lost(&got).is_empty() && missing_reports(&sink).is_empty(),
+                "{what}"
+            );
+        }
+        let what = format!("image {k} perdue");
+        let (_, got, sink) = indexed(amputated(&ts, &map[k].packets));
+        assert_missing(&got, &sink, &map, &[k], &what);
+    }
+}
+
+/// Des images embrouillées à côté d'une vraie perte ne sont pas comptées comme perdues.
+#[covers("LOST.PIC.03")]
+#[test]
+fn scrambled_pictures_next_to_a_loss_are_not_counted() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = 30;
+    let packets = |r: std::ops::Range<usize>| -> Vec<u64> {
+        map[r].iter().flat_map(|m| m.packets.clone()).collect()
+    };
+    let p = &map[k].packets;
+    let run = packets(k + 1..k + 4);
+    for (what, gone) in [
+        ("au milieu de l'image d'avant", vec![p[p.len() / 2]]),
+        ("à la fin de l'image d'avant", vec![p[p.len() - 1]]),
+        ("dans la suite embrouillée", vec![run[run.len() / 2]]),
+        ("à la fin de la suite", vec![run[run.len() - 1]]),
+        ("juste après la suite", vec![map[k + 4].packets[0]]),
+        ("une image entière après la suite", run_of(&map, k + 4, 1).1),
+    ] {
+        let mut cut = ts.clone();
+        scramble(&mut cut, &run);
+        let (_, got, sink) = indexed(amputated(&cut, &gone));
+        assert!(
+            missing_reports(&sink).is_empty(),
+            "{what} : {:?}",
+            missing_reports(&sink)
+        );
+        assert!(lost(&got).is_empty(), "{what}");
+        assert!(got.len() <= map.len() - 3, "{what}");
+    }
+    // Au-delà de l'écart embrouillé, le compte reprend.
+    let mut cut = ts.clone();
+    scramble(&mut cut, &run);
+    let (_, got, sink) = indexed(amputated(&cut, &map[k + 8].packets));
+    assert_eq!(lost(&got), [k + 8 - 3]);
+    assert_eq!(missing_reports(&sink).len(), 1);
+}
+
+/// `second`, dont les horodatages avancent de `shift` et les compteurs de la vidéo de `counters`.
+fn moved(second: &[u8], shift: u64, counters: u8) -> Vec<u8> {
+    let mut second = second.to_vec();
+    common::shift_pes_pts(&mut second, VIDEO_PID, shift);
+    common::shift_pcr(&mut second, shift);
+    for p in second.as_chunks_mut::<188>().0 {
+        if common::pid_of(p) == VIDEO_PID {
+            p[3] = (p[3] & 0xF0) | (p[3].wrapping_add(counters) & 15);
+        }
+    }
+    second
+}
+
+/// Épissure conforme : un paquet sans charge du PID vidéo annonce la nouvelle horloge et la nouvelle
+/// suite du compteur (H.222.0 §2.4.3.5).
+#[covers("LOST.PIC.03")]
+#[test]
+fn announced_splice_without_payload_is_not_a_loss() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let access = (40..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+    let at = map[access].packets[0] as usize * 188;
+    let second = moved(&ts[at..], 5 * 90_000, 5);
+    // Champ d'adaptation seul : le PCR de la suite, `discontinuity_indicator`, compteur d'avant elle.
+    let pcr = first_pcr(&second);
+    assert_eq!(common::pid_of(&second[pcr..]), VIDEO_PID);
+    let mut only = [0xFF; 188];
+    only[..4].copy_from_slice(&[0x47, second[1] & 0x1F, second[2], 0]);
+    only[3] = 0x20 | (second[3].wrapping_sub(1) & 15);
+    only[4..6].copy_from_slice(&[183, 0x90]);
+    only[6..12].copy_from_slice(&second[pcr + 6..pcr + 12]);
+    let joined = [&ts[..at], &only, &second].concat();
+    let (_, got, sink) = indexed(joined);
+    let gaps = sink.messages.iter().filter(|m| m.id == "ts-cc-gap");
+    assert_eq!(gaps.filter(|m| m.pid == Some(VIDEO_PID)).count(), 0);
+    assert_eq!(got.len(), map.len());
+    assert!(lost(&got).is_empty() && missing_reports(&sink).is_empty());
+    assert!(got.iter().all(|g| !g.au.damaged));
+}
+
+/// À une limite reconstituée, la case reste, et son message porte la mention, comme `ts-cc-gap`.
+#[covers("LOST.PIC.03", "HLS.RECON.06")]
+#[test]
+fn missing_at_a_reconstructed_boundary_is_marked() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let access = (40..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+    let at = map[access].packets[0] as usize * 188;
+    // Recul (rupture d'horloge), 8 images d'avance (compte exact), 1 min d'avance (compte approché).
+    for shift in [(1u64 << 33) - 20 * 90_000, 8 * 3600, 60 * 90_000] {
+        let joined = [&ts[..at], &moved(&ts[at..], shift, 5)].concat();
+        for soft in [true, false] {
+            let limits: &[u64] = if soft { &[at as u64] } else { &[] };
+            let opts = IndexOptions {
+                soft_boundaries: std::sync::Arc::from(limits),
+                ..IndexOptions::default()
+            };
+            let (got, sink) = indexed_with(joined.clone(), &opts);
+            assert_eq!(lost(&got)[0], access, "{shift}");
+            let marks: Vec<bool> = sink
+                .messages
+                .iter()
+                .filter(|m| m.id.starts_with(MISSING))
+                .map(|m| m.params.iter().any(|p| p.0 == "reconstructed"))
+                .collect();
+            assert_eq!(marks, [soft], "{shift}");
+        }
+        // Une perte loin de la limite ne porte pas la mention.
+        let opts = IndexOptions {
+            soft_boundaries: std::sync::Arc::from([map[20].packets[0] * 188].as_slice()),
+            ..IndexOptions::default()
+        };
+        let (_, sink) = indexed_with(joined, &opts);
+        assert_eq!(missing_reports(&sink).len(), 1);
+    }
 }

@@ -684,10 +684,18 @@ fn mpeg2_unit(code: u8, fields: &[(u32, u64)]) -> Vec<u8> {
 /// décode pas.
 #[must_use]
 pub fn paired_fields(pictures: u32) -> Vec<u8> {
-    const GOP: u32 = 12;
-    let field = |picture: u32, second: bool| {
-        let rank = u64::from(picture % GOP);
-        let intra = rank == 0 && !second;
+    coded_pictures((0..pictures).map(|_| (true, 3600)))
+}
+
+/// Comme [`paired_fields`], chaque image étant donnée par « codée en deux champs » (sinon une trame) et
+/// sa durée en ticks de 90 kHz.
+#[must_use]
+pub fn coded_pictures(pictures: impl IntoIterator<Item = (bool, i64)>) -> Vec<u8> {
+    const GOP: u64 = 12;
+    // Structure (`picture_structure`) : 1 champ haut, 2 champ bas, 3 trame.
+    let coded = |picture: u64, structure: u64, pts: i64| {
+        let rank = picture % GOP;
+        let intra = rank == 0 && structure != 2;
         let mut au = Vec::new();
         if intra {
             // Séquence 4:3 à 25 i/s, Main@Main entrelacé, GOP fermé.
@@ -705,7 +713,6 @@ pub fn paired_fields(pictures: u32) -> Vec<u8> {
         }
         header.push((1, 0));
         au.extend(mpeg2_unit(0x00, &header));
-        let structure = if second { 2 } else { 1 };
         let extension = [
             (4, 8),
             (8, forward),
@@ -719,14 +726,23 @@ pub fn paired_fields(pictures: u32) -> Vec<u8> {
         au.extend([0x55; 600]);
         TestAu {
             bytes: au,
-            pts: 90_000 + i64::from(picture) * 3600 + i64::from(second) * 1800,
+            pts,
             dts: None,
             stamps: StampFlags::PTS.with(StampFlags::OWN_PES),
         }
     };
-    let fields = (0..pictures).flat_map(|n| [field(n, false), field(n, true)]);
+    let (mut aus, mut pts) = (Vec::new(), 90_000);
+    for (n, (fields, duration)) in (0..).zip(pictures) {
+        if fields {
+            aus.push(coded(n, 1, pts));
+            aus.push(coded(n, 2, pts + duration / 2));
+        } else {
+            aus.push(coded(n, 3, pts));
+        }
+        pts += duration;
+    }
     TstdMux::constant(2_000_000)
-        .video(Codec::Mpeg2, fields.collect())
+        .video(Codec::Mpeg2, aus)
         .build()
         .0
 }

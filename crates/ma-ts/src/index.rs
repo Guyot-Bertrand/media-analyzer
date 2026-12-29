@@ -1903,6 +1903,8 @@ pub(crate) struct ResolvedAu {
     pub(crate) lost_packets: Option<u8>,
     /// Dernière perte dans l'AU ou à sa fin, paquets embrouillés exceptés.
     pub(crate) hole: Option<Hole>,
+    /// Des paquets embrouillés dans l'AU ou à sa fin : il peut y avoir des images qu'on n'a pas lues.
+    pub(crate) unreadable: bool,
     /// Champ dont l'autre est perdu : il fait l'image à lui seul.
     pub(crate) alone: bool,
     pub(crate) meta: AuMeta,
@@ -2846,7 +2848,8 @@ impl EntryBuilder {
                 ),
             ),
         };
-        m.at(lost.offset).pid(self.pid).frame(decode_idx)
+        let m = m.at(lost.offset).pid(self.pid).frame(decode_idx);
+        if lost.soft { m.at_soft_boundary() } else { m }
     }
 
     /// Ajoute l'image perdue `lost`. Ses instants, déduits, n'apprennent rien des autres images : ils ne
@@ -3513,6 +3516,8 @@ struct Gap {
     /// Voir [`crate::pes::EsChunk::lost_packets`] et `scrambled`.
     packets: Option<u8>,
     scrambled: bool,
+    /// Des paquets embrouillés en sont, avec ou sans perte.
+    unreadable: bool,
 }
 
 /// Somme de deux nombres de paquets perdus, « au moins » ; `None` : inconnu.
@@ -3716,11 +3721,13 @@ impl Track {
             pes: self.pes_seq,
             packets: c.lost_packets,
             scrambled: c.scrambled,
+            unreadable: c.unreadable,
         };
         match self.gaps.back_mut() {
             Some(g) if g.at == gap.at => {
                 g.packets = at_least(g.packets, gap.packets);
                 g.scrambled &= gap.scrambled;
+                g.unreadable |= gap.unreadable;
             }
             _ => self.gaps.push_back(gap),
         }
@@ -3935,6 +3942,10 @@ impl Track {
                 let bounds = (from, to, start, p.packet_index);
                 self.hole((at.clamp(from, to), packet, offset), bounds, false)
             }),
+            unreadable: self
+                .gaps
+                .iter()
+                .any(|g| g.unreadable && g.at >= from && g.at <= to),
             alone: false,
             meta: AuMeta::default(),
         }
@@ -3993,9 +4004,11 @@ impl Track {
         // l'en-tête de `next`, quand l'AU finit avec le PES d'avant.
         let own = |g: &Gap| next.is_none_or(|n| b.end != n.es_start || g.pes < n.id);
         let (mut loss, mut real, mut lost_packets) = (None, None, None);
+        let mut unreadable = false;
         for g in &self.gaps {
             if g.at > b.start && (g.at < b.end || (g.at == b.end && own(g))) {
                 loss = loss.or(Some(g.packet));
+                unreadable |= g.unreadable;
                 if !g.scrambled {
                     real = Some((g.at, g.packet, g.offset));
                     lost_packets = at_least(lost_packets, g.packets);
@@ -4048,6 +4061,7 @@ impl Track {
             start_lost: (real.is_some() && !b.start_read).then_some(LostWhy::SliceStart),
             lost_packets,
             hole,
+            unreadable,
             alone: false,
             meta: b.meta,
         })
@@ -4304,6 +4318,7 @@ impl<'o> Indexer<'o> {
             self.soft_next += 1;
             self.soft_reached = self.soft_reached.wrapping_add(1);
             for track in self.tracks.iter_mut().flatten() {
+                track.gate.soft_boundary(offset);
                 track.pass(Item::Soft(offset), sink);
             }
         }
@@ -6303,6 +6318,7 @@ mod tests {
             start_lost: None,
             lost_packets: None,
             hole: None,
+            unreadable: false,
             alone: false,
             meta,
         }

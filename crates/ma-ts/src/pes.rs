@@ -168,6 +168,8 @@ pub struct EsChunk<'a> {
     pub lost_packets: Option<u8>,
     /// Le trou ne vient que de paquets embrouillés : rien n'est perdu, leur charge est illisible.
     pub scrambled: bool,
+    /// Avec `gap_before` : des paquets embrouillés en sont, avec ou sans perte.
+    pub unreadable: bool,
 }
 
 /// Phase d'un PES.
@@ -239,6 +241,8 @@ pub struct PesAssembler {
     loss_packet: Option<(u64, u64)>,
     /// Avec `gap` : une cause au moins n'est pas l'embrouillage.
     real: bool,
+    /// Avec `gap` : des paquets embrouillés en sont.
+    unreadable: bool,
     /// Voir [`EsChunk::lost_packets`].
     lost_packets: Option<u8>,
     scrambled_reported: bool,
@@ -262,6 +266,7 @@ impl PesAssembler {
             gap: false,
             loss_packet: None,
             real: false,
+            unreadable: false,
             lost_packets: None,
             scrambled_reported: false,
             header: Vec::with_capacity(MAX_PES_HEADER + 184),
@@ -337,6 +342,7 @@ impl PesAssembler {
     fn lose(&mut self, real: bool) {
         self.gap = true;
         self.real |= real;
+        self.unreadable |= !real;
         if self.phase == Phase::Header {
             self.phase = Phase::Skip;
             self.header.clear();
@@ -349,7 +355,8 @@ impl PesAssembler {
     /// - Compteur de continuité : un doublon unique (même charge) est ignoré ; un saut, ou un compteur
     ///   répété avec une autre charge, est un trou
     ///   (`gap_before` sur le chunk suivant, message `ts-cc-gap`), sauf avec
-    ///   `discontinuity_indicator`. Le premier paquet n'a pas d'historique.
+    ///   `discontinuity_indicator`. Le premier paquet n'a pas d'historique. Un paquet sans charge qui
+    ///   porte cet indicateur donne au compteur sa nouvelle origine (H.222.0 §2.4.3.5).
     /// - `transport_error_indicator` : charge ignorée, trou, historique de compteur oublié.
     /// - Brouillage : charge ignorée, trou, message `ts-scrambled` une fois par PID.
     pub fn push<'a>(
@@ -358,7 +365,15 @@ impl PesAssembler {
         sink: &mut dyn MessageSink,
     ) -> Option<EsChunk<'a>> {
         let h = &pkt.packet.header;
-        if h.pid != self.pid || h.afc & 1 == 0 {
+        if h.pid != self.pid {
+            return None;
+        }
+        let discontinuity = pkt.packet.adaptation.is_some_and(|a| a.discontinuity);
+        if h.afc & 1 == 0 {
+            // Sans charge : le compteur repart de celui de ce paquet, s'il avait une histoire.
+            if discontinuity && !h.tei && self.last_cc.is_some() {
+                (self.last_cc, self.last, self.duplicate_seen) = (Some(h.cc), None, false);
+            }
             return None;
         }
         if h.tei {
@@ -366,7 +381,6 @@ impl PesAssembler {
             self.last_cc = None;
             return None;
         }
-        let discontinuity = pkt.packet.adaptation.is_some_and(|a| a.discontinuity);
         let sample = Sample::of(pkt);
         if self.is_duplicate(h.cc, &sample) {
             self.duplicate_seen = true;
@@ -374,6 +388,8 @@ impl PesAssembler {
         }
         let repeated = self.last_cc == Some(h.cc) && self.last == Some(sample);
         match self.last_cc {
+            // Même compteur que l'annonce sans charge : admis, comme dans `loss.rs`.
+            Some(last) if self.last.is_none() && h.cc == last => {}
             Some(last) if !discontinuity && h.cc != (last + 1) & 0x0F => {
                 sink.push(
                     self.message(pkt, &CC_GAP)
@@ -459,6 +475,7 @@ impl PesAssembler {
             loss_offset: loss.map(|l| l.1),
             lost_packets: self.lost_packets.take(),
             scrambled: gap_before && !real,
+            unreadable: std::mem::take(&mut self.unreadable),
         }
     }
 
@@ -987,6 +1004,32 @@ mod tests {
         packets.remove(pusi - 1);
         let pusi = (pusi - 1) as u64;
         assert_eq!(losses(&packets), [(pusi + 1, Some(pusi))]);
+    }
+
+    /// Une discontinuité annoncée par un paquet sans charge donne l'origine du compteur : la charge suivante
+    /// y est contrôlée.
+    #[test]
+    fn announcement_without_payload_reanchors_the_counter() {
+        let af = |discontinuity| {
+            Some(AfSpec {
+                discontinuity,
+                ..AfSpec::default()
+            })
+        };
+        let head = pes_bytes(Some(1), None, &es(100, 3));
+        let data = es(184, 5);
+        for (announced, next, gaps) in [(true, 10, 0), (true, 9, 0), (true, 12, 1), (false, 10, 1)]
+        {
+            let packets = [
+                packet(PID, true, 4, None, &head),
+                packet(PID, false, 9, af(announced), &[]),
+                packet(PID, false, next, None, &data),
+            ];
+            let mut sink = VecSink::default();
+            let got = run(&packets, &mut sink);
+            assert_eq!(got.len(), 2, "{announced} {next}");
+            assert_eq!(sink.messages.len(), gaps, "{announced} {next}");
+        }
     }
 
     /// Compteur répété après une perte de 16 n + 15 paquets : pas un doublon, donc une perte.

@@ -30,11 +30,11 @@ ts-picture-missing = Packets lost on PID { $pid }: { $count ->
        *[other] { $count } pictures are missing, placed from their neighbours
     }.
 ts-picture-missing-about = Long loss on PID { $pid }: about { $count } pictures are missing, shown as a single entry. The numbers of the following pictures are approximate.
-ts-picture-missing-unknown = Loss on PID { $pid }, unknown number of missing pictures: { $why ->
-        [clock_break] the stream clock changes at this point
-        [variable_rate] the rate of the neighbouring pictures is not regular
-        [unequal_durations] pictures do not all have the same duration, several numbers are possible
-       *[several_losses] several losses follow each other between two timestamped pictures
+ts-picture-missing-unknown = { $why ->
+        [clock_break] Break on PID { $pid }: the counter and the clock change here (loss, or files joined end to end), unknown number of missing pictures
+        [variable_rate] Loss on PID { $pid }, unknown number of missing pictures: the rate of the neighbouring pictures is not regular
+        [unequal_durations] Loss on PID { $pid }, unknown number of missing pictures: pictures do not all have the same duration, several numbers are possible
+       *[several_losses] Loss on PID { $pid }, unknown number of missing pictures: several losses follow each other between two timestamped pictures
     }. The numbers of the following pictures are approximate.
 ts-picture-start-lost = Start of picture lost on PID { $pid }: { $bytes ->
         [0] no bytes received

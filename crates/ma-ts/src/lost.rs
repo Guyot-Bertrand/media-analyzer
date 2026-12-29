@@ -3,13 +3,17 @@
 //! - **Preuve.** Rien n'est ajouté sans une perte du PID vidéo (compteur, `transport_error_indicator`)
 //!   ou du flux entier (synchronisation, segment perdu), dans une image ou juste après elle, **et** un
 //!   écart de DTS que les images reçues ne remplissent pas, ou une rupture d'horloge à cet endroit.
-//! - **Compte** ([`missing`]) : par les DTS, qui suivent l'ordre du flux. L'écart entre les deux images
-//!   datées qui entourent la perte, comparé aux derniers écarts lus.
+//! - **Compte** ([`missing_per`]) : par les DTS, qui suivent l'ordre du flux. L'écart entre les deux images
+//!   datées qui entourent la perte, comparé aux derniers écarts lus, tous ramenés à une image. Dès
+//!   qu'un champ y est, le compte se fait en champs : une trame en vaut deux.
 //! - **Places** ([`places`]) : par les PTS. Les images manquantes sont les places vides de la grille ;
 //!   aucune image à venir ne peut en prendre une antérieure à son DTS, d'où l'attente ([`Gate`]).
 //! - **Champs** : une AU est un champ quand l'image est codée en deux ; tout est compté en AU. Le champ
 //!   perdu d'une image dont l'autre est reçu ne fait pas d'entrée : celui qui est reçu fait l'image à
 //!   lui seul ([`ResolvedAu::alone`]), abîmée.
+//!
+//! - **Paquets embrouillés** : leurs images ne sont pas perdues, mais rien ne dit combien il y en a.
+//!   L'écart de DTS qui en contient ne prouve donc rien, même à côté d'une perte.
 //!
 //! La porte rend tout dans l'ordre où elle l'a reçu. Sans perte, elle ne retient rien.
 
@@ -50,6 +54,18 @@ pub(crate) enum Missing {
     Unknown(CountDoubt),
 }
 
+impl Missing {
+    /// Le même compte en images, fait en champs. Un champ de trop : il n'est pas sûr.
+    fn of_fields(self) -> Missing {
+        match self {
+            Missing::Exactly(n) if n % 2 == 0 => Missing::Exactly(n / 2),
+            Missing::Exactly(_) => Missing::Unknown(CountDoubt::VariableRate),
+            Missing::About(n) => Missing::About(n.div_ceil(2)),
+            other => other,
+        }
+    }
+}
+
 fn at_most_u32(n: i64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -68,7 +84,9 @@ fn median(steps: &[i64]) -> Option<(i64, bool)> {
 /// `steps` : derniers écarts de DTS par image (16 au plus, positifs) ; `interval` : entre les deux images
 /// datées qui entourent la perte ; `known` : images reçues entre elles ; `broken` : rupture d'horloge à
 /// l'endroit de la perte.
-pub(crate) fn missing(steps: &[i64], interval: i64, known: u32, broken: bool) -> Missing {
+///
+/// `known` et le compte rendu sont en `per` parts d'image : 1, ou 2 pour des champs.
+fn missing_per(per: i64, steps: &[i64], interval: i64, known: u32, broken: bool) -> Missing {
     if broken || interval < 0 {
         return Missing::Unknown(CountDoubt::ClockBreak);
     }
@@ -76,7 +94,9 @@ pub(crate) fn missing(steps: &[i64], interval: i64, known: u32, broken: bool) ->
     let Some((mid, even)) = median(steps) else {
         return Missing::None;
     };
-    if interval > LONG {
+    let long = interval > LONG;
+    let interval = interval.saturating_mul(per);
+    if long {
         let n = interval / mid - 1 - known;
         return if n > 0 {
             Missing::About(at_most_u32(n))
@@ -198,6 +218,8 @@ pub(crate) struct LostPicture {
     pub(crate) offset: u64,
     /// 1re entrée de la perte : nombre d'entrées `One` qu'elle a.
     pub(crate) first_of: Option<u32>,
+    /// La perte est à une limite reconstituée.
+    pub(crate) soft: bool,
 }
 
 /// Ce qui passe la porte, dans l'ordre.
@@ -223,6 +245,11 @@ struct Dated {
     start: u64,
 }
 
+/// `au` est lue, et c'est un champ.
+fn is_field(au: &ResolvedAu) -> bool {
+    au.start_lost.is_none() && au.meta.field != Field::Frame
+}
+
 fn dated(au: &ResolvedAu) -> Option<Dated> {
     let pts = au.pts?;
     Some(Dated {
@@ -237,11 +264,15 @@ fn dated(au: &ResolvedAu) -> Option<Dated> {
 #[allow(clippy::struct_excessive_bools)] // faits indépendants, un par champ
 struct Cadence {
     last: Option<Dated>,
-    /// AU passées depuis `last`.
-    since: u32,
-    /// Une perte depuis `last` : l'écart suivant n'est pas celui d'une image.
+    /// Champs reçus depuis `last`, elle comprise ; une trame en vaut deux.
+    units: u32,
+    /// Un champ au moins parmi elles.
+    by_field: bool,
+    /// Une perte ou de l'embrouillage depuis `last` : l'écart suivant n'est pas celui d'une image.
     lossy: bool,
-    /// Derniers écarts de DTS par AU, positifs ; oubliés à une rupture d'horloge.
+    /// De l'embrouillage depuis `last`.
+    unreadable: bool,
+    /// Derniers écarts de DTS par image, positifs ; oubliés à une rupture d'horloge.
     steps: VecDeque<i64>,
     /// Derniers PTS, ceux des 2es champs exceptés ; oubliés à une rupture d'horloge.
     recent: VecDeque<u64>,
@@ -301,13 +332,22 @@ impl Cadence {
         };
     }
 
+    /// Champs que vaut une AU dont la structure est `field`.
+    fn units_of(field: bool) -> u32 {
+        if field { 1 } else { 2 }
+    }
+
     /// `au` sort de la porte ; `broken` : une rupture d'horloge la sépare de `last`.
     fn see(&mut self, au: &ResolvedAu, broken: bool) {
         self.see_field(au);
+        let units = Cadence::units_of(self.fields);
         self.explicit |= au.dts.is_some();
         self.b_frames |= au.meta.picture == PictureType::B;
         let Some(d) = dated(au) else {
-            self.since = self.since.saturating_add(1);
+            self.units = self.units.saturating_add(units);
+            self.by_field |= self.fields;
+            self.lossy |= au.hole.is_some() || au.unreadable;
+            self.unreadable |= au.unreadable;
             self.blur();
             return;
         };
@@ -315,7 +355,7 @@ impl Cadence {
             self.steps.clear();
             self.recent.clear();
         } else if let Some(last) = self.last.filter(|_| !self.lossy) {
-            let step = wrap_diff(d.dts, last.dts) / (i64::from(self.since) + 1);
+            let step = 2 * wrap_diff(d.dts, last.dts) / i64::from(self.units.max(1));
             if step > 0 {
                 if self.steps.len() == STEPS {
                     self.steps.pop_front();
@@ -326,7 +366,9 @@ impl Cadence {
         if !self.is_second(au) {
             self.remember(d.pts);
         }
-        (self.last, self.since, self.lossy) = (Some(d), 0, false);
+        (self.last, self.units, self.by_field) = (Some(d), units, self.fields);
+        self.lossy = au.hole.is_some() || au.unreadable;
+        self.unreadable = au.unreadable;
     }
 }
 
@@ -364,6 +406,8 @@ enum Verdict {
     Nothing {
         until: usize,
         mates: Mates,
+        /// Une perte y est quand même.
+        lossy: bool,
     },
     Lost {
         until: usize,
@@ -392,30 +436,34 @@ impl Mates {
 
 /// L'écart de DTS qui contient la perte.
 struct Span {
-    /// Image datée d'avant, AU reçues après elle jusqu'à celle de la perte, et image datée d'après.
+    /// Images datées d'avant et d'après.
     from: Dated,
-    since: u32,
     to: Dated,
-    /// AU reçues entre les deux.
+    /// Parts comptées par image : 2 si un champ est en jeu, sinon 1.
+    per: u32,
+    /// Parts reçues de `from`, comprise, à l'AU de la perte, comprise, et jusqu'à `to`, exclue.
+    upto: u32,
     known: u32,
     interval: i64,
     broken: bool,
     /// Pertes dans d'autres AU de l'écart.
     several: bool,
-    /// Les DTS sont dignes de foi.
-    trusted: bool,
+    /// L'écart prouve quelque chose : DTS dignes de foi, et rien d'embrouillé entre les deux.
+    proof: bool,
 }
 
 impl Span {
-    /// Images qui manquent, `extra` champs perdus comptés à part.
+    /// Parts d'image qui manquent, `extra` champs perdus comptés à part.
     fn missing(&self, steps: &[i64], extra: u32) -> Missing {
-        if !self.trusted && !self.broken {
+        if !self.broken && !self.proof {
             return Missing::None;
         }
-        missing(
+        let known = self.known.saturating_add(extra).saturating_sub(1);
+        missing_per(
+            i64::from(self.per),
             steps,
             self.interval,
-            self.known.saturating_add(extra),
+            known,
             self.broken,
         )
     }
@@ -431,6 +479,8 @@ pub(crate) struct Gate {
     /// après elles), pas encore dépassés.
     breaks: VecDeque<u64>,
     losses: VecDeque<(u64, u64)>,
+    /// Offsets des limites reconstituées pas encore dépassées.
+    soft: VecDeque<u64>,
     cadence: Cadence,
     /// Entrées ajoutées.
     added: u32,
@@ -519,6 +569,14 @@ impl Gate {
         self.losses.push_back((at, packet));
     }
 
+    /// Limite reconstituée devant le paquet d'offset `at`.
+    pub(crate) fn soft_boundary(&mut self, at: u64) {
+        if self.soft.len() == MAX_MARKS {
+            self.soft.pop_back();
+        }
+        self.soft.push_back(at);
+    }
+
     /// Juge tout de suite ce qui est retenu ; `end` : le flux est fini.
     pub(crate) fn flush(&mut self, end: bool, out: &mut Vec<Item>) {
         self.settle(if end { Rest::End } else { Rest::Full }, out);
@@ -538,10 +596,14 @@ impl Gate {
             };
             match self.judge(rest) {
                 Verdict::Wait => return,
-                Verdict::Nothing { until, mates } => {
+                Verdict::Nothing {
+                    until,
+                    mates,
+                    lossy,
+                } => {
                     self.close(until, mates);
                     self.next(out);
-                    self.cadence.lossy = true;
+                    self.cadence.lossy |= lossy;
                 }
                 Verdict::Lost {
                     until,
@@ -622,10 +684,15 @@ impl Gate {
                 while self.losses.front().is_some_and(|l| l.0 <= start) {
                     self.losses.pop_front();
                 }
+                while self.soft.front().is_some_and(|&s| s <= start) {
+                    self.soft.pop_front();
+                }
             }
             Item::Skip(_) => {
-                self.cadence.since = self.cadence.since.saturating_add(1);
-                self.cadence.blur();
+                let c = &mut self.cadence;
+                c.units = c.units.saturating_add(Cadence::units_of(c.fields));
+                c.by_field |= c.fields;
+                c.blur();
             }
             _ => {}
         }
@@ -665,75 +732,63 @@ impl Gate {
                 Verdict::Nothing {
                     until,
                     mates: Mates::default(),
+                    lossy: true,
                 }
             }
         };
-        let nothing = |until, mates| Verdict::Nothing { until, mates };
-        let Some(a) = self.queue.front().and_then(Held::au) else {
-            return nothing(1, Mates::default());
+        let nothing = |until, mates, lossy| Verdict::Nothing {
+            until,
+            mates,
+            lossy,
         };
+        let Some(a) = self.queue.front().and_then(Held::au) else {
+            return nothing(1, Mates::default(), false);
+        };
+        let start = a.start.packet_offset;
+        if a.hole.is_none() && !self.losses.iter().any(|l| l.0 > start) {
+            return nothing(1, Mates::default(), false);
+        }
         let Some((_, next)) = self.aus(1).next() else {
             return wait(1);
         };
         let stream = self.stream_loss_after(a, next);
         if a.hole.is_none() && stream.is_none() {
-            return nothing(1, Mates::default());
+            return nothing(1, Mates::default(), false);
         }
         // Image datée d'avant : `a`, ou la dernière sortie.
-        let (from, since) = match (dated(a), self.cadence.last) {
-            (Some(d), _) => (d, 0),
-            (None, Some(d)) => (d, self.cadence.since.saturating_add(1)),
-            (None, None) => return nothing(1, Mates::default()),
+        let c = &self.cadence;
+        let Some(from) = dated(a).or(c.last) else {
+            return nothing(1, Mates::default(), true);
         };
         let Some((until, to)) = self.aus(1).find_map(|(i, au)| Some((i, dated(au)?))) else {
             return wait(1);
         };
-        let between = self.queue.range(1..until);
-        let received = between
-            .filter(|h| matches!(h.item, Item::Au(_) | Item::Skip(_)))
-            .count();
-        let span = Span {
-            from,
-            since,
-            to,
-            known: since.saturating_add(u32::try_from(received).unwrap_or(u32::MAX)),
-            interval: wrap_diff(to.dts, from.dts),
-            broken: self.broken(from.start, to.start),
-            several: self
-                .aus(1)
-                .take_while(|x| x.0 < until)
-                .any(|x| x.1.hole.is_some())
-                || self
-                    .losses
-                    .iter()
-                    .any(|l| l.0 > next.start.packet_offset && l.0 <= to.start),
-            trusted: self.trusted(),
-        };
+        let units = self.units(until);
+        let span = self.span((a, next), from, (until, to), &units);
+        let by_field = span.per == 2;
+        if by_field && c.first.is_none() && !span.broken {
+            // Parité inconnue : un champ perdu ne se distingue pas d'une image perdue.
+            return nothing(until, Mates::default(), true);
+        }
         let Some(steps) = self.steps(&span, until, rest) else {
             return Verdict::Wait;
         };
-        let (mates, fields) = self.mates(a, next, &span, &steps);
+        let mates = self.mates(a, next, &span, &steps);
         let mut count = span.missing(&steps, mates.count());
-        if fields && let Missing::Exactly(n) = count {
-            // Deux champs par image ; un champ de trop : le compte n'est pas sûr.
-            count = if n % 2 == 0 {
-                Missing::Exactly(n / 2)
-            } else {
-                Missing::Unknown(CountDoubt::VariableRate)
-            };
+        if by_field {
+            count = count.of_fields();
         }
         if span.several && matches!(count, Missing::Exactly(_)) {
             count = Missing::Unknown(CountDoubt::SeveralLosses);
         }
         let full = self.added >= MAX_LOST_PICTURES;
         let (counts, stamps) = match count {
-            Missing::None => return nothing(until, mates),
+            Missing::None => return nothing(until, mates, true),
             Missing::Exactly(n) if n > 1 && (full || n > MAX_LOST_PICTURES - self.added) => {
                 (vec![LostCount::About(n)], vec![(None, None)])
             }
             Missing::Exactly(n) => {
-                let Some(stamps) = self.stamps((a, next), &span, mates, fields, &steps, n, rest)
-                else {
+                let Some(stamps) = self.stamps((a, next), &span, mates, &steps, n, rest) else {
                     return Verdict::Wait;
                 };
                 (vec![LostCount::One; stamps.len()], stamps)
@@ -744,15 +799,14 @@ impl Gate {
         // Une seule perte, et une image au moins dont le début y est : ce qui la suit est à la dernière.
         let sure = !span.several && !span.broken && !mates.after;
         let hole = a.hole.filter(|h| sure && h.tail.is_some());
-        let entries = entries(
-            a,
-            next,
-            hole,
-            stream,
-            &counts,
-            &stamps,
-            1 + u8::from(fields),
-        );
+        // Codée comme l'image d'avant.
+        let fields = if units[0] == 1 { 2 } else { 1 };
+        let mut entries = entries(a, next, hole, stream, &counts, &stamps, fields);
+        if let Some(first) = entries.first_mut() {
+            let seen = a.hole.map(|h| h.offset).or(stream.map(|l| l.0));
+            let seen = seen.unwrap_or(first.offset);
+            first.soft = self.soft.iter().any(|&s| s > start && s <= seen);
+        }
         Verdict::Lost {
             until,
             mates,
@@ -762,32 +816,93 @@ impl Gate {
         }
     }
 
-    /// Écarts de DTS par AU dont se déduit le compte : ceux d'avant la perte, à défaut ceux des AU
+    /// L'écart de DTS qui va de `from` à `to`, image datée de rang `until` ; `units` : champs que valent
+    /// les AU retenues avant elle.
+    fn span(
+        &self,
+        (a, next): (&ResolvedAu, &ResolvedAu),
+        from: Dated,
+        (until, to): (usize, Dated),
+        units: &[u32],
+    ) -> Span {
+        let c = &self.cadence;
+        // `from` est déjà sortie : ce qui l'a suivie compte aussi.
+        let out = dated(a).is_none();
+        let before = if out { c.units } else { 0 };
+        let upto = before.saturating_add(units[0]);
+        let received = units[1..].iter().fold(upto, |n, u| n.saturating_add(*u));
+        let held = || self.aus(0).take_while(|x| x.0 < until).map(|x| x.1);
+        let last = self.queue.get(until).and_then(Held::au);
+        let by_field = units.contains(&1) || (out && c.by_field) || last.is_some_and(is_field);
+        let parts = |n: u32| if by_field { n } else { n / 2 };
+        let unreadable = (out && c.unreadable) || held().any(|au| au.unreadable);
+        Span {
+            from,
+            to,
+            per: if by_field { 2 } else { 1 },
+            upto: parts(upto),
+            known: parts(received),
+            interval: wrap_diff(to.dts, from.dts),
+            broken: self.broken(from.start, to.start),
+            several: held().skip(1).any(|au| au.hole.is_some())
+                || self
+                    .losses
+                    .iter()
+                    .any(|l| l.0 > next.start.packet_offset && l.0 <= to.start),
+            proof: self.trusted() && !unreadable,
+        }
+    }
+
+    /// Champs que vaut chaque AU retenue avant le rang `until` ; une trame en vaut deux. Une AU dont la
+    /// structure n'est pas lue est un champ si ses deux voisines le sont, sinon une trame.
+    fn units(&self, until: usize) -> Vec<u32> {
+        let mut last = self.cadence.fields;
+        let mut out = Vec::new();
+        for (i, h) in self.queue.iter().enumerate().take(until) {
+            let read = match &h.item {
+                Item::Au(au) if au.start_lost.is_none() => Some(is_field(au)),
+                Item::Au(_) | Item::Skip(_) => None,
+                _ => continue,
+            };
+            last = read.unwrap_or_else(|| {
+                let next = self.aus(i + 1).find(|x| x.1.start_lost.is_none());
+                last && next.is_none_or(|x| is_field(x.1))
+            });
+            out.push(Cadence::units_of(last));
+        }
+        out
+    }
+
+    /// Écarts de DTS par image dont se déduit le compte : ceux d'avant la perte, à défaut ceux des AU
     /// retenues après elle. Vide : rien à en tirer. `None` : attendre d'autres AU.
     fn steps(&self, span: &Span, until: usize, rest: Rest) -> Option<Vec<i64>> {
-        if span.broken || span.interval < 0 || !span.trusted {
+        if span.broken || span.interval < 0 || !span.proof {
             return Some(Vec::new());
         }
         if !self.cadence.steps.is_empty() {
             return Some(self.cadence.steps.iter().copied().collect());
         }
         let mut after = Vec::new();
-        let (mut last, mut since) = (span.to, 0);
-        let mut lossy = self.queue[until].au().is_some_and(|b| b.hole.is_some());
+        let spoiled = |au: &ResolvedAu| au.hole.is_some() || au.unreadable;
+        let units = |au| Cadence::units_of(is_field(au));
+        let Some(first) = self.queue[until].au() else {
+            return Some(after);
+        };
+        let (mut last, mut since, mut lossy) = (span.to, units(first), spoiled(first));
         for (_, au) in self.aus(until + 1) {
             if let Some(d) = dated(au) {
-                let step = wrap_diff(d.dts, last.dts) / (since + 1);
+                let step = 2 * wrap_diff(d.dts, last.dts) / i64::from(since);
                 if self.broken(last.start, d.start) {
                     break;
                 }
                 if step > 0 && !lossy {
                     after.push(step);
                 }
-                (last, since, lossy) = (d, 0, false);
+                (last, since, lossy) = (d, units(au), false);
             } else {
-                since += 1;
+                since += units(au);
             }
-            lossy |= au.hole.is_some();
+            lossy |= spoiled(au);
             if after.len() == STEPS {
                 break;
             }
@@ -806,24 +921,17 @@ impl Gate {
             || !(c.b_frames || self.aus(0).any(|(_, au)| au.meta.picture == PictureType::B))
     }
 
-    /// Champs perdus dont l'autre est reçu, d'après les parités de part et d'autre de la perte ; `true` si
-    /// la vidéo est codée par champs à cet endroit.
-    fn mates(
-        &self,
-        a: &ResolvedAu,
-        next: &ResolvedAu,
-        span: &Span,
-        steps: &[i64],
-    ) -> (Mates, bool) {
+    /// Champs perdus dont l'autre est reçu, d'après les parités de part et d'autre de la perte.
+    fn mates(&self, a: &ResolvedAu, next: &ResolvedAu, span: &Span, steps: &[i64]) -> Mates {
         let c = &self.cadence;
-        let field = |au: &ResolvedAu| au.start_lost.is_none() && au.meta.field != Field::Frame;
+        let field = is_field;
         let read = |au: &ResolvedAu| au.start_lost.is_none();
         let Some(first) = c.first else {
-            return (Mates::default(), false);
+            return Mates::default();
         };
         let of_field = if read(a) { field(a) } else { c.fields };
         if !of_field && !field(next) {
-            return (Mates::default(), false);
+            return Mates::default();
         }
         // `a` attend son 2e champ ; `next` est un 2e champ (`None` : parité non lue).
         let before = of_field
@@ -836,32 +944,30 @@ impl Gate {
         // `next` peut être le 2e champ de `a` : l'écart le dit.
         let pair = before && after != Some(false) && span.missing(steps, 0) == Missing::None;
         if pair || (before && after == Some(true) && span.broken) {
-            return (Mates::default(), true);
+            return Mates::default();
         }
         let after = after.unwrap_or_else(
             || matches!(span.missing(steps, u32::from(before)), Missing::Exactly(n) if n % 2 == 1),
         );
-        (Mates { before, after }, true)
+        Mates { before, after }
     }
 
     /// (PTS, DTS) des `n` images perdues, une fois sûr qu'aucune AU à venir n'a un PTS parmi les leurs ;
     /// `None` : attendre. PTS inconnus si la grille ne les donne pas.
-    #[allow(clippy::too_many_arguments)] // les parties d'un même jugement
     fn stamps(
         &self,
         (a, next): (&ResolvedAu, &ResolvedAu),
         span: &Span,
         mates: Mates,
-        fields: bool,
         steps: &[i64],
         n: u32,
         rest: Rest,
     ) -> Option<Vec<(Option<u64>, Option<u64>)>> {
-        let per = if fields { 2 } else { 1 };
+        let per = i64::from(span.per);
         // Tout est relatif au DTS de l'image datée d'avant.
         let base = span.from.dts;
-        let total = i64::from(span.known + mates.count()) + i64::from(n) * per + 1;
-        let first = i64::from(span.since) + 1 + i64::from(mates.before);
+        let total = i64::from(span.known + mates.count()) + i64::from(n) * per;
+        let first = i64::from(span.upto) + i64::from(mates.before);
         let dts = |k: i64| span.interval * (first + k * per) / total;
         let step = (2 * span.interval * per + total) / (2 * total);
         let last = dts(i64::from(n) - 1);
@@ -973,6 +1079,7 @@ fn entries(
         last_packet: packet,
         offset,
         first_of: None,
+        soft: false,
     };
     let mut out: Vec<LostPicture> = counts
         .iter()
@@ -1006,6 +1113,10 @@ mod tests {
     use super::*;
     use ma_core::CountDoubt::{ClockBreak, UnequalDurations, VariableRate};
     use ma_trace::covers;
+
+    fn missing(steps: &[i64], interval: i64, known: u32, broken: bool) -> Missing {
+        missing_per(1, steps, interval, known, broken)
+    }
 
     #[covers("LOST.PIC.03")]
     #[test]

@@ -30,11 +30,11 @@ ts-picture-missing = Paquets perdus sur le PID { $pid } : { $count ->
        *[other] { $count } images manquent, placées d'après les images voisines
     }.
 ts-picture-missing-about = Longue perte sur le PID { $pid } : environ { $count } images manquent, montrées par une seule case. Les numéros des images suivantes sont approximatifs.
-ts-picture-missing-unknown = Perte sur le PID { $pid }, nombre d'images manquantes inconnu : { $why ->
-        [clock_break] l'horloge du flux change à cet endroit
-        [variable_rate] la cadence des images voisines n'est pas régulière
-        [unequal_durations] les images n'ont pas toutes la même durée, plusieurs nombres sont possibles
-       *[several_losses] plusieurs pertes se suivent entre deux images horodatées
+ts-picture-missing-unknown = { $why ->
+        [clock_break] Rupture sur le PID { $pid } : le compteur et l'horloge changent ici (perte, ou fichiers mis bout à bout), nombre d'images manquantes inconnu
+        [variable_rate] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : la cadence des images voisines n'est pas régulière
+        [unequal_durations] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : les images n'ont pas toutes la même durée, plusieurs nombres sont possibles
+       *[several_losses] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : plusieurs pertes se suivent entre deux images horodatées
     }. Les numéros des images suivantes sont approximatifs.
 ts-picture-start-lost = Début d'image perdu sur le PID { $pid } : { $bytes ->
         [0] aucun octet reçu
