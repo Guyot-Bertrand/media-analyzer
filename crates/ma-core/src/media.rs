@@ -87,6 +87,14 @@ pub struct FrameEntry {
     pub start_lost: bool,
 }
 
+impl FrameEntry {
+    /// Un décodage peut commencer à cette image : [`RapKind::is_start`], et son début est lu.
+    #[must_use]
+    pub fn is_start(&self) -> bool {
+        self.rap.is_start() && !self.start_lost
+    }
+}
+
 impl std::fmt::Debug for FrameEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut d = f.debug_struct("FrameEntry");

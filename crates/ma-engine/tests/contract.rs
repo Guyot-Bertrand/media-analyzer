@@ -357,6 +357,7 @@ fn each_reason_has_its_own_catalogued_message() {
             NotDecodableReason::LeadingOfFirstRap,
             NotDecodableReason::BrokenLink,
             NotDecodableReason::OutOfRange,
+            NotDecodableReason::StartLost,
         ]
         .map(|reason| ApiError::NotDecodable { reason }),
     )

@@ -409,6 +409,7 @@ api-not-decodable-before-first-rap = Picture not decodable: it precedes the firs
 api-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
 api-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
 api-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
+api-not-decodable-start-lost = Picture not decodable: its start is lost, and what remains cannot be decoded.
 
 # Picture decoding (ma-engine)
 decode-failed = The decoder could not render the picture.

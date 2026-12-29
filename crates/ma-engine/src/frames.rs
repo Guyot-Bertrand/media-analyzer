@@ -18,7 +18,9 @@
 //!   abandonnée) : la recherche en avant va jusqu'à la fin de la partie publiée. `first` qui
 //!   n'est pas une image (`None`, `Unknown`) : toutes les cibles valent `first`. Chaque recherche
 //!   lit au plus `MAX_NAV_SCAN` entrées, puis rend `Unknown`. `last_nav_scan` rend la plus
-//!   longue marche ou recherche du dernier calcul.
+//!   longue marche ou recherche du dernier calcul. En mode « Toutes », `prev` et `next` vont aussi
+//!   jusqu'aux images au début perdu d'avant `first` ou d'après `last`, dans la même limite : sans
+//!   cela, l'image coupée par le début d'une capture ne serait jamais atteinte pas à pas.
 //! - **Fenêtre** : au plus [`MAX_WINDOW`] images du mode à partir de `from`, au plus
 //!   `MAX_NAV_SCAN` images parcourues. `decodable` suit `start_for` sans l'appeler par image : une
 //!   seule marche arrière bornée au début de la fenêtre relève les RAP qui précèdent sa 1re image
@@ -230,24 +232,31 @@ pub(crate) fn targets(
         NavTarget::Frame { pres_idx } => pres_idx,
         _ => published.saturating_sub(1),
     };
-    let back = |pred: &dyn Fn(&FrameEntry) -> bool| {
+    let back = |(lo, hi): (u32, u32), pred: &dyn Fn(&FrameEntry) -> bool| {
         let end = from.min(hi.saturating_add(1));
-        scan(src, (first..end).rev(), pred, NavTarget::None)
+        scan(src, (lo..end).rev(), pred, NavTarget::None)
     };
-    let forward = |pred: &dyn Fn(&FrameEntry) -> bool| {
-        let start = from.saturating_add(1).max(first);
+    let forward = |(lo, hi): (u32, u32), pred: &dyn Fn(&FrameEntry) -> bool| {
+        let start = from.saturating_add(1).max(lo);
         scan(src, start..=hi, pred, beyond)
     };
-    let of_mode = |e: &FrameEntry| in_mode(mode, e);
+    let ends_only = (first, hi);
+    // Hors des bouts décodables, le mode « Toutes » ne prend que les images au début perdu.
+    let reach = match mode {
+        NavMode::All => (0, published.saturating_sub(1)),
+        NavMode::Rap | NavMode::Intra => ends_only,
+    };
+    let of_mode =
+        |e: &FrameEntry| in_mode(mode, e) && ((first..=hi).contains(&e.pres_idx) || e.start_lost);
     let t = NavTargets {
         video,
         pres_idx: from,
         mode,
         first: ends.first,
-        prev_intra: back(&is_intra),
-        prev: back(&of_mode),
-        next: forward(&of_mode),
-        next_intra: forward(&is_intra),
+        prev_intra: back(ends_only, &is_intra),
+        prev: back(reach, &of_mode),
+        next: forward(reach, &of_mode),
+        next_intra: forward(ends_only, &is_intra),
         last: ends.last,
     };
     (t, ends)
@@ -321,7 +330,7 @@ impl<'a> Raps<'a> {
         for d in (0..=d0).rev().take(MAX_NAV_SCAN as usize) {
             low = d;
             let Some(e) = src.entry(d) else { continue };
-            if e.rap.is_start() {
+            if e.is_start() {
                 known.push(e);
                 if known.len() >= 2 && stops_walk(&e, &known[known.len() - 2]) {
                     break;
@@ -341,7 +350,7 @@ impl<'a> Raps<'a> {
     fn extend_to(&mut self, d: u32) {
         while self.frontier <= d {
             if let Some(e) = self.src.entry(self.frontier)
-                && e.rap.is_start()
+                && e.is_start()
             {
                 self.known.push(e);
             }
@@ -352,6 +361,9 @@ impl<'a> Raps<'a> {
     /// Même réponse que `start_for(src, e.decode_idx).is_ok()`, sur les RAP relevés : faux
     /// quand ils ne suffisent pas (marche arrière arrêtée par son budget).
     fn decodable(&mut self, e: &FrameEntry) -> bool {
+        if e.start_lost {
+            return false;
+        }
         let d = e.decode_idx;
         // Sous `low`, les RAP ne sont pas relevés : faux. Une image de la fenêtre n'y tombe que si
         // la marche arrière a épuisé son budget, ou si son entrée précède celle de la 1re image
@@ -652,17 +664,89 @@ mod tests {
                 ),
             ],
         );
-        for from in 0..s.len() {
-            let mut raps = Raps::new(&s, s.decode_idx_of(from).unwrap());
-            for p in from..s.len() {
-                let e = entry_at(&s, p).unwrap();
-                assert_eq!(
-                    raps.decodable(&e),
-                    start_for(&s, e.decode_idx).is_ok(),
-                    "depuis {from}, image {p}"
-                );
+        // Débuts perdus : une P, la 1re image, un point de reprise, et une IDR restée marquée point
+        // d'accès (champ seul lu).
+        let lost = s
+            .clone()
+            .with_start_lost(10)
+            .with_start_lost(20)
+            .with_start_lost(50);
+        let marked = (0..s.len()).filter_map(|d| s.entry(d)).map(|mut e| {
+            e.start_lost = [0, 45].contains(&e.decode_idx);
+            e
+        });
+        let marked = FakeSource::from_entries(Codec::H264, marked.collect());
+        for s in [s, lost, marked] {
+            for from in 0..s.len() {
+                let mut raps = Raps::new(&s, s.decode_idx_of(from).unwrap());
+                for p in from..s.len() {
+                    let e = entry_at(&s, p).unwrap();
+                    assert_eq!(
+                        raps.decodable(&e),
+                        start_for(&s, e.decode_idx).is_ok(),
+                        "depuis {from}, image {p}"
+                    );
+                }
             }
         }
+    }
+
+    fn in_all(s: &FakeSource, complete: bool, from: u32) -> (NavTarget, NavTarget) {
+        let n = nav(s, complete, NavMode::All, from);
+        (n.prev, n.next)
+    }
+
+    /// Une image au début perdu avant la première décodable, ou après la dernière, est atteinte pas à
+    /// pas en mode « Toutes » ; les autres images indécodables des bouts restent sautées.
+    #[ma_trace::covers("LOST.UI.01")]
+    #[test]
+    fn prev_reaches_the_lost_head() {
+        // Tête perdue (0), 3 P sans point d'accès, puis des GOP fermés ; la dernière image est perdue.
+        let s = FakeSource::starting_mid_gop(2, 10, 0, 4)
+            .with_start_lost(0)
+            .with_start_lost(23);
+        let n = nav(&s, true, NavMode::All, 4);
+        assert_eq!((n.first, n.last), (frame(4), frame(22)));
+        assert_eq!((n.prev, n.next), (frame(0), frame(5)));
+        assert_eq!(in_all(&s, true, 0), (NavTarget::None, frame(4)));
+        assert_eq!(in_all(&s, true, 2), (frame(0), frame(4)));
+        assert_eq!(in_all(&s, true, 22), (frame(21), frame(23)));
+        assert_eq!(in_all(&s, true, 23), (frame(22), NavTarget::None));
+        assert_eq!(in_all(&s, true, u32::MAX).0, frame(23));
+        assert_eq!(in_all(&s, false, 23).1, NavTarget::Unknown);
+        for mode in [NavMode::Rap, NavMode::Intra] {
+            let n = nav(&s, true, mode, 4);
+            assert_eq!((n.prev, n.prev_intra), (NavTarget::None, NavTarget::None));
+            let n = nav(&s, true, mode, 22);
+            assert_eq!((n.next, n.next_intra), (NavTarget::None, NavTarget::None));
+        }
+        // Les boutons I ne la prennent dans aucun mode.
+        assert_eq!(n.prev_intra, NavTarget::None);
+        // Deux images perdues en tête : l'une après l'autre.
+        let s = FakeSource::starting_mid_gop(2, 10, 0, 4)
+            .with_start_lost(0)
+            .with_start_lost(1);
+        assert_eq!(in_all(&s, true, 4).0, frame(1));
+        assert_eq!(in_all(&s, true, 1), (frame(0), frame(4)));
+        assert_eq!(in_all(&s, true, 0).1, frame(1));
+        // Sans perte, les bouts ne changent pas.
+        let s = FakeSource::starting_mid_gop(2, 10, 0, 4);
+        assert_eq!(in_all(&s, true, 4).0, NavTarget::None);
+        assert_eq!(in_all(&s, true, u32::MAX).0, frame(23));
+    }
+
+    #[ma_trace::covers("LOST.UI.01")]
+    #[test]
+    fn goto_reaches_it() {
+        let s = FakeSource::starting_mid_gop(2, 10, 0, 4)
+            .with_start_lost(0)
+            .with_start_lost(12);
+        for p in [0, 12] {
+            assert_eq!(goto(&s, true, p), frame(p));
+        }
+        // Au milieu du flux, elle est entre deux images décodables.
+        assert_eq!(in_all(&s, true, 11).1, frame(12));
+        assert_eq!(in_all(&s, true, 13).0, frame(12));
     }
 
     #[test]
@@ -678,6 +762,10 @@ mod tests {
             FakeSource::starting_mid_gop(0, 10, 2, 5),
             // Changement de codec au milieu d'un GOP : images sans départ jusqu'au suivant.
             FakeSource::open_gops(4, 8, 2).with_codec_change(12, Codec::H264),
+            FakeSource::open_gops(4, 8, 2)
+                .with_start_lost(0)
+                .with_start_lost(9)
+                .with_start_lost(16),
         ];
         for s in &sources {
             for from in 0..s.len() {

@@ -63,6 +63,7 @@ err-not-decodable-before-first-rap = Picture not decodable: it precedes the firs
 err-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
 err-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
 err-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
+err-not-decodable-start-lost = Picture not decodable: its start is lost, and what remains cannot be decoded.
 err-not-decodable-other = Picture not decodable.
 err-decode = The decoder could not render this picture.
 err-unsupported-empty-file = The file is empty: nothing to analyze.

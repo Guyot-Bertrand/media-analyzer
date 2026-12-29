@@ -107,6 +107,8 @@ pub enum NotDecodableReason {
     BrokenLink,
     /// Numéro d'image hors du fichier.
     OutOfRange,
+    /// Le début de l'image est perdu : il n'y a rien à décoder.
+    StartLost,
 }
 
 /// Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
@@ -373,6 +375,7 @@ impl ApiError {
                 }
                 NotDecodableReason::BrokenLink => messages::API_NOT_DECODABLE_BROKEN_LINK,
                 NotDecodableReason::OutOfRange => messages::API_NOT_DECODABLE_OUT_OF_RANGE,
+                NotDecodableReason::StartLost => messages::API_NOT_DECODABLE_START_LOST,
             }),
             Self::Unsupported { reason } => MsgRef::plain(match reason {
                 UnsupportedReason::EmptyFile => messages::API_UNSUPPORTED_EMPTY_FILE,

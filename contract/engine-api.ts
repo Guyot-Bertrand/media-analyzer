@@ -288,7 +288,7 @@ export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no
 /**
  * Raison d'un `ApiError::NotDecodable`.
  */
-export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range";
+export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range" | "start_lost";
 
 /**
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en

@@ -171,6 +171,7 @@ use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::structure::{EsInfo, StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
+use crate::taint::{Harm, Picture, Taint};
 use crate::tracks::Units;
 
 const SUB_FAMILY: &str = "index";
@@ -268,8 +269,8 @@ pub struct AuInfo {
     pub dts_estimated: Option<i64>,
     /// D'autres images peuvent en dépendre ([`AuMeta::reference`], d'un des champs).
     pub reference: bool,
-    /// `decode_idx` de l'image perdue ou abîmée dont celle-ci dépend ; `None` aussi pour une entrée
-    /// au début perdu.
+    /// `decode_idx` de la première image perdue ou abîmée dont celle-ci dépend, depuis le point d'accès
+    /// d'où elle se décode ; `None` aussi pour une entrée au début perdu.
     pub depends_on: Option<u32>,
 }
 
@@ -2328,6 +2329,8 @@ struct EntryBuilder {
     skipped: Vec<u64>,
     /// Offset du dernier paquet de la dernière access unit reçue ou écartée.
     last_end_offset: u64,
+    /// Images perdues ou abîmées dont dépendent les suivantes.
+    taint: Taint,
 }
 
 impl EntryBuilder {
@@ -2378,6 +2381,7 @@ impl EntryBuilder {
             events: SyntaxEvents::new(codec, u32::from(pid), Some(pid)),
             skipped: Vec::new(),
             last_end_offset: 0,
+            taint: Taint::default(),
         }
     }
 
@@ -3524,6 +3528,28 @@ impl EntryBuilder {
         out
     }
 
+    /// Écrit dans `rec` l'image perdue ou abîmée dont elle dépend ([`AuInfo::depends_on`]).
+    fn depend(&mut self, rec: &mut Record, decode_idx: u32) {
+        // HEVC : une image dite non référence peut servir aux sous-couches supérieures.
+        let used = rec.origins & ORIGIN_REFERENCE != 0 || self.codec == Codec::Hevc;
+        let harm = match rec.integrity() {
+            Integrity::StartLost(_) => Harm::StartLost,
+            Integrity::Damaged if used => Harm::Damaged,
+            Integrity::Damaged | Integrity::Whole => Harm::None,
+        };
+        let cause = self.taint.follow(&Picture {
+            decode_idx,
+            pres_idx: rec.pres_idx,
+            rap: rec.rap_kind(),
+            leading: rec.leading,
+            harm,
+        });
+        // Le détail d'un début perdu est son compte.
+        if harm != Harm::StartLost {
+            rec.detail = cause.map_or(0, |c| c.saturating_add(1));
+        }
+    }
+
     /// Publie les `k` premières entrées en attente : rang de présentation par (segment, PTS du
     /// flux), lot forcé compris (R23), puis PTS de l'index dans cet ordre (R20).
     fn take(&mut self, k: usize) -> Option<Batch> {
@@ -3563,6 +3589,10 @@ impl EntryBuilder {
                     until.saturating_sub(pres)
                 };
             }
+        }
+        // Rangs et fenêtres de reprise sont fixés : les dépendances se lisent en ordre de décodage.
+        for (e, decode_idx) in batch.iter_mut().zip(base..) {
+            self.depend(&mut e.rec, decode_idx);
         }
         let bytes = batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
         // Toute entrée publiée a été décidée (coupe de `cuts`) : ses octets y sont comptés.

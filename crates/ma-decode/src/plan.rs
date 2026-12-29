@@ -13,6 +13,8 @@ pub enum NotDecodable {
     BrokenLink,
     #[error("numéro d'image hors du fichier")]
     OutOfRange,
+    #[error("le début de l'image est perdu")]
+    StartLost,
 }
 
 /// Dernier RAP d'index de décodage au plus égal à `from` (recherche arrière linéaire : elle
@@ -24,7 +26,7 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<Frame
         .rev()
         .take_while(|&i| src.codec_at(i) == codec)
         .filter_map(|i| src.entry(i))
-        .find(|e| e.rap.is_start())
+        .find(FrameEntry::is_start)
 }
 
 /// `decode_idx` à partir duquel décoder pour obtenir l'image `decode_idx`.
@@ -35,16 +37,22 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<Frame
 /// RAP le plus proche est un `Bla` (lien rompu) n'est pas décodable : le RAP précédent a été
 /// remplacé par un raccordement. Un point de reprise HEVC approché ([`RapKind::is_start`] faux)
 /// n'est pas un RAP ici, comme dans tout ce module. Un changement de codec
-/// ([`AuSource::codec_at`]) vaut un début de source : aucun départ avant lui.
+/// ([`AuSource::codec_at`]) vaut un début de source : aucun départ avant lui. Une image au début
+/// perdu n'est jamais un départ ([`FrameEntry::is_start`]) ; celles qui en dépendent restent
+/// essayées : c'est le décodeur qui dit s'il les rend.
 ///
 /// # Errors
-/// `OutOfRange` si `decode_idx` n'est pas dans la source ; `BeforeFirstRap` si aucun RAP ne
+/// `OutOfRange` si `decode_idx` n'est pas dans la source ; `StartLost` si le début de la cible est
+/// perdu ; `BeforeFirstRap` si aucun RAP ne
 /// précède la cible ; `LeadingOfFirstRap` si la cible a besoin d'un RAP antérieur au premier
 /// (image `Skippable` ou en reprise du premier RAP) ; `BrokenLink` pour une image `Skippable`
 /// d'un `Bla`, ou de la fenêtre d'une reprise à `broken_link`. Une fenêtre non résolue
 /// (`pres_span == u32::MAX`) n'est jamais un départ suffisant : on recule.
 pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodable> {
     let target = src.entry(decode_idx).ok_or(NotDecodable::OutOfRange)?;
+    if target.start_lost {
+        return Err(NotDecodable::StartLost);
+    }
     let codec = src.codec_at(decode_idx);
     let mut from = decode_idx;
     let mut nearest = true;
@@ -91,7 +99,7 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
 
 /// `decode_idx` du premier RAP (ordre de décodage) ; aucune image avant lui n'est décodable.
 fn first_rap(src: &dyn AuSource) -> Option<u32> {
-    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.rap.is_start()))
+    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.is_start()))
 }
 
 /// Image `pres_idx` décodable ([`start_for`] l'accepte), sachant le premier RAP `rap` : une image
@@ -143,7 +151,7 @@ fn rap_at_or_before_within(
             break;
         }
         if let Some(e) = entry_within(src, i, budget)?
-            && e.rap.is_start()
+            && e.is_start()
         {
             return Ok(Some(e));
         }
@@ -159,6 +167,9 @@ fn start_for_bounded(
     let Some(target) = entry_within(src, decode_idx, budget)? else {
         return Ok(Err(NotDecodable::OutOfRange));
     };
+    if target.start_lost {
+        return Ok(Err(NotDecodable::StartLost));
+    }
     let codec = src.codec_at(decode_idx);
     let mut from = decode_idx;
     let mut nearest = true;
@@ -220,7 +231,7 @@ pub fn start_for_within(
 /// `Exhausted` si le budget s'épuise avant la réponse.
 pub fn first_rap_within(src: &dyn AuSource, budget: &mut u32) -> Result<Option<u32>, Exhausted> {
     for d in 0..src.len() {
-        if entry_within(src, d, budget)?.is_some_and(|e| e.rap.is_start()) {
+        if entry_within(src, d, budget)?.is_some_and(|e| e.is_start()) {
             return Ok(Some(d));
         }
     }
@@ -587,6 +598,10 @@ mod tests {
             FakeSource::recovery(3, 10, 4),
             FakeSource::starting_mid_gop(0, 10, 2, 5),
             FakeSource::closed_gops(0, 4, 0),
+            FakeSource::open_gops(3, 8, 2)
+                .with_start_lost(0)
+                .with_start_lost(23),
+            lost_access(&FakeSource::recovery(3, 10, 4), 10),
         ]
     }
 
@@ -634,6 +649,52 @@ mod tests {
         assert_eq!(first_rap_within(&s, &mut budget), Err(Exhausted));
         let mut budget = 9;
         assert_eq!(first_rap_within(&s, &mut budget), Ok(Some(8)));
+    }
+
+    /// Une image au début perdu n'est pas décodable et n'est jamais un départ ; celles qui en
+    /// dépendent restent essayées.
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn lost_picture_is_not_decodable() {
+        let both = |s: &FakeSource, d| {
+            let r = start_for(s, d);
+            assert_eq!(start_for_within(s, d, &mut 1_000), Some(r), "image {d}");
+            r
+        };
+        // P du 2e GOP perdue : elle seule est refusée.
+        let s = FakeSource::closed_gops(3, 10, 2).with_start_lost(11);
+        assert_eq!(both(&s, 11), Err(NotDecodable::StartLost));
+        for d in (0..30).filter(|&d| d != 11) {
+            assert_eq!(both(&s, d), Ok(d / 10 * 10), "image {d}");
+        }
+        // IDR du 2e GOP perdue : ses P partent de l'IDR d'avant.
+        let s = FakeSource::closed_gops(3, 10, 2).with_start_lost(10);
+        assert_eq!(both(&s, 10), Err(NotDecodable::StartLost));
+        assert_eq!((both(&s, 11), both(&s, 21)), (Ok(0), Ok(20)));
+        // En tête, avant tout point d'accès : c'est sa perte qui est dite.
+        let s = FakeSource::starting_mid_gop(2, 10, 2, 4).with_start_lost(0);
+        assert_eq!(both(&s, 0), Err(NotDecodable::StartLost));
+        assert_eq!(both(&s, 1), Err(NotDecodable::BeforeFirstRap));
+        assert_eq!(
+            (first_decodable(&s), last_decodable(&s)),
+            (Some(4), Some(23))
+        );
+        // Champ seul lu d'un point d'accès : marqué point d'accès, mais jamais un départ.
+        let s = lost_access(&FakeSource::closed_gops(3, 10, 2), 0);
+        assert_eq!(both(&s, 5), Err(NotDecodable::BeforeFirstRap));
+        assert_eq!(first_rap_within(&s, &mut 1_000), Ok(Some(10)));
+        assert_eq!(first_decodable(&s), Some(10));
+        let s = lost_access(&FakeSource::closed_gops(3, 10, 2), 10);
+        assert_eq!(both(&s, 15), Ok(0));
+    }
+
+    /// `s` dont le point d'accès `d` a son début perdu et reste marqué point d'accès.
+    fn lost_access(s: &FakeSource, d: u32) -> FakeSource {
+        let entries = (0..s.len()).filter_map(|i| s.entry(i)).map(|mut e| {
+            e.start_lost = e.decode_idx == d;
+            e
+        });
+        FakeSource::from_entries(s.codec(), entries.collect())
     }
 
     #[test]

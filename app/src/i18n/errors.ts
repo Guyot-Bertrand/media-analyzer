@@ -54,6 +54,7 @@ const NOT_DECODABLE = {
   leading_of_first_rap: "err-not-decodable-leading-of-first-rap",
   broken_link: "err-not-decodable-broken-link",
   out_of_range: "err-not-decodable-out-of-range",
+  start_lost: "err-not-decodable-start-lost",
 } as const satisfies Record<NotDecodableReason, string>;
 
 const UNSUPPORTED = {

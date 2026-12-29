@@ -657,6 +657,7 @@ fn not_decodable(r: NotDecodable) -> NotDecodableReason {
         NotDecodable::LeadingOfFirstRap => NotDecodableReason::LeadingOfFirstRap,
         NotDecodable::BrokenLink => NotDecodableReason::BrokenLink,
         NotDecodable::OutOfRange => NotDecodableReason::OutOfRange,
+        NotDecodable::StartLost => NotDecodableReason::StartLost,
     }
 }
 

@@ -178,6 +178,11 @@ pub(crate) const API_NOT_DECODABLE_OUT_OF_RANGE: MsgDef = MsgDef {
     id: "api-not-decodable-out-of-range",
     params: &[],
 };
+/// Image non décodable : son début est perdu.
+pub(crate) const API_NOT_DECODABLE_START_LOST: MsgDef = MsgDef {
+    id: "api-not-decodable-start-lost",
+    params: &[],
+};
 /// Écriture conditionnelle des réglages refusée : ils ont changé depuis leur lecture.
 pub(crate) const API_SETTINGS_CHANGED: MsgDef = MsgDef {
     id: "api-settings-changed",
@@ -1292,6 +1297,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_NOT_DECODABLE_LEADING_OF_FIRST_RAP,
     API_NOT_DECODABLE_BROKEN_LINK,
     API_NOT_DECODABLE_OUT_OF_RANGE,
+    API_NOT_DECODABLE_START_LOST,
     DECODE_FAILED,
     DECODE_AMBIGUOUS,
     DECODE_FALLBACK,

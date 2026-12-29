@@ -2238,3 +2238,181 @@ fn publish_period_keeps_the_head() {
         }
     }
 }
+
+/// Image dont chacune dépend (`depends_on`).
+fn causes(got: &[Got]) -> Vec<Option<usize>> {
+    got.iter()
+        .map(|g| g.au.depends_on.map(|d| d as usize))
+        .collect()
+}
+
+/// `cause` pour les images de décodage `images`, sauf celles au début perdu ; rien pour les autres.
+fn tainted(got: &[Got], images: impl Fn(usize) -> bool, cause: usize) -> Vec<Option<usize>> {
+    (0..got.len())
+        .map(|i| (images(i) && got[i].start_lost().is_none()).then_some(cause))
+        .collect()
+}
+
+/// 1re image de `kind` à partir de `from`.
+fn next_of(map: &[SourcePicture], kind: char, from: usize) -> usize {
+    (from..map.len()).find(|&i| map[i].kind == kind).unwrap()
+}
+
+/// `ts` sans un paquet du milieu de l'image `k`, qui n'est donc qu'abîmée.
+fn damaged_in(ts: &[u8], map: &[SourcePicture], k: usize) -> Vec<Got> {
+    let gone = middles(ts, &map[k]);
+    let (_, got, _) = indexed(amputated(ts, &gone[..1]));
+    let damaged: Vec<usize> = (0..got.len()).filter(|&i| got[i].au.damaged).collect();
+    assert_eq!((got.len(), damaged), (map.len(), vec![k]));
+    assert_eq!(got[k].start_lost(), None);
+    got
+}
+
+#[covers("LOST.UI.02")]
+#[test]
+fn healthy_pictures_depend_on_nothing() {
+    for name in BASES {
+        let (_, got, _) = indexed(load(name));
+        assert!(causes(&got).iter().all(Option::is_none), "{name}");
+    }
+}
+
+/// I perdue : toutes les P jusqu'à l'I suivante, exclue, la nomment.
+#[covers("LOST.UI.02")]
+#[test]
+fn taint_runs_to_the_next_access() {
+    let plain = load("h264_720p_nob");
+    let split = split_heads(&plain, VIDEO_PID);
+    for (ts, what) in [(&split, "début de tranche"), (&plain, "début de PES")] {
+        let map = picture_map(ts, VIDEO_PID);
+        let k = next_of(&map, 'I', 1);
+        let next = next_of(&map, 'I', k + 1);
+        let p = &map[k];
+        let slice = p.packets.iter().position(|&n| n == p.first_slice).unwrap();
+        let from = usize::from(slice > 0);
+        let gone = &p.packets[from..=slice.max(from)];
+        let (_, got, _) = indexed(amputated(ts, gone));
+        assert_eq!(lost(&got), [k], "{what}");
+        assert_ne!(got[next].entry.rap, RapKind::None);
+        let want = tainted(&got, |i| i > k && i < next, k);
+        assert_eq!(causes(&got), want, "{what}");
+        // Une autre perte du même GOP ne change pas la cause.
+        let two = [gone, &middles(ts, &map[k + 3])[..1]].concat();
+        let (_, got, _) = indexed(drop_packets(ts, &two));
+        assert!(got[k + 3].au.damaged && lost(&got) == [k]);
+        assert_eq!(causes(&got), want, "{what}");
+    }
+}
+
+/// Capture commencée dans une image : elle est la cause des images d'avant le premier point d'accès.
+#[covers("LOST.UI.02")]
+#[test]
+fn capture_start_taints_to_the_first_access() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let k = next_of(&map, 'I', 1) + 4;
+    let next = next_of(&map, 'I', k) - k;
+    let p = &map[k].packets;
+    let (_, got, _) = indexed(cut_before(&ts, p[p.len() / 2]));
+    assert_eq!(lost(&got), [0]);
+    assert_eq!(causes(&got), tainted(&got, |i| i > 0 && i < next, 0));
+}
+
+/// GOP ouvert : les images de tête du point d'accès suivant gardent la cause d'avant lui ; une
+/// image de tête abîmée ne touche que les têtes suivantes.
+#[covers("LOST.UI.02")]
+#[test]
+fn leading_pictures_keep_the_old_cause() {
+    let mut most = 0;
+    for name in [
+        "hevc_720p_open_gop",
+        "mpeg2_576i_open",
+        "h264_720p_recovery",
+    ] {
+        let ts = split_heads(&load(name), VIDEO_PID);
+        let map = picture_map(&ts, VIDEO_PID);
+        let accesses: Vec<usize> = (1..map.len()).filter(|&i| map[i].kind == 'I').collect();
+        let heads_of = |i: usize| -> Vec<usize> {
+            (i + 1..map.len())
+                .take_while(|&h| map[h].pres < map[i].pres)
+                .collect()
+        };
+        // Le point d'accès qui a le plus d'images de tête, et la 1re P du GOP d'avant.
+        let next = accesses[1..]
+            .iter()
+            .copied()
+            .max_by_key(|&i| (heads_of(i).len(), map.len() - i))
+            .unwrap();
+        let heads = heads_of(next);
+        assert!(!heads.is_empty(), "{name}");
+        most = most.max(heads.len());
+        let before = accesses.iter().rfind(|&&i| i < next).unwrap();
+        let k = next_of(&map, 'P', *before);
+        assert!(k < next, "{name}");
+        let p = &map[k];
+        let slice = p.packets.iter().position(|&n| n == p.first_slice).unwrap();
+        let (_, got, _) = indexed(amputated(&ts, &p.packets[1..=slice]));
+        assert_eq!(lost(&got), [k], "{name}");
+        for &h in &heads {
+            assert_eq!(got[h].entry.leading, Leading::Skippable, "{name}");
+        }
+        let touched = |i: usize| (i > k && i < next) || heads.contains(&i);
+        assert_eq!(causes(&got), tainted(&got, touched, k), "{name}");
+
+        let got = damaged_in(&ts, &map, heads[0]);
+        let harmful = map[heads[0]].reference || name.starts_with("hevc");
+        let after = |i: usize| harmful && heads[1..].contains(&i);
+        assert_eq!(causes(&got), tainted(&got, after, heads[0]), "{name}");
+    }
+    assert!(most >= 2);
+}
+
+/// Rafraîchissement progressif : points de reprise 25, 50 et 75, fenêtres de 24 images. La marque
+/// s'arrête où la reprise est complète ; un point approché n'arrête rien.
+#[covers("LOST.UI.02")]
+#[test]
+fn intra_refresh_clears_at_recovery_end() {
+    for (name, k, clean) in [
+        ("h264_360p_intra_refresh", 10, 49),
+        ("h264_360p_intra_refresh", 30, 74),
+        ("hevc_recovery", 10, 100),
+    ] {
+        let ts = split_heads(&load(name), VIDEO_PID);
+        let map = picture_map(&ts, VIDEO_PID);
+        assert_eq!(map.len(), 100);
+        let p = &map[k];
+        let slice = p.packets.iter().position(|&n| n == p.first_slice).unwrap();
+        let (_, got, _) = indexed(amputated(&ts, &p.packets[1..=slice]));
+        assert_eq!(lost(&got), [k], "{name}");
+        let want = tainted(&got, |i| i > k && i < clean, k);
+        assert_eq!(causes(&got), want, "{name}, image {k}");
+    }
+}
+
+/// B abîmée dont aucune image ne dépend : aucune marque. Une P abîmée en laisse une, comme toute image
+/// HEVC, dont le rôle ne se lit pas à coup sûr.
+#[covers("LOST.UI.02")]
+#[test]
+fn lost_non_reference_b_taints_nothing() {
+    for (name, kind, reference) in [
+        ("h264_720p_closed", 'B', false),
+        ("h264_720p_closed", 'P', true),
+        ("mpeg2_576i_closed", 'B', false),
+        ("hevc_720p_main10", 'B', false),
+    ] {
+        let ts = load(name);
+        let map = picture_map(&ts, VIDEO_PID);
+        let i1 = next_of(&map, 'I', 1);
+        let next = next_of(&map, 'I', i1 + 1);
+        let k = (i1..next - 1)
+            .find(|&i| {
+                (map[i].kind, map[i].reference) == (kind, reference)
+                    && !middles(&ts, &map[i]).is_empty()
+            })
+            .unwrap_or_else(|| panic!("{name} : aucune {kind}"));
+        let got = damaged_in(&ts, &map, k);
+        let harmful = reference || name.starts_with("hevc");
+        let want = tainted(&got, |i| harmful && i > k && i < next, k);
+        assert_eq!(causes(&got), want, "{name}, {kind} {k}");
+    }
+}

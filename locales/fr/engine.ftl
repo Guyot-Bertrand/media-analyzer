@@ -54,7 +54,7 @@ ts-picture-missing-unknown = { $why ->
         [unequal_durations] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : les images n'ont pas toutes la même durée, plusieurs nombres sont possibles
        *[several_losses] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : plusieurs pertes se suivent entre deux images horodatées
     }. Les numéros des images suivantes sont approximatifs.
-ts-picture-start-lost = Début d'image perdu sur le PID { $pid } : { $bytes ->
+ts-picture-start-lost = Début d'image perdu sur le PID { $pid } : { $bytes ->
         [0] aucun octet reçu
         [one] { $bytes } octet reçu
        *[other] { $bytes } octets reçus
@@ -409,6 +409,7 @@ api-not-decodable-before-first-rap = Image non décodable : elle précède le p
 api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
 api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
 api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
+api-not-decodable-start-lost = Image non décodable : son début est perdu, il ne reste pas de quoi la décoder.
 
 # Décodage des images (ma-engine)
 decode-failed = Le décodeur n'a pas pu rendre l'image.

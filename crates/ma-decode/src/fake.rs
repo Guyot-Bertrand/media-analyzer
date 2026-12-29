@@ -273,6 +273,21 @@ impl FakeSource {
         self
     }
 
+    /// Donne à l'image `decode_idx` un début perdu, comme l'indexeur : ni type, ni point d'accès, ni
+    /// rôle d'image de tête. Lire son AU est une erreur.
+    ///
+    /// # Panics
+    /// Si l'image est hors de la source.
+    #[must_use]
+    pub fn with_start_lost(mut self, decode_idx: u32) -> FakeSource {
+        let e = &mut self.entries[decode_idx as usize];
+        e.picture = PictureType::Unknown;
+        e.rap = RapKind::None;
+        e.leading = Leading::None;
+        e.start_lost = true;
+        self
+    }
+
     #[must_use]
     pub fn is_corrupt(&self, decode_idx: u32) -> bool {
         self.corrupt.contains(&decode_idx)
@@ -320,6 +335,12 @@ impl AuSource for FakeSource {
                 detail: "AU hors limites".into(),
             });
         }
+        if self.entries[decode_idx as usize].start_lost {
+            return Err(AuReadError::Other {
+                kind: io::ErrorKind::InvalidData,
+                detail: "AU au début perdu".into(),
+            });
+        }
         buf.clear();
         buf.extend_from_slice(&decode_idx.to_le_bytes());
         Ok(())
@@ -358,11 +379,16 @@ pub struct FakeFactory {
     /// L'erreur `InvalidData` d'une AU corrompue est renvoyée par le `receive` suivant au lieu de
     /// `send` (erreur différée, comme avec les threads d'images de libavcodec).
     pub deferred_corruption: bool,
+    /// Avec `deferred_corruption` : appels à `receive` qui passent avant celui qui rend l'erreur.
+    pub deferred_by: u32,
     /// Repli silencieux : en `ModePref::Auto` avec matériel disponible, le décodeur est ouvert
     /// « avec périphérique » mais sort des images logicielles ([`Decoder::silent_software`]).
     pub silent_sw: bool,
     /// Comme le pilote iHD : après une AU corrompue, un décodeur matériel renvoie une erreur `Gpu`
     /// (`EIO`) à chaque envoi d'AU jusqu'au RAP suivant, qu'il décode normalement.
+    ///
+    /// Il renvoie la même erreur pour une image dont une référence n'a jamais été envoyée (début
+    /// perdu), images `Skippable` du RAP suivant comprises.
     pub eio_after_corrupt: bool,
     /// Avec `eio_after_corrupt` : le RAP suivant échoue aussi, et tout envoi suivant au décodeur
     /// matériel échoue (`Gpu`, à l'envoi seulement : `receive` n'échoue pas à sa place).
@@ -405,6 +431,7 @@ impl FakeFactory {
             latency: 1,
             au_delay: Duration::ZERO,
             deferred_corruption: false,
+            deferred_by: 0,
             silent_sw: false,
             eio_after_corrupt: false,
             eio_on_next_rap: false,
@@ -542,8 +569,9 @@ pub struct FakeDecoder {
     receives: u32,
     failed: bool,
     deferred: bool,
-    /// Erreur différée, rendue par le prochain `receive`.
-    pending_error: Option<DecodeError>,
+    deferred_by: u32,
+    /// Erreur différée, et appels à `receive` qui passent encore avant elle.
+    pending_error: Option<(u32, DecodeError)>,
     /// Voir [`FakeFactory::eio_after_corrupt`] et [`FakeFactory::eio_on_next_rap`].
     eio_after_corrupt: bool,
     eio_on_next_rap: bool,
@@ -586,6 +614,7 @@ impl FakeDecoder {
             receives: 0,
             failed: false,
             deferred: f.deferred_corruption,
+            deferred_by: f.deferred_by,
             pending_error: None,
             eio_after_corrupt: f.eio_after_corrupt,
             eio_on_next_rap: f.eio_on_next_rap,
@@ -613,6 +642,19 @@ impl FakeDecoder {
             return Err(error(DecodeErrorKind::Gpu, "périphérique perdu"));
         }
         Ok(())
+    }
+
+    /// Une image au début perdu sépare `e` du RAP d'où viennent ses références.
+    fn misses_reference(&self, e: &FrameEntry) -> bool {
+        let from = match (e.leading, self.prev_gop) {
+            _ if e.rap != RapKind::None => return false,
+            (Leading::Skippable, Some(prev)) => Some(prev),
+            _ => self.gop,
+        };
+        from.is_some_and(|gop| {
+            (gop.rap.decode_idx..e.decode_idx)
+                .any(|d| self.src.entry(d).is_some_and(|e| e.start_lost))
+        })
     }
 
     /// Image `e` reçue intacte : la garde en tampon si ses références sont décodées.
@@ -721,6 +763,9 @@ impl Decoder for FakeDecoder {
         if self.send_dead || (self.hw && self.fail_on_send == Some(entry.decode_idx)) {
             return Err(error(DecodeErrorKind::Gpu, "EIO à l'envoi"));
         }
+        if self.hw && self.eio_after_corrupt && self.misses_reference(&entry) {
+            return Err(error(DecodeErrorKind::Gpu, "EIO : référence absente"));
+        }
         if self.src.is_corrupt(entry.decode_idx) {
             self.eio_until_rap = self.hw && self.eio_after_corrupt;
             if entry.rap == RapKind::None {
@@ -736,7 +781,7 @@ impl Decoder for FakeDecoder {
             }
             let e = error(DecodeErrorKind::InvalidData, "AU corrompue");
             if self.deferred {
-                self.pending_error = Some(e);
+                self.pending_error = Some((self.deferred_by, e));
                 return Ok(());
             }
             return Err(e);
@@ -760,8 +805,10 @@ impl Decoder for FakeDecoder {
             self.failed = true;
             self.check_failed()?;
         }
-        if let Some(e) = self.pending_error.take() {
-            return Err(e);
+        match self.pending_error.take() {
+            Some((0, e)) => return Err(e),
+            Some((n, e)) => self.pending_error = Some((n - 1, e)),
+            None => {}
         }
         let delay = (self.reorder + self.latency) as usize;
         let ready = self.buffer.len() > delay || (self.eof && !self.buffer.is_empty());

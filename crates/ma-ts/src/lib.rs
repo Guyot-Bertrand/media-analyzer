@@ -30,6 +30,7 @@ mod source;
 mod structure;
 mod syntax;
 mod tables;
+mod taint;
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks;
 #[cfg(any(test, feature = "testutil"))]
