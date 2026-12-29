@@ -26,7 +26,6 @@ ignore = [
   # 6.9. Aucune version stable de `tauri-plugin-single-instance` n'emploie zbus 6. Ignorée par décision
   # du porteur (2026-12-27) tant qu'aucun correctif n'est disponible. À RETIRER dès qu'il y en a un :
   # à vérifier à chaque jalon, au plus tard à la 0.10.0.
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5 de tauri-plugin-single-instance, déni de service local ; aucune version stable du greffon avec zbus 6 ; accepté par le porteur le 2026-12-27, à revoir à chaque jalon, au plus tard à 0.10.0" },
 ]
 
 [licenses]
