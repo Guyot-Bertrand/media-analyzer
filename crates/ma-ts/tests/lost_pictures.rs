@@ -1432,3 +1432,70 @@ fn missing_at_a_reconstructed_boundary_is_marked() {
         assert_eq!(missing_reports(&sink).len(), 1);
     }
 }
+
+/// Début de tranche perdu à un passage des champs aux trames ou des trames aux champs, seul ou avec les
+/// images qui suivent : une entrée par image, ni plus ni moins, et les champs reçus restent par paire.
+#[covers("LOST.PIC.01", "LOST.PIC.03")]
+#[test]
+fn slice_start_lost_where_fields_meet_frames() {
+    // Champs jusqu'à 9, trames de 10 à 19, champs de 20 à 29, trames ensuite.
+    let fields = |i: usize| (i / 10).is_multiple_of(2);
+    let ts = split_heads(
+        &coded_pictures((0..50).map(|i| (fields(i), 3600))),
+        VIDEO_PID,
+    );
+    let map = picture_map(&ts, VIDEO_PID);
+    assert_eq!(map.len(), 50);
+    let mut failures = Vec::new();
+    for k in [8, 9, 10, 11, 18, 19, 20, 21, 28, 29, 30, 31] {
+        let p = &map[k].packets;
+        let starts = (0..p.len()).filter(|&i| ts[p[i] as usize * 188 + 1] & 0x40 != 0);
+        // Le paquet qui suit l'en-tête PES de chaque AU de l'image ; puis, deux images de suite.
+        let mut heads: Vec<Vec<u64>> = starts.map(|i| vec![p[i + 1]]).collect();
+        heads.push(vec![p[1], map[k - 1].packets[1]]);
+        for head in heads {
+            for n in 0..=2 {
+                let gone: Vec<usize> = (k + 1..=k + n).collect();
+                let run: Vec<u64> = gone.iter().flat_map(|&i| map[i].packets.clone()).collect();
+                assert!(n == 0 || !run.len().is_multiple_of(16));
+                let (_, got, sink) = indexed(drop_packets(&ts, &[&head[..], &run].concat()));
+                let want: Vec<_> = map
+                    .iter()
+                    .map(|m| (m.pres, m.pts, if fields(m.decode as usize) { 2 } else { 1 }))
+                    .collect();
+                let have: Vec<_> = got
+                    .iter()
+                    .map(|g| (g.entry.pres_idx, g.au.pts_raw, g.au.fields))
+                    .collect();
+                let added: Vec<usize> = (0..got.len())
+                    .filter(|&i| {
+                        got[i]
+                            .start_lost()
+                            .is_some_and(|l| l.why == LostWhy::Nothing)
+                    })
+                    .collect();
+                // Le genre d'une image dont rien n'est reçu est celui de sa voisine.
+                let same = have.len() == want.len()
+                    && (0..want.len()).all(|i| {
+                        have[i] == want[i]
+                            || (gone.contains(&i)
+                                && (have[i].0, have[i].1) == (want[i].0, want[i].1))
+                    });
+                let said: Vec<_> = missing_reports(&sink).into_iter().map(|r| r.2.1).collect();
+                let counted = if n == 0 {
+                    vec![]
+                } else {
+                    vec![Param::UInt(n as u64)]
+                };
+                if !same || added != gone || said != counted {
+                    let off = want.iter().zip(&have).position(|(w, h)| w != h);
+                    failures.push(format!(
+                        "image {k}, {head:?}, {n} de plus : {} images, {added:?}, {said:?}, écart {off:?}",
+                        have.len()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

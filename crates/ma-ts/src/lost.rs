@@ -285,6 +285,8 @@ struct Cadence {
     /// Parité du 1er champ des images, et 1er champ qui attend son 2e.
     first: Option<Field>,
     open: Option<Field>,
+    /// `open` est supposé : la parité de la dernière AU n'est pas lue.
+    guessed: bool,
     /// La dernière AU est un champ.
     fields: bool,
 }
@@ -310,8 +312,19 @@ impl Cadence {
             && self.first.is_some_and(|f| f != au.meta.field)
     }
 
+    /// La dernière AU est un 1er champ, lu, qui attend son 2e.
+    fn waits(&self) -> bool {
+        self.open.is_some() && !self.guessed
+    }
+
+    /// `au`, qui suit la dernière sortie, est le 2e champ d'une image, même sans que sa parité soit lue.
+    fn follows_as_second(&self, au: &ResolvedAu) -> bool {
+        self.is_second(au) || (au.start_lost.is_some() && self.waits())
+    }
+
     fn see_field(&mut self, au: &ResolvedAu) {
         let field = au.meta.field;
+        self.guessed = au.start_lost.is_some();
         if au.start_lost.is_some() {
             // Parité non lue : l'autre champ de l'image, ou le 1er de la suivante.
             self.open = match self.open {
@@ -339,7 +352,10 @@ impl Cadence {
 
     /// `au` sort de la porte ; `broken` : une rupture d'horloge la sépare de `last`.
     fn see(&mut self, au: &ResolvedAu, broken: bool) {
+        let unread_second = self.follows_as_second(au);
         self.see_field(au);
+        // Après `see_field` : la 1re paire vient peut-être de dire la parité.
+        let second = unread_second || self.is_second(au);
         let units = Cadence::units_of(self.fields);
         self.explicit |= au.dts.is_some();
         self.b_frames |= au.meta.picture == PictureType::B;
@@ -363,7 +379,7 @@ impl Cadence {
                 self.steps.push_back(step);
             }
         }
-        if !self.is_second(au) {
+        if !second {
             self.remember(d.pts);
         }
         (self.last, self.units, self.by_field) = (Some(d), units, self.fields);
@@ -773,7 +789,7 @@ impl Gate {
         let Some(steps) = self.steps(&span, until, rest) else {
             return Verdict::Wait;
         };
-        let mates = self.mates(a, next, &span, &steps);
+        let mates = self.mates((a, next), units[0] == 1, &span, &steps);
         let mut count = span.missing(&steps, mates.count());
         if by_field {
             count = count.of_fields();
@@ -854,9 +870,12 @@ impl Gate {
     }
 
     /// Champs que vaut chaque AU retenue avant le rang `until` ; une trame en vaut deux. Une AU dont la
-    /// structure n'est pas lue est un champ si ses deux voisines le sont, sinon une trame.
+    /// structure n'est pas lue est un champ si l'AU d'avant attend son 2e, ou si ses deux voisines en sont ;
+    /// sinon une trame.
     fn units(&self, until: usize) -> Vec<u32> {
-        let mut last = self.cadence.fields;
+        let c = &self.cadence;
+        let mut last = c.fields;
+        let mut waited = c.waits();
         let mut out = Vec::new();
         for (i, h) in self.queue.iter().enumerate().take(until) {
             let read = match &h.item {
@@ -866,8 +885,9 @@ impl Gate {
             };
             last = read.unwrap_or_else(|| {
                 let next = self.aus(i + 1).find(|x| x.1.start_lost.is_none());
-                last && next.is_none_or(|x| is_field(x.1))
+                waited || (last && next.is_none_or(|x| is_field(x.1)))
             });
+            waited = false;
             out.push(Cadence::units_of(last));
         }
         out
@@ -922,14 +942,20 @@ impl Gate {
     }
 
     /// Champs perdus dont l'autre est reçu, d'après les parités de part et d'autre de la perte.
-    fn mates(&self, a: &ResolvedAu, next: &ResolvedAu, span: &Span, steps: &[i64]) -> Mates {
+    /// `of_field` : `a` est comptée pour un champ.
+    fn mates(
+        &self,
+        (a, next): (&ResolvedAu, &ResolvedAu),
+        of_field: bool,
+        span: &Span,
+        steps: &[i64],
+    ) -> Mates {
         let c = &self.cadence;
         let field = is_field;
         let read = |au: &ResolvedAu| au.start_lost.is_none();
         let Some(first) = c.first else {
             return Mates::default();
         };
-        let of_field = if read(a) { field(a) } else { c.fields };
         if !of_field && !field(next) {
             return Mates::default();
         }
@@ -941,8 +967,9 @@ impl Gate {
                 c.open.is_none()
             };
         let after = read(next).then(|| field(next) && next.meta.field != first);
-        // `next` peut être le 2e champ de `a` : l'écart le dit.
-        let pair = before && after != Some(false) && span.missing(steps, 0) == Missing::None;
+        // `next` peut être le 2e champ de `a`, même comptée pour une trame faute d'être lue : l'écart le dit.
+        let waits = before || (!read(a) && !of_field);
+        let pair = waits && after != Some(false) && span.missing(steps, 0) == Missing::None;
         if pair || (before && after == Some(true) && span.broken) {
             return Mates::default();
         }
@@ -994,7 +1021,12 @@ impl Gate {
             }
             before = d.start;
             newest = newest.max(wrap_diff(d.dts, base));
-            if !self.cadence.is_second(au) {
+            let second = if d.start == a.start.packet_offset {
+                self.cadence.follows_as_second(au)
+            } else {
+                self.cadence.is_second(au)
+            };
+            if !second {
                 seen.push(wrap_diff(d.pts, base));
             } else if mates.after && d.start == next.start.packet_offset {
                 // Son 1er champ est perdu : la place de l'image est une demi-durée plus tôt.
