@@ -895,7 +895,7 @@ export type GotoFrame = { video: number, pres_idx: number, target: NavTarget, };
 /**
  * Type d'image ; écrit en capitales (`"I"`), exception à la règle des énumérations.
  */
-export type PictureKind = "I" | "P" | "B";
+export type PictureKind = "I" | "P" | "B" | "UNKNOWN";
 
 /**
  * Point d'accès aléatoire d'une image.

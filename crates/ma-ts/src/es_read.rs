@@ -596,7 +596,7 @@ mod tests {
     use crate::pes::{MAX_AU_BYTES, PesAssembler};
     use crate::scan::PacketScanner;
     use crate::testutil::{packet, pes_bytes, pes_packets, repacketize};
-    use ma_core::VecSink;
+    use ma_core::{Integrity, StampSource, VecSink};
     use ma_io::testing::MemSource;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -784,6 +784,15 @@ mod tests {
                     stamps: ma_core::StampFlags::NONE,
                     display_fields: 0,
                     packet_span: 0,
+                    integrity: if loss.is_some() {
+                        Integrity::Damaged
+                    } else {
+                        Integrity::Whole
+                    },
+                    pts_source: StampSource::Read,
+                    dts_estimated: None,
+                    reference: false,
+                    depends_on: None,
                 };
                 read_entry(
                     &src,
@@ -835,6 +844,11 @@ mod tests {
                 stamps: ma_core::StampFlags::NONE,
                 display_fields: 0,
                 packet_span: 0,
+                integrity: Integrity::Damaged,
+                pts_source: StampSource::Read,
+                dts_estimated: None,
+                reference: false,
+                depends_on: None,
             }
         };
         read_entry(
@@ -888,6 +902,11 @@ mod tests {
             stamps: ma_core::StampFlags::NONE,
             display_fields: 0,
             packet_span: 0,
+            integrity: Integrity::Damaged,
+            pts_source: StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         };
         let read = |data: Vec<u8>| {
             let src = MemSource::new(data);
@@ -945,6 +964,11 @@ mod tests {
             stamps: ma_core::StampFlags::NONE,
             display_fields: 0,
             packet_span: 0,
+            integrity: Integrity::Damaged,
+            pts_source: StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         };
         (au, e, loss, last.1)
     }

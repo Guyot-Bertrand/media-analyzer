@@ -106,6 +106,7 @@ impl FakeSource {
                 picture,
                 rap,
                 leading,
+                start_lost: false,
             })
             .collect();
         FakeSource::from_entries(codec, entries)

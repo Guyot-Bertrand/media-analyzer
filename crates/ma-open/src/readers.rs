@@ -583,6 +583,11 @@ impl MediaFile for TsMedia {
             params: au.params,
             fields: au.fields,
             captions: au.captions,
+            integrity: au.integrity,
+            pts_source: au.pts_source,
+            dts_estimated: au.dts_estimated,
+            reference: au.reference,
+            depends_on: au.depends_on,
         }))
     }
 
@@ -894,6 +899,11 @@ impl MediaFile for EsMedia {
             params: au.params,
             fields: au.fields,
             captions: au.captions,
+            integrity: ma_core::Integrity::Whole,
+            pts_source: ma_core::StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         }))
     }
 

@@ -13,6 +13,7 @@ mod discontinuities;
 mod episodes;
 pub mod facts;
 pub mod hdr;
+mod integrity;
 mod media;
 mod message;
 mod rates;
@@ -31,6 +32,7 @@ pub use episodes::{
     At, Clause, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, MAX_START_WAIT,
     Unjudged, UnjudgedWhy, Worst,
 };
+pub use integrity::{CountDoubt, Integrity, LostCount, LostStart, LostWhy, StampSource};
 pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
 };

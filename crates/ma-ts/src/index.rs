@@ -115,8 +115,9 @@ use std::time::Duration;
 
 use ma_core::descriptors::{TimingDescriptors, VideoDescriptors};
 use ma_core::{
-    Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
-    Param, PictureType, Progress, RapKind, Severity, Signal, StampFlags, TsUnwrapper,
+    Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Integrity, Leading, Message,
+    MessageSink, Param, PictureType, Progress, RapKind, Severity, Signal, StampFlags, StampSource,
+    TsUnwrapper,
 };
 use ma_es::{
     AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
@@ -175,7 +176,12 @@ const MASK_33: u64 = (1 << 33) - 1;
 const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 
 /// Description d'une AU indexée (une entrée : deux AU pour une paire de champs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Debug` n'écrit `integrity`, `pts_source`, `dts_estimated` et `depends_on` que s'ils disent plus
+/// que `damaged`, `pts_estimated` et `dts`, et jamais `reference` : le texte d'une image ordinaire
+/// ne change pas.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // propriétés indépendantes, une par champ
 pub struct AuInfo {
     /// Premier octet (voir [`EsPos`]).
     pub start: EsPos,
@@ -191,8 +197,10 @@ pub struct AuInfo {
     /// DTS déroulé, dans le repère de `pts_raw` ; égal à `pts_raw` quand le PES n'en porte pas ;
     /// `None` pour un PTS estimé.
     pub dts: Option<i64>,
+    /// `pts_source != StampSource::Read`.
     pub pts_estimated: bool,
-    /// Des octets de l'entrée ont été perdus (rupture de continuité, TEI, brouillage).
+    /// Des octets de l'entrée ont été perdus (rupture de continuité, TEI, brouillage) :
+    /// `integrity != Integrity::Whole`.
     pub damaged: bool,
     pub params: ParamSet,
     /// Offset du paquet qui porte le début du PES où l'entrée commence.
@@ -222,6 +230,55 @@ pub struct AuInfo {
     /// Paquets du TS, de `packet_index` à celui qui porte le dernier octet : ce dernier a le numéro
     /// `packet_index + packet_span`.
     pub packet_span: u32,
+    pub integrity: Integrity,
+    /// Origine de `pts_raw`.
+    pub pts_source: StampSource,
+    /// DTS déduit, dans le repère de `pts_raw` ; `None` quand `dts` est présent.
+    pub dts_estimated: Option<i64>,
+    /// D'autres images peuvent en dépendre ([`AuMeta::reference`], d'un des champs).
+    pub reference: bool,
+    /// `decode_idx` de l'image perdue ou abîmée dont celle-ci dépend ; `None` aussi pour une entrée
+    /// au début perdu.
+    pub depends_on: Option<u32>,
+}
+
+#[allow(clippy::missing_fields_in_debug, reason = "`reference` : voir le type")]
+impl std::fmt::Debug for AuInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("AuInfo");
+        d.field("start", &self.start)
+            .field("end", &self.end)
+            .field("size", &self.size)
+            .field("pts", &self.pts)
+            .field("pts_raw", &self.pts_raw)
+            .field("dts", &self.dts)
+            .field("pts_estimated", &self.pts_estimated)
+            .field("damaged", &self.damaged)
+            .field("params", &self.params)
+            .field("pes_packet", &self.pes_packet)
+            .field("packet_index", &self.packet_index)
+            .field("nal_type", &self.nal_type)
+            .field("fields", &self.fields)
+            .field("captions", &self.captions)
+            .field("random_access", &self.random_access)
+            .field("ends", &self.ends)
+            .field("stamps", &self.stamps)
+            .field("display_fields", &self.display_fields)
+            .field("packet_span", &self.packet_span);
+        if self.integrity.is_start_lost() {
+            d.field("integrity", &self.integrity);
+        }
+        if self.pts_source == StampSource::Unknown {
+            d.field("pts_source", &self.pts_source);
+        }
+        if let Some(dts) = &self.dts_estimated {
+            d.field("dts_estimated", dts);
+        }
+        if let Some(cause) = &self.depends_on {
+            d.field("depends_on", cause);
+        }
+        d.finish()
+    }
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).
@@ -272,6 +329,44 @@ const FLAG_RANDOM_ACCESS: u8 = 32;
 const FLAG_END_OF_SEQ: u8 = 64;
 const FLAG_END_OF_STREAM: u8 = 128;
 
+/// Octet des origines ([`Record::origins`]) : origine du PTS sur deux bits, puis ces drapeaux.
+const ORIGIN_PTS: u8 = 3;
+/// `Record::dts` est déduit ; jamais avec `FLAG_DTS`.
+const ORIGIN_DTS_ESTIMATED: u8 = 4;
+const ORIGIN_REFERENCE: u8 = 8;
+
+fn origins_of(pts: StampSource, dts_estimated: bool, reference: bool) -> u8 {
+    let pts = match pts {
+        StampSource::Read => 0,
+        StampSource::Estimated => 1,
+        StampSource::Unknown => 2,
+    };
+    pts | (u8::from(dts_estimated) * ORIGIN_DTS_ESTIMATED)
+        | (u8::from(reference) * ORIGIN_REFERENCE)
+}
+
+/// Intégrité d'une entrée dont le début a été reçu.
+fn received(damaged: bool) -> Integrity {
+    if damaged {
+        Integrity::Damaged
+    } else {
+        Integrity::Whole
+    }
+}
+
+/// Origine du PTS dans l'octet des origines ; `None` : octet impossible.
+fn pts_source_of(origins: u8) -> Option<StampSource> {
+    if origins & !(ORIGIN_PTS | ORIGIN_DTS_ESTIMATED | ORIGIN_REFERENCE) != 0 {
+        return None;
+    }
+    match origins & ORIGIN_PTS {
+        0 => Some(StampSource::Read),
+        1 => Some(StampSource::Estimated),
+        2 => Some(StampSource::Unknown),
+        _ => None,
+    }
+}
+
 /// Drapeaux d'une entrée hors horodatage et dégâts.
 fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
     [
@@ -288,7 +383,7 @@ fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
 
 /// Octets d'une ligne de détail en base : `Record` (privé) sérialisé, petit-boutiste, dans
 /// l'ordre de ses champs.
-pub const RECORD_BYTES: usize = 85;
+pub const RECORD_BYTES: usize = 92;
 
 /// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
 const PARAM_BITS: [ParamSet; 8] = [
@@ -302,7 +397,7 @@ const PARAM_BITS: [ParamSet; 8] = [
     ParamSet::GOP_HEADER,
 ];
 
-/// Entrée stockée, compacte (88 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
+/// Entrée stockée, compacte (96 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Record {
     start_packet: u64,
@@ -329,6 +424,13 @@ struct Record {
     leading: Leading,
     stamps: StampFlags,
     display_fields: u8,
+    /// Intégrité : code et paquets perdus de [`Integrity::to_parts`].
+    integrity: u8,
+    lost_packets: u8,
+    /// Voir [`origins_of`].
+    origins: u8,
+    /// Début perdu : le compte de [`Integrity::to_parts`] ; sinon `depends_on + 1`, 0 si rien.
+    detail: u32,
 }
 
 /// Lecteur petit-boutiste d'une ligne de détail (aucune panique : `None` en fin de ligne).
@@ -389,6 +491,7 @@ impl Record {
             PictureType::I => 0,
             PictureType::P => 1,
             PictureType::B => 2,
+            PictureType::Unknown => 3,
         };
         let rap = match self.rap {
             RapTag::None => 0,
@@ -417,11 +520,15 @@ impl Record {
             leading,
             self.stamps.bits(),
             self.display_fields,
+            self.integrity,
+            self.origins,
+            self.lost_packets,
         ]);
+        out.extend_from_slice(&self.detail.to_le_bytes());
     }
 
-    /// Inverse de [`Record::to_bytes`] ; `None` si la ligne n'a pas la bonne taille ou porte un
-    /// code inconnu.
+    /// Inverse de [`Record::to_bytes`] ; `None` si la ligne n'a pas la bonne taille, porte un code
+    /// inconnu ou se contredit.
     fn from_bytes(row: &[u8]) -> Option<Record> {
         if row.len() != RECORD_BYTES {
             return None;
@@ -444,6 +551,7 @@ impl Record {
             0 => PictureType::I,
             1 => PictureType::P,
             2 => PictureType::B,
+            3 => PictureType::Unknown,
             _ => return None,
         };
         let rap = match r.u8()? {
@@ -466,6 +574,16 @@ impl Record {
             _ => return None,
         };
         let (stamps, display_fields) = (StampFlags::from_bits(r.u8()?), r.u8()?);
+        let (integrity, origins, lost_packets) = (r.u8()?, r.u8()?, r.u8()?);
+        let detail = r.u32()?;
+        let damaged = Integrity::from_parts(integrity, lost_packets, detail)? != Integrity::Whole;
+        let estimated = pts_source_of(origins)? != StampSource::Read;
+        if damaged != (flags & FLAG_DAMAGED != 0)
+            || estimated != (flags & FLAG_ESTIMATED != 0)
+            || (origins & ORIGIN_DTS_ESTIMATED != 0 && flags & FLAG_DTS != 0)
+        {
+            return None;
+        }
         Some(Record {
             start_packet,
             end_packet,
@@ -489,10 +607,21 @@ impl Record {
             leading,
             stamps,
             display_fields,
+            integrity,
+            lost_packets,
+            origins,
+            detail,
         })
     }
 
+    fn integrity(&self) -> Integrity {
+        // Le code vient de `Integrity::to_parts`, ou d'une ligne que `from_bytes` a vérifiée.
+        Integrity::from_parts(self.integrity, self.lost_packets, self.detail)
+            .unwrap_or(Integrity::Damaged)
+    }
+
     fn au(&self) -> AuInfo {
+        let integrity = self.integrity();
         AuInfo {
             start: EsPos {
                 packet_offset: self.start_packet,
@@ -523,6 +652,15 @@ impl Record {
             stamps: self.stamps,
             display_fields: self.display_fields,
             packet_span: self.packet_span,
+            integrity,
+            pts_source: pts_source_of(self.origins).unwrap_or(StampSource::Unknown),
+            dts_estimated: (self.origins & ORIGIN_DTS_ESTIMATED != 0).then_some(self.dts),
+            reference: self.origins & ORIGIN_REFERENCE != 0,
+            depends_on: if integrity.is_start_lost() {
+                None
+            } else {
+                self.detail.checked_sub(1)
+            },
         }
     }
 
@@ -556,6 +694,7 @@ impl Record {
             picture: self.picture,
             rap: self.rap_kind(),
             leading: self.leading,
+            start_lost: self.integrity().is_start_lost(),
         }
     }
 }
@@ -2500,6 +2639,10 @@ impl EntryBuilder {
             FLAG_DTS
         } | if damaged { FLAG_DAMAGED } else { 0 }
             | unit_flags(captions, first.random_access, ends);
+        let pts_source = match dts {
+            None => StampSource::Estimated,
+            Some(_) => StampSource::Read,
+        };
         let rec = Record {
             start_packet: first.start.packet_offset,
             end_packet: last.end.packet_offset,
@@ -2524,6 +2667,10 @@ impl EntryBuilder {
             leading,
             stamps,
             display_fields,
+            integrity: received(damaged).to_parts().0,
+            lost_packets: 0,
+            origins: origins_of(pts_source, false, reference),
+            detail: 0,
         };
         self.pending_bytes += u64::from(rec.size);
         self.pending.push(PendingEntry {
@@ -4889,7 +5036,7 @@ mod tests {
     use crate::read_es;
     use crate::testutil::{AfSpec, packet, pat, pes_bytes, pes_packets, pmt, psi_packets};
     use ma_bits::BitWriter;
-    use ma_core::{ParamKind, Pcr, PictureType, RapKind, VecSink};
+    use ma_core::{LostCount, LostStart, LostWhy, ParamKind, Pcr, PictureType, RapKind, VecSink};
     use ma_io::testing::MemSource;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
@@ -5154,11 +5301,112 @@ mod tests {
     #[test]
     fn au_info_is_compact() {
         // Rendu à la demande, jamais gardé par image : seule l'entrée stockée compte.
-        assert!(size_of::<AuInfo>() <= 104, "{}", size_of::<AuInfo>());
+        assert!(size_of::<AuInfo>() <= 144, "{}", size_of::<AuInfo>());
         // Entrée stockée (AuInfo + FrameEntry compactés) : sous 96 octets.
         assert!(size_of::<Record>() <= 96, "{}", size_of::<Record>());
-        // Entrée en attente de publication (07 §6.5 : 80 octets avant M8f).
-        assert_eq!(size_of::<Record>(), 88);
+        // Entrée en attente de publication (07 §6.5 : 80 octets avant M8f, 88 avant M8f-bis).
+        assert_eq!(size_of::<Record>(), 96);
+    }
+
+    /// `Debug` d'une image sans début perdu : le texte dérivé d'avant les champs d'intégrité.
+    #[test]
+    fn debug_is_unchanged_for_a_whole_picture() {
+        fn before(au: &AuInfo) -> String {
+            #[derive(Debug)]
+            #[expect(dead_code, reason = "lus par `Debug` seulement")]
+            struct AuInfo {
+                start: EsPos,
+                end: EsPos,
+                size: u32,
+                pts: i64,
+                pts_raw: i64,
+                dts: Option<i64>,
+                pts_estimated: bool,
+                damaged: bool,
+                params: ParamSet,
+                pes_packet: u64,
+                packet_index: u64,
+                nal_type: u8,
+                fields: u8,
+                captions: bool,
+                random_access: Option<bool>,
+                ends: AuEnds,
+                stamps: StampFlags,
+                display_fields: u8,
+                packet_span: u32,
+            }
+            format!(
+                "{:?}",
+                AuInfo {
+                    start: au.start,
+                    end: au.end,
+                    size: au.size,
+                    pts: au.pts,
+                    pts_raw: au.pts_raw,
+                    dts: au.dts,
+                    pts_estimated: au.pts_estimated,
+                    damaged: au.damaged,
+                    params: au.params,
+                    pes_packet: au.pes_packet,
+                    packet_index: au.packet_index,
+                    nal_type: au.nal_type,
+                    fields: au.fields,
+                    captions: au.captions,
+                    random_access: au.random_access,
+                    ends: au.ends,
+                    stamps: au.stamps,
+                    display_fields: au.display_fields,
+                    packet_span: au.packet_span,
+                }
+            )
+        }
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        ts.pes(PID, 3600, &au(1, 3), 5);
+        ts.pes(PID, 7200, &au(1, 3), 5);
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        let (_, whole) = all(&idx, PID)[0];
+        assert_eq!(whole.integrity, Integrity::Whole);
+        let plain = [
+            whole,
+            AuInfo {
+                damaged: true,
+                integrity: Integrity::Damaged,
+                reference: !whole.reference,
+                ..whole
+            },
+            AuInfo {
+                dts: None,
+                pts_estimated: true,
+                pts_source: StampSource::Estimated,
+                ..whole
+            },
+        ];
+        for au in &plain {
+            assert_eq!(format!("{au:?}"), before(au));
+        }
+        let lost = AuInfo {
+            integrity: Integrity::StartLost(LostStart {
+                why: LostWhy::Nothing,
+                count: LostCount::One,
+                packets: None,
+            }),
+            pts_source: StampSource::Unknown,
+            dts_estimated: Some(5),
+            depends_on: Some(2),
+            ..whole
+        };
+        let text = format!("{lost:?}");
+        for part in [
+            "integrity: StartLost(",
+            "pts_source: Unknown",
+            "dts_estimated: 5",
+            "depends_on: 2",
+        ] {
+            assert!(text.contains(part), "{part} : {text}");
+        }
     }
 
     /// En-tête PES réparti sur deux paquets : l'AU est ancrée au 1er, son dernier octet est dans le
@@ -6029,12 +6277,12 @@ mod tests {
         assert!(seg_bytes >= 2 * size_of::<Segment>(), "{seg_bytes}");
     }
 
-    #[test]
-    fn record_bytes_roundtrip_and_reject_garbage() {
+    /// Entrée dont chaque champ a sa valeur, abîmée et dépendante de l'image 7.
+    fn base_record() -> Record {
         let mut params = ParamSet::EMPTY;
         params.insert(ParamSet::SPS);
         params.insert(ParamSet::GOP_HEADER);
-        let base = Record {
+        Record {
             start_packet: 0x0102_0304_0506_0708,
             end_packet: u64::MAX,
             pts: -5,
@@ -6057,7 +6305,80 @@ mod tests {
             leading: Leading::Decodable,
             stamps: StampFlags::DTS.with(StampFlags::FORBIDDEN),
             display_fields: 6,
-        };
+            integrity: 1,
+            lost_packets: 0,
+            origins: ORIGIN_REFERENCE,
+            detail: 8,
+        }
+    }
+
+    #[test]
+    fn record_keeps_a_lost_start() {
+        let base = base_record();
+        let lost = Integrity::StartLost(LostStart {
+            why: LostWhy::PesStart,
+            count: LostCount::About(300),
+            packets: Some(15),
+        });
+        let (integrity, lost_packets, detail) = lost.to_parts();
+        for (source, estimated) in [
+            (StampSource::Read, false),
+            (StampSource::Estimated, true),
+            (StampSource::Unknown, false),
+        ] {
+            let r = Record {
+                flags: FLAG_DAMAGED
+                    | if source == StampSource::Read {
+                        0
+                    } else {
+                        FLAG_ESTIMATED
+                    },
+                picture: PictureType::Unknown,
+                integrity,
+                lost_packets,
+                origins: origins_of(source, estimated, false),
+                detail,
+                ..base
+            };
+            let mut row = Vec::new();
+            r.to_bytes(&mut row);
+            assert_eq!(Record::from_bytes(&row), Some(r));
+            let (au, e) = (r.au(), r.entry(4));
+            assert_eq!((au.integrity, au.pts_source), (lost, source));
+            assert_eq!(au.dts, None);
+            assert_eq!(au.dts_estimated, estimated.then_some(i64::MAX));
+            assert_eq!((au.reference, au.depends_on), (false, None));
+            assert!(au.damaged && e.start_lost);
+            assert_eq!(e.picture, PictureType::Unknown);
+        }
+    }
+
+    /// Codes connus, mais que les drapeaux contredisent.
+    #[test]
+    fn record_rejects_contradictions() {
+        let base = base_record();
+        for (flags, integrity, origins) in [
+            (base.flags, 0, base.origins),
+            (FLAG_DTS, base.integrity, base.origins),
+            (base.flags, base.integrity, 1),
+            (base.flags | FLAG_ESTIMATED, base.integrity, 0),
+            (base.flags, base.integrity, ORIGIN_DTS_ESTIMATED),
+        ] {
+            let bad = Record {
+                flags,
+                integrity,
+                origins,
+                ..base
+            };
+            let mut row = Vec::new();
+            bad.to_bytes(&mut row);
+            assert_eq!(Record::from_bytes(&row), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn record_bytes_roundtrip_and_reject_garbage() {
+        let base = base_record();
         let raps = [
             RapTag::None,
             RapTag::Idr,
@@ -6070,12 +6391,17 @@ mod tests {
             RapTag::Intra,
             RapTag::IntraClosed,
         ];
-        let pictures = [PictureType::I, PictureType::P, PictureType::B];
+        let pictures = [
+            PictureType::I,
+            PictureType::P,
+            PictureType::B,
+            PictureType::Unknown,
+        ];
         let leadings = [Leading::None, Leading::Skippable, Leading::Decodable];
         for (i, rap) in raps.into_iter().enumerate() {
             let r = Record {
                 rap,
-                picture: pictures[i % 3],
+                picture: pictures[i % 4],
                 leading: leadings[i % 3],
                 ..base
             };
@@ -6088,6 +6414,12 @@ mod tests {
         assert!(!au.captions && au.damaged && !au.pts_estimated);
         assert_eq!((au.stamps, au.display_fields), (base.stamps, 6));
         assert_eq!(au.packet_span, u32::MAX - 1);
+        assert_eq!(
+            (au.integrity, au.pts_source, au.dts_estimated),
+            (Integrity::Damaged, StampSource::Read, None)
+        );
+        assert_eq!((au.reference, au.depends_on), (true, Some(7)));
+        assert!(!base.entry(0).start_lost);
         assert_eq!(
             (au.random_access, au.ends),
             (Some(false), AuEnds::default())
@@ -6102,6 +6434,8 @@ mod tests {
             for rai in [None, Some(on(2))] {
                 let r = Record {
                     flags: FLAG_DTS | unit_flags(on(3), rai, ends),
+                    integrity: 0,
+                    detail: 0,
                     ..base
                 };
                 let mut row = Vec::new();
@@ -6115,9 +6449,10 @@ mod tests {
         let mut row = Vec::new();
         base.to_bytes(&mut row);
         assert_eq!(Record::from_bytes(&row[..RECORD_BYTES - 1]), None);
-        // Ligne d'un schéma antérieur (79 octets).
-        assert_eq!(Record::from_bytes(&row[..79]), None);
-        for at in [RECORD_BYTES - 5, RECORD_BYTES - 4, RECORD_BYTES - 3] {
+        // Ligne d'un schéma antérieur (85 octets).
+        assert_eq!(Record::from_bytes(&row[..85]), None);
+        // Type, RAP, image de tête, intégrité, origines, paquets perdus : codes inconnus.
+        for at in [80, 81, 82, 85, 86, 87] {
             let mut bad = row.clone();
             bad[at] = 0xEE;
             assert_eq!(Record::from_bytes(&bad), None, "octet {at}");
@@ -6401,6 +6736,7 @@ mod tests {
                     PictureType::I => 1,
                     PictureType::P => 2,
                     PictureType::B => 3,
+                    PictureType::Unknown => unreachable!("flux synthétique entier"),
                 };
                 ts.pes(pid, start + 3600 * (10 * gop + rank), &au(pct, 3), 184);
             }
@@ -7632,6 +7968,7 @@ mod tests {
                 picture: PictureType::I,
                 rap: RapKind::Idr,
                 leading: Leading::None,
+                start_lost: false,
             };
             // Donnée pour validée (`committed = 1`) sans jamais avoir été envoyée.
             v.frames.push(&[e], &[0], &[0; RECORD_BYTES], 1).unwrap();

@@ -132,6 +132,7 @@ pub(crate) fn picture(p: PictureType) -> PictureKind {
         PictureType::I => PictureKind::I,
         PictureType::P => PictureKind::P,
         PictureType::B => PictureKind::B,
+        PictureType::Unknown => PictureKind::Unknown,
     }
 }
 

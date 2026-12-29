@@ -1544,6 +1544,7 @@ mod tests {
             picture: crate::PictureType::I,
             rap,
             leading: crate::Leading::None,
+            start_lost: false,
         };
         let recovery_only = FakeSource::from_entries(
             crate::Codec::H264,
@@ -2391,6 +2392,7 @@ mod tests {
                     crate::RapKind::None
                 },
                 leading: crate::Leading::None,
+                start_lost: false,
             })
             .collect();
         FakeSource::from_entries(crate::Codec::H264, entries)

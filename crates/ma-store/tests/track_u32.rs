@@ -137,6 +137,7 @@ fn track_id_above_u16_roundtrip() {
             picture: PictureType::I,
             rap: RapKind::Idr,
             leading: Leading::None,
+            start_lost: false,
         })
         .collect();
     let rows: Vec<u8> = (0..12u8).collect();

@@ -402,6 +402,11 @@ impl MediaFile for FakeMedia {
             params: ParamSet::default(),
             fields: 1,
             captions: false,
+            integrity: ma_core::Integrity::Whole,
+            pts_source: ma_core::StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         }))
     }
 

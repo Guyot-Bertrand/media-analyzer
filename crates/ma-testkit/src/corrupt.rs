@@ -73,6 +73,7 @@ mod tests {
                 picture: PictureType::I,
                 rap: RapKind::Idr,
                 leading: Leading::None,
+                start_lost: false,
             })
         }
         fn decode_idx_of(&self, p: u32) -> Option<u32> {

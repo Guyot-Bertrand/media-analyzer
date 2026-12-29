@@ -2358,8 +2358,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("32".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "32");
+        assert_eq!(version, Value::Text("33".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "33");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

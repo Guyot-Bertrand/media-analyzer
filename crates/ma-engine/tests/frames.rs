@@ -397,6 +397,7 @@ fn p_only(frames: u32, idr_first: bool) -> FakeSource {
                 picture: if idr { PictureType::I } else { PictureType::P },
                 rap: if idr { RapKind::Idr } else { RapKind::None },
                 leading: Leading::None,
+                start_lost: false,
             }
         })
         .collect();

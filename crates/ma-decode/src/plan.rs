@@ -394,6 +394,7 @@ mod tests {
                     exact: true,
                 },
                 leading: Leading::None,
+                start_lost: false,
             }],
         );
         assert_eq!(start_for(&first, 0), Err(NotDecodable::LeadingOfFirstRap));
@@ -431,6 +432,7 @@ mod tests {
             picture,
             rap,
             leading,
+            start_lost: false,
         };
         let intra = RapKind::Intra { closed_gop: false };
         let s = FakeSource::from_entries(

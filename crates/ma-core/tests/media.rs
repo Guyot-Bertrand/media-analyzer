@@ -1,6 +1,6 @@
 //! Contrat par défaut d'une source d'AU et erreurs de lecture.
 
-use ma_core::{AuReadError, AuSource, Codec, FrameEntry, PtsOrder};
+use ma_core::{AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind};
 
 struct Empty;
 
@@ -51,4 +51,33 @@ fn read_errors_are_typed_and_displayed() {
     assert!(err.to_string().contains("au-out-of-index"), "{err}");
     let boxed: Box<dyn std::error::Error> = Box::new(AuReadError::Discarded);
     assert!(boxed.source().is_none());
+}
+
+/// `Debug` d'une entrée ordinaire : le texte dérivé d'avant `start_lost`.
+#[test]
+fn debug_is_unchanged_for_a_whole_picture() {
+    let e = FrameEntry {
+        decode_idx: 1,
+        pres_idx: 2,
+        pts: -3,
+        picture: PictureType::I,
+        rap: RapKind::Idr,
+        leading: Leading::None,
+        start_lost: false,
+    };
+    assert_eq!(
+        format!("{e:?}"),
+        "FrameEntry { decode_idx: 1, pres_idx: 2, pts: -3, picture: I, rap: Idr, leading: None }"
+    );
+    let lost = FrameEntry {
+        picture: PictureType::Unknown,
+        rap: RapKind::None,
+        start_lost: true,
+        ..e
+    };
+    assert_eq!(
+        format!("{lost:?}"),
+        "FrameEntry { decode_idx: 1, pres_idx: 2, pts: -3, picture: Unknown, rap: None, \
+         leading: None, start_lost: true }"
+    );
 }

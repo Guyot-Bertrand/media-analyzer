@@ -536,6 +536,7 @@ mod tests {
             picture: PictureType::I,
             rap,
             leading: Leading::None,
+            start_lost: false,
         };
         let open = e(RapKind::Intra { closed_gop: false });
         let closed = e(RapKind::Intra { closed_gop: true });

@@ -153,6 +153,7 @@ fn kind_name(k: ma_core::PictureType) -> &'static str {
         PictureKind::I => "I",
         PictureKind::P => "P",
         PictureKind::B => "B",
+        PictureKind::Unknown => "UNKNOWN",
     }
 }
 

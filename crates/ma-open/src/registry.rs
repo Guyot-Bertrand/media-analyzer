@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use ma_core::{Alignment, AuSource, Codec, FrameEntry, Progress};
+use ma_core::{Alignment, AuSource, Codec, FrameEntry, Integrity, Progress, StampSource};
 use ma_es::ParamSet;
 use ma_io::{Cancel, FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
 use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
@@ -723,6 +723,7 @@ impl From<StoreError> for AlignError {
 
 /// Informations d'une image (entrée de l'index d'une piste vidéo), indépendantes du format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // propriétés indépendantes, une par champ
 pub struct FrameInfo {
     pub entry: FrameEntry,
     /// Octet du fichier (TS : paquet du début du PES ; ES brut : début de l'entrée).
@@ -734,16 +735,26 @@ pub struct FrameInfo {
     pub pts: Option<i64>,
     /// DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
     pub dts: Option<i64>,
+    /// `pts_source != StampSource::Read`.
     pub pts_estimated: bool,
     /// Octets d'ES de l'entrée.
     pub size: u32,
-    /// Des octets de l'entrée ont été perdus (TS).
+    /// Des octets de l'entrée ont été perdus (TS) : `integrity != Integrity::Whole`.
     pub damaged: bool,
     pub params: ParamSet,
     /// 1, ou 2 pour une paire de champs.
     pub fields: u8,
     /// Sous-titres CEA-608/708 présents.
     pub captions: bool,
+    pub integrity: Integrity,
+    /// Origine de `pts` ; `Read`, sans objet, quand le format n'a pas d'horodatage.
+    pub pts_source: StampSource,
+    /// DTS déduit ; `None` quand `dts` est présent.
+    pub dts_estimated: Option<i64>,
+    /// D'autres images peuvent en dépendre. Connu pour un TS seulement ; faux ailleurs.
+    pub reference: bool,
+    /// `decode_idx` de l'image perdue ou abîmée dont celle-ci dépend (TS).
+    pub depends_on: Option<u32>,
 }
 
 /// Image située par sa position ([`MediaFile::locate_frame_on`]).

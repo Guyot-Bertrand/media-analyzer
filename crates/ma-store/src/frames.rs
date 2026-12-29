@@ -2,7 +2,8 @@
 //!
 //! Stockage en colonnes par blocs de [`BLOCK`] entrées (aucune réallocation d'un grand `Vec`) :
 //! - par entrée, en ordre de décodage : `pts: i64`, `pres_delta: i16` (`pres_idx − decode_idx`),
-//!   `tag: u8` (type d'image sur 2 bits, RAP sur 3 bits, image de tête sur 2 bits) ;
+//!   `tag: u8` (type d'image sur 2 bits, RAP sur 3 bits, image de tête ou début perdu sur 2 bits,
+//!   point de reprise approché sur 1 bit) ;
 //! - par rang de présentation : `dec_delta: i16` (`decode_idx − pres_idx`).
 //!
 //! Un écart hors de `i16` et le `pres_span` d'un `Recovery` vont dans des `BTreeMap` creuses.
@@ -92,11 +93,16 @@ fn apply(from: u32, d: i16) -> Option<u32> {
 /// Bit de l'étiquette d'un point de reprise approché (`exact` faux).
 const APPROX: u8 = 0x80;
 
+/// Valeur des deux bits de l'image de tête d'une entrée au début perdu : elle n'est pas dite image
+/// de tête (relue [`Leading::None`]).
+const LOST: u8 = 3;
+
 fn tag_of(e: &FrameEntry) -> u8 {
     let picture = match e.picture {
         PictureType::I => 0,
         PictureType::P => 1,
         PictureType::B => 2,
+        PictureType::Unknown => 3,
     };
     let rap = match e.rap {
         RapKind::None => 0,
@@ -113,6 +119,7 @@ fn tag_of(e: &FrameEntry) -> u8 {
         RapKind::Intra { closed_gop: true } => 6,
     };
     let leading = match e.leading {
+        _ if e.start_lost => LOST,
         Leading::None => 0,
         Leading::Skippable => 1,
         Leading::Decodable => 2,
@@ -263,7 +270,8 @@ impl FrameIndex {
         let picture = match tag & 3 {
             0 => PictureType::I,
             1 => PictureType::P,
-            _ => PictureType::B,
+            2 => PictureType::B,
+            _ => PictureType::Unknown,
         };
         let rap = match (tag >> 2) & 7 {
             0 => RapKind::None,
@@ -284,10 +292,11 @@ impl FrameIndex {
                 exact: tag & APPROX == 0,
             },
         };
-        let leading = match (tag >> 5) & 3 {
-            0 => Leading::None,
-            1 => Leading::Skippable,
-            _ => Leading::Decodable,
+        let (leading, start_lost) = match (tag >> 5) & 3 {
+            0 => (Leading::None, false),
+            1 => (Leading::Skippable, false),
+            2 => (Leading::Decodable, false),
+            _ => (Leading::None, true),
         };
         Some(FrameEntry {
             decode_idx,
@@ -296,6 +305,7 @@ impl FrameIndex {
             picture,
             rap,
             leading,
+            start_lost,
         })
     }
 

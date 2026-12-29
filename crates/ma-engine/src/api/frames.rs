@@ -98,6 +98,8 @@ pub enum PictureKind {
     I,
     P,
     B,
+    /// Type jamais lu : le début de l'image est perdu.
+    Unknown,
 }
 
 /// Point d'accès aléatoire d'une image.

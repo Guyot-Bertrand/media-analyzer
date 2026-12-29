@@ -700,6 +700,7 @@ fn picture_kind(p: PictureKind) -> Cell {
         PictureKind::I => Cell::Name("I", "I"),
         PictureKind::P => Cell::Name("P", "P"),
         PictureKind::B => Cell::Name("B", "B"),
+        PictureKind::Unknown => Cell::Name("UNKNOWN", "?"),
     }
 }
 
@@ -1396,9 +1397,15 @@ mod tests {
     /// Valeurs des données Séquence et Image : noms du contrat aussi.
     #[test]
     fn frame_data_names_are_the_contract_names() {
-        same(&[PictureKind::I, PictureKind::P, PictureKind::B], |v| {
-            picture_kind(*v)
-        });
+        same(
+            &[
+                PictureKind::I,
+                PictureKind::P,
+                PictureKind::B,
+                PictureKind::Unknown,
+            ],
+            |v| picture_kind(*v),
+        );
         same(
             &[
                 RapName::None,
