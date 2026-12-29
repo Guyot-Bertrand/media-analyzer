@@ -790,7 +790,7 @@ impl Core {
 
 /// Piste `video` décodable : une variante chiffrée (index sans AU lisibles) est refusée
 /// (`Unsupported { Encrypted }`, M8a).
-fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiError> {
+pub(crate) fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiError> {
     if media.source(video).is_none() && media.index_source(video).is_some() {
         return Err(convert::unsupported(
             crate::api::UnsupportedReason::Encrypted,

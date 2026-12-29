@@ -1758,6 +1758,21 @@ fn a_file_rewritten_before_the_pass_is_stale() {
     assert_eq!(v.verdict, Verdict::NotApplicable);
 }
 
+/// Le même, règles de buffer coupées : la passe n'est pas attendue, mais ce fichier n'est plus celui jugé.
+#[covers("BUF.PASS.01")]
+#[test]
+fn a_rewritten_file_is_never_green_without_buffer_rules() {
+    let t = engine(|c| c.buffer = false);
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    assert_eq!(done(&t, s, video).verdict, Verdict::Ok);
+    std::fs::write(t.files.path().join("t.ts"), two_bases()).expect("fichier");
+    opened(&t, s, video);
+    let v = until(&t, s, video, |v| {
+        matches!(v.buffers, PassState::Failed { .. })
+    });
+    assert_eq!((v.stale, v.verdict), (true, Verdict::NotApplicable));
+}
+
 /// Un flux dont seul un contrôle de buffer ne peut rien dire (niveau inconnu) : pas de vert, et la raison.
 #[covers("BUF.EST.01")]
 #[test]

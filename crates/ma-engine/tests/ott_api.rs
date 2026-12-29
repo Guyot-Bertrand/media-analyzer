@@ -12,7 +12,7 @@ use ma_engine::Engine;
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, EventOrder, ExportFormat, FamilyName, JobResult, JobState,
     Locale, ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings,
-    Reply, ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId,
+    PassState, Reply, ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId,
     SessionState, Settings, StructureNode,
 };
 use ma_engine::events::EventReceiver;
@@ -1784,6 +1784,46 @@ fn sample_aes_variant_is_navigable_never_decoded() {
         })
     ));
     assert!(t.syntax_frame(id, video, 0).is_err());
+}
+
+/// Une variante chiffrée n'aura jamais d'image décodée : ni l'analyse du transport ni le contrôle des buffers
+/// n'en attendent une.
+#[ma_trace::covers("BUF.PASS.01")]
+#[test]
+fn an_undecodable_variant_waits_for_no_picture() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].key = Some(ma_testkit::hls::HlsKeySpec {
+        method: "SAMPLE-AES".into(),
+        keyformat: None,
+    });
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    wait_index(&t);
+    let video = t.session().file.expect("fichier").video.expect("piste");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let v = value(
+            &t,
+            t.timing_view(id, video, true),
+            JobResult::into_timing_view,
+        );
+        if v.buffers == PassState::Done {
+            assert_eq!(v.buffers_wait, None);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{:?}, {:?}",
+            v.buffers,
+            v.buffers_wait
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let all = t.analyses(id).expect("analyses").value.analyses;
+    let tr = all.iter().find(|a| a.kind == AnalysisKind::Tr101290);
+    assert_eq!(tr.expect("TR 101 290").auto, Some(false));
 }
 
 /// Revue de la tâche 14 (I2, spec §3.3 bis) : ouverture d'office d'une variante en direct : elle

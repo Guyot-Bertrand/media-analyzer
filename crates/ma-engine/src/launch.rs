@@ -11,9 +11,9 @@
 //!   sa raison sort dans `AnalysisStatus::wait`. Une demande faite avant n'est pas soumise deux fois.
 //! - **Décision du transport**, prise une fois par session, au premier instant où l'indexation est finie (index
 //!   complet, non annulée) **et** où le mode de décodage est connu (décision du contrôleur,
-//!   `decisions.md`) : `Always` lance sans l'attendre ; une session sans piste vidéo, ou avec
-//!   `video.hw_decode = off`, est en `Software` d'emblée (aucune image à attendre) ; sinon, le
-//!   mode effectif du `FrameService` de la piste ouverte (repli compris ; à défaut,
+//!   `decisions.md`) : `Always` lance sans l'attendre ; une session sans piste vidéo, dont la
+//!   vidéo choisie ne se décode pas (chiffrée), ou avec `video.hw_decode = off`, est en `Software`
+//!   d'emblée (aucune image à attendre) ; sinon, le mode effectif du `FrameService` de la piste ouverte (repli compris ; à défaut,
 //!   `TestHooks::decode_mode`), `Hardware` ou `Software` :
 //!
 //!   | `analysis.launch` | `Hardware` | `Software` |
@@ -60,7 +60,7 @@ use crate::api::{
     Settings, UnsupportedReason, VideoCheck,
 };
 use crate::convert;
-use crate::engine::Core;
+use crate::engine::{Core, decodable};
 use crate::sched::JobSpec;
 use crate::session::{Data, Session};
 use crate::settings;
@@ -134,14 +134,18 @@ impl Core {
             if !d.index_done {
                 return false;
             }
-            (d.frames.clone(), d.video.is_some())
+            (d.frames.clone(), d.video)
+        };
+        let Some(media) = session.media() else {
+            return true;
         };
         // Hors du verrou de la session : réglages, crochet de test, registre des images.
+        let pictures = video.is_some_and(|v| decodable(media.as_ref(), v).is_ok());
         let settings = self.settings.get();
         let policy = settings.analysis.launch;
         let mode = if policy == LaunchPolicy::Always {
             DecodeModeName::Unknown
-        } else if !video || settings.video.hw_decode == HwDecode::Off {
+        } else if !pictures || settings.video.hw_decode == HwDecode::Off {
             // Aucune image à attendre : logiciel d'emblée.
             DecodeModeName::Software
         } else {
@@ -149,9 +153,6 @@ impl Core {
                 Some(hook) => hook(),
                 None => frames.map_or(DecodeModeName::Unknown, |f| f.mode()),
             }
-        };
-        let Some(media) = session.media() else {
-            return true;
         };
         // Timing et buffers ont leur propre décision (`timing.rs`, `buffers.rs`).
         let mut kinds = transport::available(media.as_ref());

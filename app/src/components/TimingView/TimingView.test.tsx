@@ -670,6 +670,20 @@ describe("states", () => {
     expect(plain(panel("defects").textContent)).not.toContain("rien n'a pu être jugé");
   });
 
+  test("without timing rules, unchecked buffers mean that nothing was judged", async () => {
+    covers("UI.TIMING.06");
+    show(engine({ ...none, verdict: "not_applicable", rules: { threshold_ms: 40, timing: false, buffer: true }, buffers: { type: "off" } }));
+    await waitFor(() => expect(plain(panel("defects").textContent)).toContain("rien n'a pu être jugé. Les règles de timing sont coupées"));
+    expect(plain(panel("defects").textContent)).not.toContain("Aucun défaut de timing");
+  });
+
+  test("changed rules are said of a finished check only", async () => {
+    covers("UI.TIMING.06");
+    show(engine({ ...none, verdict: "not_applicable", buffers: { type: "cancelled", percent: 40 }, buffers_rules: { timing: true, buffer: false } }));
+    await waitFor(() => expect(plain(panel("defects").textContent)).toContain("Buffers non contrôlés."));
+    expect(plain(panel("defects").textContent)).not.toContain("Les règles ont changé");
+  });
+
   test("an unknown number of pictures is never written as zero", async () => {
     covers("UI.TIMING.06");
     const all = { partial: false, edge: false, exempt: false, count: 0 } as const;

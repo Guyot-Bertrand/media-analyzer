@@ -37,13 +37,14 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
     ...(rules.timing ? [] : [t("timing-rules-timing-off")]),
     ...(rules.buffer ? [] : [t("timing-rules-buffer-off")]),
     ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : []),
-    ...(view.buffers_rules == null ? [] : [t("timing-buffers-rules")]),
-    ...(view.buffers.type === "done" ? [] : [`${t("timing-buffers-unchecked")}.`]),
+    // Des règles changées ne se disent que d'un contrôle fini : sinon, il n'a rendu aucun défaut.
+    ...(view.buffers.type !== "done" ? [`${t("timing-buffers-unchecked")}.`] : view.buffers_rules != null ? [t("timing-buffers-rules")] : []),
   ];
   const found = ((): string => {
     if (gaps !== null) return t("timing-none-but", { gaps });
-    // Sans la passe des buffers, le moteur ne conclut pas : cela ne veut pas dire que rien n'a été jugé.
-    const buffersMissing = view.buffers.type !== "done" || view.buffers_rules != null || view.stale;
+    // Sans la passe des buffers, le moteur ne conclut pas : cela ne veut pas dire que rien n'a été jugé, sauf
+    // si les règles de timing sont coupées.
+    const buffersMissing = rules.timing && (view.buffers.type !== "done" || view.buffers_rules != null || view.stale);
     if (view.verdict !== "ok" && !buffersMissing) return t("timing-none-judged");
     return t(rest.length > 0 || view.stale ? "timing-none" : "timing-none-all");
   })();

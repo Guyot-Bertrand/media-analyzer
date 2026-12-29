@@ -572,7 +572,7 @@ fn harmless(u: &TimingUnjudged) -> bool {
 }
 
 /// Verdict de la vue. `done` : l'analyse de timing est finie ; `judged` : la passe des buffers aussi, selon les
-/// règles du moment, ou aucune n'en est attendue.
+/// règles du moment, ou aucune n'en est attendue, et le fichier n'a pas été réécrit.
 fn concluded(verdict: Verdict, done: bool, judged: bool) -> Verdict {
     match verdict {
         _ if !done => Verdict::Pending,
@@ -657,11 +657,12 @@ pub(crate) fn view(
             now.launched.is_some_and(|l| l.stale) || passed.launched.is_some_and(|l| l.stale);
         // Les règles voulues de la passe ont-elles jugé ? Sans la famille « buffer », elle n'est pas attendue.
         let asked = options.families.buffer;
-        let judged = if passed.done() {
-            other.is_none() && !stale
-        } else {
-            !asked
-        };
+        let judged = !stale
+            && if passed.done() {
+                other.is_none()
+            } else {
+                !asked
+            };
         let verdict = concluded(verdict, now.done(), judged);
         let groups = groups(&results.rules, &mut results.episodes);
         Ok(TimingView {
