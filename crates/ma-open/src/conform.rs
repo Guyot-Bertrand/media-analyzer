@@ -63,7 +63,7 @@ const UNREACHABLE: &str = "segment_unreachable";
 const START_LOST: &str = "start_lost";
 /// la première image commence avant la capture : aucune séquence n'en manque.
 const CAPTURE_START: &str = "capture_start";
-/// le début de la première image est arrivé avant la PMT : reçu, mais pas lu.
+/// le début de la première image est avant la PMT : pas lu, qu'il ait été reçu ou non.
 const BEFORE_PMT: &str = "before_pmt";
 /// la piste est chiffrée : aucune de ses images n'est lue.
 const ENCRYPTED: &str = "encrypted";

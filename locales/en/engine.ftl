@@ -26,7 +26,7 @@ ts-au-no-pts = Picture without PTS on PID { $pid }: PTS estimated.
 ts-au-too-large = Picture ignored on PID { $pid }: { $size } bytes, more than the maximum picture size.
 ts-au-unresolved = Picture ignored on PID { $pid }: position or PES not found in the stream.
 ts-capture-starts-mid-picture = The video on PID { $pid } starts in the middle of a picture: { $why ->
-        [before_pmt] the start of this picture came before the table (PMT) that declares the video
+        [before_pmt] the start of this picture is before the table (PMT) that declares the video
         [pes_start] lost or unreadable packets come before it, and the start of this picture may have been among them
        *[capture_start] the start of this picture is before the start of the file
     }. What is left of it: { $bytes ->
@@ -1658,7 +1658,7 @@ buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe 
     [unknown-fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full: the picture may not be complete in it
     [start-lost] the start of the picture is lost: it is not judged, and is not used to judge the others
     [capture-start] first picture, cut by the start of the capture: nothing is missing from the stream
-    [before-pmt] the start of the picture came before the table (PMT) that declares the video, and is not read: the picture is not judged, and is not used to judge the others
+    [before-pmt] the start of the picture is before the table (PMT) that declares the video, and was not read: the picture is not judged, and is not used to judge the others
     [before-access] the stream starts before the first access point: these pictures cannot be decoded on their own
     [access-late] the first access point comes more than 10 s after the start of the stream
     [before-pcr] the first PCR has not arrived yet: the arrival time of the packets is unknown
@@ -1838,6 +1838,6 @@ export-timing-why = { $reason ->
     [unknown_fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full
     [start_lost] the start of the picture is lost: it is not judged, and is not used to judge the others
     [capture_start] first picture, cut by the start of the capture: nothing is missing from the stream
-    [before_pmt] the start of the picture came before the table (PMT) that declares the video, and is not read: the picture is not judged, and is not used to judge the others
+    [before_pmt] the start of the picture is before the table (PMT) that declares the video, and was not read: the picture is not judged, and is not used to judge the others
    *[other] reason this version cannot name
 }

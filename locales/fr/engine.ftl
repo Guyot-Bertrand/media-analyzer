@@ -26,7 +26,7 @@ ts-au-no-pts = Image sans PTS sur le PID { $pid } : PTS estimé.
 ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus que la taille maximale d'une image.
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
 ts-capture-starts-mid-picture = La vidéo du PID { $pid } commence au milieu d'une image : { $why ->
-        [before_pmt] le début de cette image est arrivé avant la table (PMT) qui déclare la vidéo
+        [before_pmt] le début de cette image est avant la table (PMT) qui déclare la vidéo
         [pes_start] des paquets perdus ou illisibles la précèdent, et le début de cette image a pu en faire partie
        *[capture_start] le début de cette image est avant le début du fichier
     }. Il en reste { $bytes ->
@@ -1674,7 +1674,7 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
     [unknown-fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr : l'image n'y est peut-être pas entière
     [start-lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
     [capture-start] première image, coupée par le début de la capture : rien ne manque au flux
-    [before-pmt] le début de l'image est arrivé avant la table (PMT) qui déclare la vidéo, et n'est pas lu : l'image n'est pas jugée, et ne sert pas à juger les autres
+    [before-pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
     [before-access] le flux commence avant le premier point d'accès : ces images ne peuvent pas être décodées seules
     [access-late] le premier point d'accès vient plus de 10 s après le début du flux
     [before-pcr] le premier PCR n'est pas encore arrivé : l'heure d'arrivée des paquets est inconnue
@@ -1854,6 +1854,6 @@ export-timing-why = { $reason ->
     [unknown_fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr
     [start_lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
     [capture_start] première image, coupée par le début de la capture : rien ne manque au flux
-    [before_pmt] le début de l'image est arrivé avant la table (PMT) qui déclare la vidéo, et n'est pas lu : l'image n'est pas jugée, et ne sert pas à juger les autres
+    [before_pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
    *[other] raison que cette version ne sait pas nommer
 }

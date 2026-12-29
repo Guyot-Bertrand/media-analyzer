@@ -317,7 +317,7 @@ causes! {
     StartLost => "start-lost",
     /// L'image commence avant le début de la capture.
     CaptureStart => "capture-start",
-    /// Le début de l'image est arrivé avant la PMT qui déclare la vidéo : reçu, mais pas lu.
+    /// Le début de l'image est avant la PMT qui déclare la vidéo : pas lu, qu'il ait été reçu ou non.
     BeforePmt => "before-pmt",
 }
 
@@ -382,7 +382,7 @@ mod tests {
             assert_eq!((cause.is_edge(), cause.is_exempt()), (edge, false));
             let code = match why {
                 LostWhy::CaptureStart => "capture-start",
-                // Reçu, mais pas lu : ce n'est pas une perte.
+                // Pas lu, sans que rien dise une perte.
                 LostWhy::BeforePmt => "before-pmt",
                 _ => "start-lost",
             };

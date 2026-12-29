@@ -797,9 +797,9 @@ describe("final review of the milestone", () => {
     const lost = await show(engine(of("start_lost")));
     expect(summary()).toContain("vidéo non jugée en entier (début d'image perdu)");
     lost.unmount();
-    // Reçu, mais pas lu : jamais dit perdu.
+    // Pas lu : jamais dit perdu, ni reçu.
     await show(engine(of("before_pmt")));
-    expect(summary()).toContain("vidéo non jugée en entier (début d'image reçu avant la PMT)");
+    expect(summary()).toContain("vidéo non jugée en entier (début d'image avant la PMT)");
     expect(summary()).not.toContain("perdu");
   });
 

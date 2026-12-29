@@ -7,14 +7,14 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ma_core::{AlignStatus, Integrity, LostWhy, Severity, StampSource};
+use ma_core::{AlignStatus, Integrity, LostWhy, Severity, StampFlags, StampSource};
 use ma_open::{
     CheckOptions, Enabled, FactsQuality, Families, FrameInfo, Gap, MediaFile, TimingOptions,
 };
 use ma_store::{MessageFilter, PageFrom, RuleUnjudgedRow, RunStatus};
 use ma_testkit::corpus_file;
 use ma_testkit::cut::{SourcePicture, cut_before, drop_packets, picture_map, split_heads};
-use ma_testkit::tstd_mux::{PMT_PID, VIDEO_PID};
+use ma_testkit::tstd_mux::{PMT_PID, TestAu, VIDEO_PID};
 use ma_trace::covers;
 
 #[path = "common/made.rs"]
@@ -336,6 +336,58 @@ fn a_step_just_after_the_capture_start_is_said() {
         .map(|u| (u.why.as_str(), u.count))
         .collect();
     assert_eq!(left, [(EDGE, 1)]);
+}
+
+/// Images B et aucun point d'accès : la vraie place de l'image coupée peut être après des images qui la suivent.
+/// Sa case, mise en tête faute de PTS, n'accuse pas la cadence.
+#[covers("LOST.ANA.01")]
+#[test]
+fn a_cut_reference_before_b_pictures_accuses_nobody() {
+    // I0 P3 B1 B2 P6 B4 B5… : la capture commence dans P6, aucune I ensuite.
+    let order = (0..100_u64).flat_map(|g| match g {
+        0 => vec![0],
+        g => vec![3 * g, 3 * g - 2, 3 * g - 1],
+    });
+    let mut aus: Vec<TestAu> = (0..)
+        .zip(order)
+        .map(|(decode, shown)| TestAu {
+            bytes: picture(Some((25, 1)), decode, shown),
+            pts: 90_000 + (shown.cast_signed() + 2) * 3_600,
+            dts: Some(90_000 + decode.cast_signed() * 3_600),
+            stamps: OWN.with(StampFlags::DTS),
+        })
+        .collect();
+    let head = 4;
+    // Des jeux de paramètres devant l'image suivante, qui n'est pas un point d'accès pour autant.
+    let aud = 6;
+    aus[head + 1].bytes.splice(aud..aud, sets(Some((25, 1))));
+    aus[head].bytes.extend([0, 0, 0, 1, 12]);
+    aus[head].bytes.extend([0xFF; 1_000]);
+    aus[head].bytes.push(0x80);
+    let ts = mux(aus).build().0;
+    let map = picture_map(&ts, VIDEO_PID);
+    let media = open("t.ts", &cut_before(&ts, map[head].packets[2]));
+    let media = media.media.as_ref();
+    let found = lost(media);
+    assert!(
+        matches!(found[..], [ref f] if matches!(f.integrity, Integrity::StartLost(l) if l.why == LostWhy::CaptureStart)),
+        "{found:#?}"
+    );
+    let source = media.source(VIDEO).unwrap();
+    assert!((0..source.len()).all(|i| !source.entry(i).unwrap().is_start()));
+    let options = TimingOptions {
+        threshold_ms: 40,
+        families: Families::default(),
+    };
+    let timing = media.timing_analysis().unwrap();
+    let run = timing.run(VIDEO, None, options, &|| false).unwrap();
+    let episodes = media.store().episodes(run, VIDEO).unwrap();
+    let said: Vec<_> = episodes.iter().map(|e| (&e.rule, e.first_idx)).collect();
+    assert_eq!(said, []);
+    // Loin d'elle, la cadence se juge.
+    let rules = media.store().rule_results(run, VIDEO).unwrap().0;
+    let step = rules.iter().find(|r| r.rule == "tim-cadence-step");
+    assert!(step.is_some_and(|r| r.judged), "{rules:#?}");
 }
 
 /// Une image abîmée aux côtés d'une image au début perdu : ce qui manque peut venir de l'une ou de l'autre, et
