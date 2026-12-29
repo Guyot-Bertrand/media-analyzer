@@ -1334,6 +1334,7 @@ describe("measure", function () {
             const input = document.querySelector<HTMLInputElement>('[data-testid="goto-input"]');
             if (input === null) return;
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(to));
+            input.dispatchEvent(new Event("input", { bubbles: true }));
             input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
           }, CBR_FRAMES - 1 - (i % 50)),
         );

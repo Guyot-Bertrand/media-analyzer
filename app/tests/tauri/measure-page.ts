@@ -121,6 +121,9 @@ export async function pageJumpBeyond(arg: { to: number; timeoutMs: number; pendi
     return { readOnly, trace: trace.map((e) => ({ ...(e as object), t: Math.round((e as { t: number }).t - t0) })), gotoCalls };
   };
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(arg.to));
+  // Comme une frappe : sans `input`, l'interface ignore la saisie et un rendu remet l'image courante
+  // dans le champ (image 0 demandée au lieu de `to`, vu une fois dans la campagne de M8f).
+  input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
   for (;;) {
     const refused = notice();
