@@ -286,6 +286,15 @@
   background: var(--type-b);
 }
 
+.video-type-unknown {
+  background: var(--overlay-label-bg);
+}
+
+/* Détail d'une image perdue : une ligne par fait. */
+.video-state .empty-state-body {
+  white-space: pre-line;
+}
+
 .video-mode,
 .video-corrupt {
   padding: 0 var(--space-1);

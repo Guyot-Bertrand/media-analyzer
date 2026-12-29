@@ -332,6 +332,45 @@ thumb-tip-no-pts = PTS: missing from the stream
 thumb-tip-sep = {" · "}
 thumb-tip-undecodable = Picture not decodable: it precedes the first access point or depends on a missing picture
 thumb-tip-damaged = Bytes of this picture were lost in the transport
+thumb-label-degraded = { $type }, degraded
+type-unknown = unknown type
+type-unknown-tip = Unknown picture type: the header that gives it was not read
+# Lost or degraded picture (thumbnail, Video view, Data panel; M8f-bis)
+lost-label-start = Start lost
+lost-label-capture = Cut at start of file
+lost-label-nothing = Lost
+lost-label-about = About { $n } pictures lost
+lost-label-unknown = Loss, unknown number of pictures
+lost-degraded = Degraded
+lost-why-slice-start = The start of this picture's data was lost in the transport: it cannot be decoded.
+lost-why-pes-start = The first packet of this picture is missing (lost or unreadable): it cannot be decoded.
+lost-why-nothing = This picture was entirely lost in the transport: its place is deduced from the neighbouring pictures.
+lost-why-capture-start = The file starts in the middle of this picture: this is normal for a capture taken while on air.
+lost-why-before-pmt = The start of this picture is before the table (PMT) that declares the video, and was not read.
+lost-why-about = Long loss in the transport: about { $n } pictures are missing here, shown as a single entry.
+lost-why-unknown = { $why ->
+    [clock_break] The counter and the clock change here (loss, or files joined end to end): the number of missing pictures cannot be deduced.
+    [variable_rate] Pictures were lost here: the rate of the neighbouring pictures is not regular, or not established, and their number cannot be deduced.
+    [unequal_durations] Pictures were lost here: they do not all have the same duration, and several numbers are possible.
+   *[several_losses] Pictures were lost here: several losses follow each other, and their number cannot be deduced.
+}
+lost-bytes = { $n ->
+    [0] No bytes received
+    [one] { $n } byte received
+   *[other] { $n } bytes received
+}
+lost-packets = { $n ->
+    [one] At least { $n } packet lost
+   *[other] At least { $n } packets lost
+}
+lost-packets-unknown = Unknown number of packets lost
+lost-pts-estimated = PTS { $pts } (estimated)
+lost-pts-unknown = PTS unknown
+lost-numbers-approximate = The numbers of the following pictures are approximate.
+lost-depends = { $state ->
+    [lost] May depend on picture { $n }, lost
+   *[damaged] May depend on picture { $n }, damaged
+}
 thumb-recenter = Recenter
 thumb-recenter-tip = Bring the bar back to the current frame without changing frames
 nav-mode = Navigation mode
@@ -444,6 +483,7 @@ data-depth-split = { $luma }-bit luma · { $chroma }-bit chroma
 data-ctb = CTB size
 data-ctb-tip = Size of a CTB in luma samples (HEVC), “—” outside HEVC
 data-frames = Pictures
+data-frames-lost = { $n }, { $lost } of them with their start not read
 data-frames-tip = Number of pictures indexed in the stream
 data-duration = Duration
 data-duration-tip = Duration of the video track from the index (first to last PTS + 1 picture)
@@ -568,10 +608,11 @@ data-pid-tip = PID of the picture’s elementary stream
 data-pts = PTS
 data-pts-tip = Presentation Time Stamp of the stream, 90 kHz (ISO/IEC 13818-1 §2.4.3.7)
 data-pts-estimated = { $value } (estimated, absent from the stream)
+data-pts-unknown = unknown
 data-dts = DTS
 data-dts-tip = Decoding Time Stamp of the stream, 90 kHz; “—” when not transmitted
 data-pts-delta = PTS − PTS0
-data-pts-delta-tip = Presentation time relative to the PTS of the stream’s first picture
+data-pts-delta-tip = Presentation time relative to the stream’s first known PTS
 data-packet = Packet number
 data-packet-tip = Number of the TS packet carrying the start of the picture’s PES
 data-offset = Offset
@@ -623,6 +664,12 @@ data-captions = CEA-608/708
 data-captions-tip = Closed captions in the picture’s user data
 data-captions-value = present
 data-no-tracks = No other track in the picture’s program.
+data-tracks-start-lost = { $why ->
+    [capture_start] The file starts in the middle of this picture, and its time was not read: no unit of the other tracks is attached to it.
+    [before_pmt] The start of this picture is before the table (PMT) that declares the video, and its time was not read: no unit of the other tracks is attached to it.
+    [nothing] This picture is lost, and its time was not read: no unit of the other tracks is attached to it.
+   *[other] The start of this picture is lost, and its time was not read: no unit of the other tracks is attached to it.
+}
 
 ## Report (Report.dc.html)
 report-title = Report

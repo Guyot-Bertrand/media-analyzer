@@ -190,7 +190,7 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
     case "not_decodable":
       return {
         id: lookup(NOT_DECODABLE, e.reason, "err-not-decodable-other"),
-        // Image perdue ou abîmée dont celle-ci dépend, en ordre de présentation.
+        // Image perdue ou abîmée dont celle-ci peut dépendre, en ordre de présentation.
         args: e.reason === "missing_reference" ? { missing: e.missing ?? "unknown" } : {},
       };
     case "decode":

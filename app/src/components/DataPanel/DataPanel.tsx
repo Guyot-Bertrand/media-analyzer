@@ -20,6 +20,7 @@ import { EngineFailure } from "../../api/errors";
 import { EmptyState, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { isDash } from "../StructureTree/dash";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import { isLost, lostDetail, lostLabel, typeLetter } from "../ThumbnailBar/lost";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 import { CopyContext, KeyValue, useCopyState } from "./KeyValue";
@@ -43,7 +44,8 @@ type TabId = "seq" | "ts" | "manifest";
 const TABS: readonly TabId[] = ["seq", "ts"];
 /** Manifeste sans variante analysée (DataPanel.dc.html) : un seul onglet, « Manifeste ». */
 const MANIFEST_TABS: readonly TabId[] = ["manifest"];
-
+/** Images lues pour trouver le premier PTS connu, quand celui de la première image ne l'est pas. */
+const FIRST_PTS_WINDOW = 32;
 
 
 const CHROMA: Record<string, string> = { monochrome: "4:0:0", c420: "4:2:0", c422: "4:2:2", c444: "4:4:4" };
@@ -165,6 +167,23 @@ export function DataPanel({
     "frames_window",
     !seqTab && base !== null ? { ...base, mode: "all", pres_idx: 0, count: 1 } : null,
   );
+  const lastFirst = valueOf(firstQ);
+  const firstRead = lastFirst?.video === video ? (lastFirst.items[0] ?? null) : null;
+  // Capture commencée au milieu d'une image : la première n'a pas de PTS connu, PTS0 est celui de la
+  // première image qui en a un. Une image de plus n'est lue que dans ce cas.
+  const headUnknown = !seqTab && base !== null && firstRead?.pts_unknown === true;
+  const pts0Missing = useRef(false);
+  const knownQ = useEngineQuery(
+    "frames_window",
+    headUnknown && base !== null ? { ...base, mode: "all", pres_idx: 0, count: FIRST_PTS_WINDOW } : null,
+    { refreshOn: (e) => e.type === "index_progress" && pts0Missing.current },
+  );
+  const lastKnown = headUnknown ? valueOf(knownQ) : null;
+  const firstKnown = lastKnown?.video === video ? (lastKnown.items.find((i) => i.pts !== null) ?? null) : null;
+  const first = headUnknown ? firstKnown : firstRead;
+  useLayoutEffect(() => {
+    pts0Missing.current = headUnknown && firstKnown === null;
+  });
   const alignAgain = useRef(false);
   const alignQ = useEngineQuery(
     "alignment",
@@ -220,8 +239,6 @@ export function DataPanel({
   // Valeurs de la piste : jamais celles d'une autre, rendues par `valueOf` pendant la lecture.
   const lastStats = valueOf(statsQ);
   const stats = lastStats?.video === video ? lastStats : null;
-  const lastFirst = valueOf(firstQ);
-  const first = lastFirst?.video === video ? (lastFirst.items[0] ?? null) : null;
 
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
     const i = tabs.indexOf(tab);
@@ -250,8 +267,9 @@ export function DataPanel({
   } else if (seqTab) {
     body = (
       <>
+        <LostGroup item={picture.item} />
         <SequenceGroup frame={picture.frame} stats={stats} error={errorOf(frameQ) ?? errorOf(statsQ)} interp={interp} n={n} />
-        <PictureGroup frame={picture.frame} error={errorOf(frameQ)} n={n} />
+        <PictureGroup frame={picture.frame} startLost={isLost(picture.item)} error={errorOf(frameQ)} n={n} />
         {picture.frame?.segment !== undefined ? (
           // Image d'une variante (DataPanel.dc.html) : segment et événements actifs à la place des
           // statistiques de prédiction.
@@ -272,8 +290,13 @@ export function DataPanel({
     const { item, alignment } = picture;
     const pts0 = first?.pts ?? null;
     const stamp = (v: number): string => `${n(v)} · ${seconds(v)}`;
+    // `pts_unknown` d'abord : `pts_estimated` est vrai aussi d'un PTS inconnu.
     const pts =
-      item.pts === null ? "—" : item.pts_estimated ? t("data-pts-estimated", { value: stamp(item.pts) }) : stamp(item.pts);
+      item.pts_unknown === true ? t("data-pts-unknown") : item.pts === null ? "—" : item.pts_estimated ? t("data-pts-estimated", { value: stamp(item.pts) }) : stamp(item.pts);
+    const dts =
+      item.dts !== null
+        ? stamp(item.dts)
+        : item.dts_estimated === undefined ? "—" : t("data-pts-estimated", { value: stamp(item.dts_estimated) });
     // Écart estimé si l'un des deux PTS l'est ; « — » à travers une discontinuité.
     const d = item.pts === null || pts0 === null ? null : ptsDelta(item.pts, pts0);
     const delta =
@@ -290,10 +313,11 @@ export function DataPanel({
       </>
     ) : (
       <>
-        <Group id="ts" titleId="data-group-ts" error={errorOf(itemQ) ?? errorOf(firstQ)}>
+        <LostGroup item={item} />
+        <Group id="ts" titleId="data-group-ts" error={errorOf(itemQ) ?? errorOf(firstQ) ?? (headUnknown ? errorOf(knownQ) : null)}>
           <KeyValue keyId="data-pid" tipId="data-pid-tip" value={isTs && video !== null ? pidLabel(video) : "—"} />
           <KeyValue keyId="data-pts" tipId="data-pts-tip" value={pts} />
-          <KeyValue keyId="data-dts" tipId="data-dts-tip" value={item.dts === null ? "—" : stamp(item.dts)} />
+          <KeyValue keyId="data-dts" tipId="data-dts-tip" value={dts} />
           <KeyValue keyId="data-pts-delta" tipId="data-pts-delta-tip" value={delta} />
         </Group>
         <Group id="pos" titleId="data-group-pos">
@@ -356,6 +380,21 @@ export function DataPanel({
             : t("data-copy-failed", { reason: copyStatus.reason })}
       </p>
     </div>
+  );
+}
+
+/** Image au début perdu : le libellé de sa vignette et ce qu'on en sait (LOST.UI.01). */
+function LostGroup({ item }: { item: FrameItem }): JSX.Element | null {
+  const t = useT();
+  if (!isLost(item)) return null;
+  return (
+    <Group id="lost" titleId="lost-label-start" title={lostLabel(t, item.lost)}>
+      {lostDetail(t, item).map((line) => (
+        <p key={line} className="dp-note">
+          {line}
+        </p>
+      ))}
+    </Group>
   );
 }
 
@@ -442,7 +481,17 @@ function SequenceGroup({
         tipId="data-ctb-tip"
         value={s?.ctb_size == null ? dash : `${s.ctb_size} × ${s.ctb_size}`}
       />
-      <KeyValue keyId="data-frames" tipId="data-frames-tip" value={stats === null ? dash : n(stats.published)} />
+      <KeyValue
+        keyId="data-frames"
+        tipId="data-frames-tip"
+        value={
+          stats === null
+            ? dash
+            : stats.start_lost === undefined
+              ? n(stats.published)
+              : t("data-frames-lost", { n: stats.published, lost: stats.start_lost })
+        }
+      />
       <KeyValue
         keyId="data-duration"
         tipId="data-duration-tip"
@@ -459,10 +508,13 @@ function SequenceGroup({
 
 function PictureGroup({
   frame,
+  startLost,
   error,
   n,
 }: {
   frame: FrameData | null;
+  /** Début perdu : la structure n'a pas été lue, le moteur en rend une par défaut. */
+  startLost: boolean;
   error: Failure | null;
   n: (v: number) => string;
 }): JSX.Element {
@@ -471,7 +523,8 @@ function PictureGroup({
     return <Group id="pic" titleId="data-group-pic">{error === null && <Pending />}</Group>;
   }
   const p = frame.pic;
-  const type = p.nal_unit_name === null ? p.picture : `${p.nal_unit_name} (${p.nal_unit_type ?? "—"})`;
+  const unknown = p.picture === "UNKNOWN";
+  const type = p.nal_unit_name === null ? (unknown ? t("type-unknown") : p.picture) : `${p.nal_unit_name} (${p.nal_unit_type ?? "—"})`;
   const tiles = frame.tiles;
   const tileText =
     tiles !== null ? `${tiles.col_bd.length - 1} × ${tiles.row_bd.length - 1}` : p.tiles === null ? "—" : String(p.tiles);
@@ -481,12 +534,12 @@ function PictureGroup({
     <Group id="pic" titleId="data-group-pic">
       <KeyValue
         keyId="data-type"
-        tipId="data-type-tip"
+        tipId={unknown ? "type-unknown-tip" : "data-type-tip"}
         value={type}
-        raw
+        raw={!unknown || p.nal_unit_name !== null}
         lead={
           <span className={`dp-badge dp-badge-${p.picture}`} aria-hidden="true" translate="no">
-            {p.picture}
+            {typeLetter(p.picture)}
           </span>
         }
       />
@@ -498,7 +551,7 @@ function PictureGroup({
         <KeyValue keyId="data-poc" tipId="data-poc-tip" value={frame.poc === null ? "—" : String(frame.poc)} />
       )}
       <KeyValue keyId="data-size" tipId="data-size-tip" value={t("data-size-value", { n: n(frame.size) })} />
-      <KeyValue keyId="data-structure" tipId="data-structure-tip" value={t("data-structure-value", { s: p.structure })} mono={false} />
+      <KeyValue keyId="data-structure" tipId="data-structure-tip" value={startLost ? "—" : t("data-structure-value", { s: p.structure })} mono={false} />
       <KeyValue keyId="data-scan" tipId="data-scan-tip" value={t("data-scan-value", { scan: p.scan })} mono={false} />
       <KeyValue keyId="data-slices" tipId="data-slices-tip" value={`${p.slices} · ${tileText}`} />
       <KeyValue keyId="data-params" tipId="data-params-tip" value={paramsLabel(p.param_sets)} raw />
@@ -581,6 +634,15 @@ function TracksGroup({
       <Group id="tracks" titleId="data-group-tracks">
         <p className="dp-note" data-testid="data-tracks-refused">
           {failureText(alignment.refused).message}
+        </p>
+      </Group>
+    );
+  }
+  if (alignment.start_lost !== undefined) {
+    return (
+      <Group id="tracks" titleId="data-group-tracks" error={error}>
+        <p className="dp-note" data-testid="data-tracks-start-lost">
+          {t("data-tracks-start-lost", { why: alignment.start_lost })}
         </p>
       </Group>
     );

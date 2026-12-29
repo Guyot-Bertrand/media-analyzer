@@ -332,6 +332,45 @@ thumb-tip-no-pts = PTS : absent du flux
 thumb-tip-sep = {" · "}
 thumb-tip-undecodable = Image non décodable : elle précède le premier point d’accès ou dépend d’une image absente
 thumb-tip-damaged = Des octets de cette image ont été perdus dans le transport
+thumb-label-degraded = { $type }, dégradée
+type-unknown = type inconnu
+type-unknown-tip = Type d'image inconnu : l'en-tête qui le donne n'a pas été lu
+# Image perdue ou dégradée (vignette, vue Vidéo, panneau Données ; M8f-bis)
+lost-label-start = Début perdu
+lost-label-capture = Tronquée au début du fichier
+lost-label-nothing = Perdue
+lost-label-about = Environ { $n } images perdues
+lost-label-unknown = Perte, nombre d'images inconnu
+lost-degraded = Dégradée
+lost-why-slice-start = Le début des données de cette image a été perdu dans le transport : elle ne peut pas être décodée.
+lost-why-pes-start = Le premier paquet de cette image manque (perdu ou illisible) : elle ne peut pas être décodée.
+lost-why-nothing = Cette image a été entièrement perdue dans le transport : sa place est déduite des images voisines.
+lost-why-capture-start = Le fichier commence au milieu de cette image : c'est normal pour une capture prise en cours de diffusion.
+lost-why-before-pmt = Le début de cette image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu.
+lost-why-about = Longue perte dans le transport : environ { $n } images manquent ici, montrées par une seule case.
+lost-why-unknown = { $why ->
+    [clock_break] Le compteur et l'horloge changent ici (perte, ou fichiers mis bout à bout) : le nombre d'images manquantes ne se déduit pas.
+    [variable_rate] Des images ont été perdues ici : la cadence des images voisines n'est pas régulière, ou pas établie, et leur nombre ne se déduit pas.
+    [unequal_durations] Des images ont été perdues ici : elles n'ont pas toutes la même durée, et plusieurs nombres sont possibles.
+   *[several_losses] Des images ont été perdues ici : plusieurs pertes se suivent, et leur nombre ne se déduit pas.
+}
+lost-bytes = { $n ->
+    [0] Aucun octet reçu
+    [one] { $n } octet reçu
+   *[other] { $n } octets reçus
+}
+lost-packets = { $n ->
+    [one] Au moins { $n } paquet perdu
+   *[other] Au moins { $n } paquets perdus
+}
+lost-packets-unknown = Nombre de paquets perdus inconnu
+lost-pts-estimated = PTS { $pts } (estimé)
+lost-pts-unknown = PTS inconnu
+lost-numbers-approximate = Les numéros des images suivantes sont approximatifs.
+lost-depends = { $state ->
+    [lost] Peut dépendre de l'image { $n }, perdue
+   *[damaged] Peut dépendre de l'image { $n }, abîmée
+}
 thumb-recenter = Recentrer
 thumb-recenter-tip = Ramener la barre sur l’image courante, sans changer d’image
 nav-mode = Mode de navigation
@@ -444,6 +483,7 @@ data-depth-split = { $luma } bits luma · { $chroma } bits chroma
 data-ctb = Taille CTB
 data-ctb-tip = Taille d’un CTB en échantillons de luminance (HEVC), « — » hors HEVC
 data-frames = Images
+data-frames-lost = { $n }, dont { $lost } au début non lu
 data-frames-tip = Nombre d’images indexées dans le flux
 data-duration = Durée
 data-duration-tip = Durée de la piste vidéo d’après l’index (premier au dernier PTS + 1 image)
@@ -568,10 +608,11 @@ data-pid-tip = PID du flux élémentaire de l’image
 data-pts = PTS
 data-pts-tip = Presentation Time Stamp du flux, 90 kHz (ISO/IEC 13818-1 §2.4.3.7)
 data-pts-estimated = { $value } (estimé, absent du flux)
+data-pts-unknown = inconnu
 data-dts = DTS
 data-dts-tip = Decoding Time Stamp du flux, 90 kHz ; « — » s’il n’est pas transmis
 data-pts-delta = PTS − PTS0
-data-pts-delta-tip = Temps de présentation relatif au PTS de la première image du flux
+data-pts-delta-tip = Temps de présentation relatif au premier PTS connu du flux
 data-packet = N° de paquet
 data-packet-tip = Numéro du paquet TS qui porte le début du PES de l’image
 data-offset = Position
@@ -623,6 +664,12 @@ data-captions = CEA-608/708
 data-captions-tip = Sous-titres codés dans les données utilisateur de l’image
 data-captions-value = présents
 data-no-tracks = Aucune autre piste dans le programme de l’image.
+data-tracks-start-lost = { $why ->
+    [capture_start] Le fichier commence au milieu de cette image, et son instant n'est pas lu : aucune unité des autres pistes ne lui est rattachée.
+    [before_pmt] Le début de cette image est avant la table (PMT) qui déclare la vidéo, et son instant n'est pas lu : aucune unité des autres pistes ne lui est rattachée.
+    [nothing] Cette image est perdue, et son instant n'est pas lu : aucune unité des autres pistes ne lui est rattachée.
+   *[other] Le début de cette image est perdu, et son instant n'est pas lu : aucune unité des autres pistes ne lui est rattachée.
+}
 
 ## Rapport (Report.dc.html)
 report-title = Rapport
