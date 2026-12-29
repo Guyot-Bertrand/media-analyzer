@@ -5,18 +5,23 @@ mod common;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{TestEngine, WAIT, engine_with_hooks, wait_index, wait_job, wait_state};
+use common::{
+    TestEngine, WAIT, engine_custom, engine_with_hooks, wait_index, wait_job, wait_state,
+};
 use ma_bits::{BitWriter, escape};
 use ma_core::{Codec, StampFlags};
+use ma_decode::{DecodeError, DecodeErrorKind, Decoder, DecoderFactory, ModePref};
 use ma_engine::api::{
     AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, BreakCauseName, BuffersLaunch,
     BuffersRulesView, CadenceSourceName, CurveName, CurveUnit, DecodeModeName, FamilyName,
-    FrameIndex, JobId, JobInfo, JobKind, JobResult, JobState, LaunchPolicy, MAX_CURVE_POINTS,
-    MAX_PAGE, NoSlope, NotReadyReason, PassState, PictureTiming, Reply, ReportFilter, ReportFrom,
-    ReportRow, RequestField, SeriesQuery, SessionId, SessionState, Severity, TimingJob,
-    TimingReason, TimingSeries, TimingSettings, TimingUnjudged, TimingView, Verdict,
+    FrameIndex, FrameRequest, JobId, JobInfo, JobKind, JobResult, JobState, LaunchPolicy,
+    MAX_CURVE_POINTS, MAX_PAGE, NoSlope, NotReadyReason, PassState, PictureTiming, Reply,
+    ReportFilter, ReportFrom, ReportRow, RequestField, SeriesQuery, SessionId, SessionState,
+    Severity, TimingJob, TimingReason, TimingSeries, TimingSettings, TimingUnjudged, TimingView,
+    Verdict,
 };
 use ma_engine::{Engine, TestHooks};
+use ma_open::FsResolver;
 use ma_testkit::corpus_file;
 use ma_testkit::http::TestServer;
 use ma_testkit::tstd_mux::{AUDIO_PID, PacketPlan, TestAu, TstdMux, VIDEO_PID, slot_tick};
@@ -1716,6 +1721,46 @@ fn never_ahead_of_the_transport_analysis() {
         };
         assert!(pass.job > transport, "{launch:?}");
     }
+}
+
+/// Fabrique dont aucun décodeur ne s'ouvre.
+struct NoDecoder;
+
+impl DecoderFactory for NoDecoder {
+    fn open(&self, _: Codec, _: ModePref) -> Result<Box<dyn Decoder>, DecodeError> {
+        Err(DecodeError {
+            kind: DecodeErrorKind::Unsupported,
+            detail: "codec refusé (test)".into(),
+        })
+    }
+}
+
+/// Décodeur refusé à la première image : le mode est décidé (indisponible), donc les buffers n'attendent plus.
+#[covers("BUF.PASS.01")]
+#[test]
+fn a_refused_decoder_does_not_hold_the_pass() {
+    let t = engine_custom(
+        Arc::new(NoDecoder),
+        Arc::new(FsResolver),
+        TestHooks::default(),
+    );
+    let (s, video) = open(&t, &drifting());
+    done(&t, s, video);
+    let v = opened(&t, s, video);
+    assert_eq!(v.buffers_wait, Some(AnalysisWait::DecodeMode));
+    t.request_frame(
+        s,
+        FrameRequest {
+            video,
+            pres_idx: 0,
+            region: None,
+            out_width: 64,
+            out_height: 36,
+        },
+    )
+    .expect("demande d'image");
+    let v = until(&t, s, video, |v| v.buffers == PassState::Done);
+    assert_eq!(v.buffers_wait, None);
 }
 
 /// Un défaut de buffer va jusqu'à la vue : épisode, groupe, verdict.

@@ -1009,6 +1009,8 @@ impl Worker {
                 video,
                 mode,
             });
+            // Mode décidé : ce qui l'attendait (analyses, buffers) part ou renonce.
+            (self.env.mode_changed)();
         }
     }
 
