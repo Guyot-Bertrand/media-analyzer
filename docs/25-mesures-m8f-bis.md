@@ -85,4 +85,5 @@ La cible `ts_index` vérifie en plus que la cause d'une image la précède en or
 
 - Les cases d'images perdues ne valent que pour le TS. Une capture prise en cours de diffusion a presque toujours une case de plus en tête.
 - Les images reçues avant la première PMT ne sont pas dans l'index : un message en donne le nombre.
+- Une image dont le début est arrivé avant la première PMT (« Début non lu ») n'est pas un bord normal : elle empêche le vert, à la différence de l'image coupée par le début de la capture. C'est très courant sur une capture brute.
 - Une perte d'un multiple exact de 16 paquets ne se voit pas au compteur de continuité, donc n'a pas de case.

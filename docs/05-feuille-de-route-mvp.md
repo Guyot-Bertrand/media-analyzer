@@ -823,6 +823,7 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - Perte juste avant un `discontinuity_indicator` de la vidéo : le saut de compteur y est permis, rien n'est dit.
   - Perte à côté d'images embrouillées : les images perdues ne sont pas comptées, puisque rien ne dit combien il y en a d'embrouillées.
   - Une perte qu'aucun compteur ne montre avant la tête (vidéo seule après la PMT) laisse l'image dite « tronquée au début du fichier ». Une perte d'une autre piste à cheval sur la tête donne `pes_start`, même si elle vient après. Des octets parasites dans la tête, à compteur continu, la laissent `capture_start` (décidé : `ts-resync` les signale).
+  - Paquet envoyé trois fois dans une tête `capture_start` : pas une perte à l'indexation, mais une à la relecture (`Replay`, `es_read.rs`), qui en note une sur une image où rien ne manque.
 - **Compte et places** :
   - Cadence variable : le nombre est dit inconnu dès que deux comptes sont possibles ; si l'écart admet « aucune image perdue », rien n'est ajouté et l'image d'avant reste abîmée. Un changement de cadence à l'endroit d'une perte, ou quelques images avant, est jugé à l'ancienne cadence : une image peut être ajoutée à tort.
   - Longue coupure : au-delà de 10 s, une seule case « environ N images », numéros suivants approchés. Un saut d'horloge en avant de plus de 10 s, sans annonce, tombe dans ce cas : deux captures à 5 h d'écart donnent des centaines de milliers d'images.
@@ -855,6 +856,8 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - Voisines d'une perte : comptées sous « le début de l'image est perdu », alors que le leur est reçu. Après un début perdu, une autre perte de la même séquence n'est plus dite « abîmée » dans la fiche.
   - Une seule image de tête coupée fait parcourir toute la séquence à chaque lecture de la fiche (`rated_facts`) ; `first_received` parcourt les premières images perdues sans regarder l'arrêt.
   - Après une image au PTS inconnu, le point de reprise du timing garde sa clé interne (effet limité au seuil de saut).
+  - POC (`PocWalker::next`) : une image perdue sans octet ne rend pas le parcours douteux ; après une longue perte (plus de la moitié du cycle de `pic_order_cnt_lsb`), le POC peut être faux jusqu'à l'IDR suivante.
+  - POC (`last_rap`, `ma-open/src/syntax.rs`) : le départ se choisit sur `rap`, et non sur `is_start()` ; un point d'accès dont un seul champ est lu peut servir de départ, alors que `ma-decode` le refuse. Effet non vérifié.
 - **Contrat et textes du moteur** :
   - `pic.structure` d'une image au début perdu sort « frame » dans l'export, comme si elle était lue (le panneau montre « — »). Un PTS déduit sort sans marque dans l'export de l'image (le CSV du timing le laisse vide).
   - `missing_reference` ne dit pas que le numéro est en ordre de présentation ; il n'est essayé qu'avec une cause perdue, jamais abîmée.
@@ -876,10 +879,17 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - Dialogue d'export lui-même focalisé (export lancé) : Maj+Tab n'est pas retenu et peut sortir vers le navigateur.
   - En anglais, le dialogue dit « frame » comme les autres exports, le fichier exporté dit « picture ».
   - Dialogue d'erreur : corps et boutons en 16 px, contre 12 à 13 ailleurs (antérieur).
+  - « Annuler » devient « Fermer » à la même place, et Échap répété n'est pas filtré : un double-clic ou une touche tenue annule puis ferme, sans que l'issue soit lue.
+  - Nom proposé dans un dossier lisible mais non inscriptible (disque ou partage en lecture seule) : pas de repli vers le dossier personnel ; l'export échoue, et le dit.
+  - Manifeste seul (racine « other ») : la ligne « Contenu » du dialogue et l'en-tête du fichier annoncent un index des images, vide. Sans essai.
 - **Essais** :
-  - Sensibles à la charge : `open_goes_opening_then_ready_and_reports_the_file` (seuil de 100 ms), `progress_is_reported_at_least_once_per_second`, `many_tracks_backlog_memory_bounded`, `cancel_under_500ms` (une demande d'annulation de plus que prévu, une fois).
+  - Sensibles à la charge : `open_goes_opening_then_ready_and_reports_the_file` (seuil de 100 ms), `progress_is_reported_at_least_once_per_second`, `many_tracks_backlog_memory_bounded`, `chosen_video_first` (l'état des trois vidéos est relevé en trois lectures : deux « en cours » vus une fois), `cancel_under_500ms` (une demande d'annulation de plus que prévu, une fois).
   - `lost_analyses.rs` compare des ensembles d'identifiants : un défaut de plus du même identifiant passerait, et les fautes de syntaxe n'y sont pas comparées. `skippable_pictures_look_before_their_access` n'essaie pas une tête au début perdu.
   - Jamais vus rouges : `the_only_picture_is_kept`, `scrambled_head_creates_nothing`, `returning_pid_has_no_head`, `loss_between_a_cut_field_and_the_next_one`, et trois essais de `lost_analyses.rs`.
+  - `ma_testkit::cut` : `drop_packets` (rang hors du fichier) et `pmt_after` (aucune PMT avant le paquet) rendent le flux intact sans le dire ; l'appelant doit vérifier que l'amputation a changé le fichier.
+  - La fermeture du dialogue après une annulation acceptée n'est essayée que pour le diagnostic (code commun à tous les exports).
+  - `a_lost_packet_adds_no_picture` admet moins d'images pour n'importe quel paquet de PAT ou de PMT : que seules la première PAT et la première PMT en coûtent (`docs/25-mesures-m8f-bis.md`, §2) vient du relevé, pas d'un essai.
+- **Notes de version** : le brouillon (`docs/25-mesures-m8f-bis.md`, §4, « Exporter un diagnostic ») ne dit pas que les en-têtes de paquets ne valent que pour le TS.
 
 ## Version complète de M8, à la fin de M8g
 
