@@ -96,6 +96,8 @@ const SETUPS: Record<string, Setup> = {
   // Conformité lancée d'office ; deux séquences de tailles différentes par la fenêtre d'ouverture.
   "sheet.e2e.ts": { file: "h264_level_rate.ts", dialog: "h264_two_sequences.h264", settings: ANALYSE_ALL },
   "workspace.e2e.ts": { file: "ts_cbr25.ts" },
+  // Réglages par défaut : la passe des buffers attend l'ouverture de l'onglet Timing.
+  "timing.e2e.ts": { file: "ts_cbr25.ts" },
 };
 
 /** Fichiers lancés : le banc de mesure seul avec `MA_MEASURE=1`, sinon tous les autres. */
