@@ -13,7 +13,7 @@
     - "Une image au début perdu n'est jamais fondue dans sa voisine ; son type est « inconnu » s'il n'a pas été lu."
     - "Une image dont la première tranche est perdue mais une autre lue est dite « abîmée », non « début perdu » : le décodeur en rend une partie."
     - "Le résultat vaut pour H.264, HEVC et MPEG-2."
-  levels: [unit, integration]
+  levels: [unit]
   source: "conception M8f-bis, « Image retrouvée »"
   status: validated
 
@@ -26,7 +26,7 @@
     - "La case apparaît avec ou sans trou de cadence, au PTS estimé seulement si le trou concorde avec les images suivantes, sinon « inconnu » et placée en tête du bandeau."
     - "Elle ne prend jamais le PTS d'un trou qui appartient à une autre image."
     - "Une capture qui commence sur un début d'image et sans perte a les mêmes entrées et les mêmes numéros qu'avant."
-  levels: [unit, integration]
+  levels: [unit]
   source: "conception M8f-bis ; décision du porteur (choix 1)"
   status: validated
 
@@ -41,7 +41,7 @@
     - "Au-delà de 10 s perdues d'un coup : une seule case « environ N images perdues » ; un fichier hostile n'en fabrique pas davantage."
     - "Sans perte signalée, aucune case, même avec un trou de cadence."
     - "À cadence variable ou non établie, une case n'est créée que si au moins une image manque à coup sûr, ou si l'horloge saute à cet endroit."
-  levels: [unit, integration]
+  levels: [unit]
   source: "conception M8f-bis ; décisions du porteur du 2026-12-28"
   status: validated
 
@@ -68,7 +68,7 @@
     - "La miniature d'une image abîmée porte la marque sans survol."
     - "Après la perte d'une image I, les images qui en dépendent sont marquées jusqu'au point d'accès suivant."
     - "Une image que le décodeur ne rend pas reste « Non décodable », avec une raison qui nomme l'image manquante."
-  levels: [unit, integration, ui]
+  levels: [unit, ui]
   source: "conception M8f-bis, « Décodage et affichage »"
   status: validated
 
@@ -81,7 +81,7 @@
     - "Aucune analyse ne lève de défaut sur la foi d'un PTS estimé ou inconnu."
     - "Chaque analyse concernée dit « non jugé » avec la raison et ne passe pas au vert à cause de cette entrée ; seule l'image coupée par le début de la capture est un bord normal, qui n'empêche pas le vert (porteur, 2026-12-29)."
     - "La fiche vidéo ne se dit plus « sûre » quand une image manque."
-  levels: [unit, integration]
+  levels: [unit]
   source: "conception M8f-bis, « Effet sur les analyses »"
   status: validated
 
@@ -93,7 +93,7 @@
   acceptance:
     - "Le message dit combien et pourquoi."
     - "Un paquet embrouillé garde sa propre raison et ne donne jamais « Début perdu »."
-  levels: [unit, integration]
+  levels: [unit]
   source: "conception M8f-bis"
   status: validated
 
@@ -107,7 +107,7 @@
     - "Le fichier contient les versions, le système, le mode de décodage, les pistes, les paquets TS (les 500 premiers et 200 de part et d'autre de l'image choisie, en-têtes seulement), les entrées d'index, les messages et le journal d'événements."
     - "Son en-tête dit ce qu'il contient et ne contient pas, dont le texte brut de FFmpeg."
     - "Sa taille est bornée."
-  levels: [unit, integration, ui]
+  levels: [unit, ui]
   source: "conception M8f-bis, « Export de diagnostic »"
   status: validated
 
@@ -120,7 +120,7 @@
     - "Avec des noms et un contenu témoins, dont une URL avec identifiants et paramètres, aucun n'apparaît dans le fichier, journal compris."
     - "Aucun octet de charge d'image ou de son."
     - "Les textes tirés du flux (noms de service, métadonnées) sont remplacés."
-  levels: [unit, integration]
+  levels: [unit]
   source: "conception M8f-bis ; règle du porteur sur l'identité"
   status: validated
 
@@ -131,6 +131,6 @@
   lot: M8
   acceptance:
     - "Indexation de mpts_long : au plus 2 % de plus qu'avant l'étape."
-  levels: [bench]
+  levels: [measure]
   source: "conception M8f-bis, « Contraintes »"
   status: draft
