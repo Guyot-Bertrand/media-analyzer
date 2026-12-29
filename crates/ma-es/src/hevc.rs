@@ -215,14 +215,15 @@ impl Hevc {
         let Some(sps) = self.active().1 else {
             return 0;
         };
-        match &sps.vui {
-            Some(v) if v.field_seq => 1,
-            Some(v) if v.frame_field_info_present => {
-                let read = self.au.timing.and_then(|t| t.pic_struct(0));
-                read.map_or(0, frame_fields)
-            }
-            _ if sps.complete => 2,
-            _ => 0,
+        if sps.vui.as_ref().is_some_and(|v| v.field_seq) {
+            1
+        } else if ma_h265::frame_field_info(sps) {
+            let read = self.au.timing.and_then(|t| t.pic_struct(0));
+            read.map_or(0, frame_fields)
+        } else if sps.complete {
+            2
+        } else {
+            0
         }
     }
 

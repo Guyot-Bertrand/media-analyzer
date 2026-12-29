@@ -45,7 +45,7 @@ use ma_core::hdr::{ContentLight, Mastering};
 use ma_core::{MsgDef, PictureType, SeiTiming, Timecode};
 
 pub use grid::{slice_grid, tile_grid};
-pub use info::{facts, nal_unit_name, scan, seq_info};
+pub use info::{facts, frame_field_info, nal_unit_name, scan, seq_info};
 pub use poc::PocState;
 pub use slice::{LongRef, RefSet, SliceRefs};
 

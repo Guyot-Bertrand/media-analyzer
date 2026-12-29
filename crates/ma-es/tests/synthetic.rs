@@ -2304,11 +2304,18 @@ fn a_field_picture_lasts_one_field() {
 
 /// SPS HEVC minimal, avec `field_seq_flag` et `frame_field_info_present_flag` s'il a un VUI.
 fn hevc_sps_timed(vui: Option<(bool, bool)>) -> Vec<u8> {
+    hevc_sps_source(vui, (true, false))
+}
+
+/// `source` : `general_progressive_source_flag` et `general_interlaced_source_flag`.
+fn hevc_sps_source(vui: Option<(bool, bool)>, source: (bool, bool)) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.u(8, 1); // VPS 0, une sous-couche, sps_temporal_id_nesting_flag
     w.u(8, 1); // profil Main
     w.u(32, 0x6000_0000);
-    w.u(32, 0x9000_0000);
+    w.u(1, u64::from(source.0));
+    w.u(1, u64::from(source.1));
+    w.u(30, 0x1000_0000); // general_frame_only_constraint_flag
     w.u(16, 0);
     w.u(8, 93);
     w.ue(0);
@@ -2372,6 +2379,22 @@ fn hevc_pic_struct_fields() {
     assert_eq!(fields(Some((false, false)), Some(5)), 2);
     assert_eq!(fields(Some((false, true)), None), 0);
     assert_eq!(fields(Some((true, false)), None), 1);
+}
+
+/// Sans VUI, `frame_field_info_present_flag` vaut 1 si la source est dite à la fois progressive et entrelacée
+/// (H.265 §E.3.1) : l'image dure ce que dit `pic_struct`.
+#[test]
+#[ma_trace::covers("TIME.CADENCE.01")]
+fn hevc_pic_struct_is_read_when_inferred_without_vui() {
+    for source in [(true, true), (true, false), (false, true), (false, false)] {
+        for (ps, fields) in [(Some(5), 3), (Some(7), 4), (Some(0), 2), (None, 0)] {
+            let mut nals = vec![hevc_sps_source(None, source), hevc_pps(0, 0)];
+            nals.extend(ps.map(|p| timing_sei(&[39 << 1, 1], &[p << 4 | 0b0100])));
+            nals.push(hevc_slice(19, true, 0, 0, 2));
+            let want = if source == (true, true) { fields } else { 2 };
+            assert_eq!(fields_of(Codec::Hevc, &nals), [want], "{source:?} {ps:?}");
+        }
+    }
 }
 
 /// H.262 C.9 à C.12 : `repeat_first_field`, `top_field_first`, `progressive_sequence`.

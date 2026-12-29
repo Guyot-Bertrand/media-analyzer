@@ -83,7 +83,8 @@ pub(crate) fn sei_hrd<'a>(sps: &'a Sps, vps: Option<&'a Vps>) -> (Option<&'a Hrd
 
 /// Les infos de trame (`pic_struct`, `source_scan_type`, `duplicate_flag`) sont dans
 /// `pic_timing` : `frame_field_info_present_flag` ou, sans VUI, sa valeur déduite (§E.3.1).
-pub(crate) fn frame_field_info(sps: &Sps) -> bool {
+#[must_use]
+pub fn frame_field_info(sps: &Sps) -> bool {
     match &sps.vui {
         Some(v) => v.frame_field_info_present,
         None => sps.complete && sps.ptl.progressive_source && sps.ptl.interlaced_source,

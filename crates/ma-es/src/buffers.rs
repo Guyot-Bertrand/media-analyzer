@@ -333,10 +333,7 @@ fn hevc(sps: &ma_h265::Sps, vps: Option<&ma_h265::Vps>) -> BufferDecl {
                 across: h.fixed_across,
             })
         }),
-        pic_struct: match vui {
-            Some(v) => v.frame_field_info_present,
-            None => sps.complete && sps.ptl.progressive_source && sps.ptl.interlaced_source,
-        },
+        pic_struct: ma_h265::frame_field_info(sps),
         mpeg1: false,
     }
 }
