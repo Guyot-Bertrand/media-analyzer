@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ma_bits::BitWriter;
 use ma_core::{AxisTime, Codec, Severity, StampFlags};
-use ma_open::{CheckError, FsResolver, MediaFile, PictureRow, TimingOptions};
+use ma_open::{CheckError, MediaFile, PictureRow, TimingOptions};
 use ma_store::{
     CurveId, CurveInfoRow, CurveStats, EpisodeRow, MessageFilter, PageFrom, ReadLane,
     RuleResultRow, RuleUnjudgedRow, RunId, RunKind, RunStatus,
@@ -16,8 +16,8 @@ use ma_testkit::bmff::{
     DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
     es_samples, shift_tfdt,
 };
+use ma_testkit::corpus_file;
 use ma_testkit::tstd_mux::{AUDIO_PID, PCR_PID, TestAu, VIDEO_PID as PID, slot_tick};
-use ma_testkit::{all, corpus_file, corpus_file_if_present};
 use ma_timing::{Families, UnjudgedWhy};
 use ma_trace::covers;
 
@@ -1302,65 +1302,6 @@ fn closed_media_refuses() {
 }
 
 // ------------------------------------------------------------------ corpus
-
-/// Aucun flux sain du corpus n'est accusé.
-#[test]
-fn clean_corpus_is_not_accused() {
-    let (mut wrong, mut count) = (Vec::new(), 0);
-    for e in all() {
-        let kind = Path::new(&e.file).extension().and_then(|x| x.to_str());
-        if !e.clean || e.big || !matches!(kind, Some("ts" | "mp4" | "mov" | "h264" | "hevc")) {
-            continue;
-        }
-        let media = open_with(&corpus_file(&e.name), Arc::new(FsResolver));
-        for v in media.videos() {
-            let s = analysed(media.as_ref(), v.id, None, 40);
-            let bad: Vec<_> = s
-                .episodes
-                .iter()
-                .map(|e| (&e.rule, e.first_idx, e.worst / MS, e.count))
-                .collect();
-            if !bad.is_empty() {
-                wrong.push(format!("{} {} : {bad:?}", e.name, v.id));
-            }
-            count += 1;
-        }
-        media.close();
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-    assert!(count >= 20, "{count}");
-}
-
-/// Gros fichiers sains : aucun n'est accusé à tort, et durée de chaque analyse. `cargo nextest run --release -p
-/// ma-open --test timing --run-ignored only --no-capture`.
-#[test]
-#[ignore = "mesure"]
-fn big_clean_files_are_not_accused() {
-    let mut wrong = Vec::new();
-    for e in all().iter().filter(|e| e.clean && e.big) {
-        let Some(path) = corpus_file_if_present(&e.name) else {
-            println!("{} : absent", e.name);
-            continue;
-        };
-        let media = open_with(&path, Arc::new(FsResolver));
-        for v in media.videos() {
-            let t = Instant::now();
-            let s = analysed(media.as_ref(), v.id, None, 40);
-            let (took, faults) = (t.elapsed(), s.faults());
-            println!(
-                "{} {} : {took:?}, {faults:?}, {:?}",
-                e.name, v.id, s.cadence
-            );
-            // Fichiers bouclés : deux images de même PTS à chaque raccord. Le constat est juste.
-            let looped = ["ts_cbr25_loop", "mp4_long"].contains(&&*e.name);
-            if !faults.iter().all(|&f| looped && f == "tim-cadence-step") {
-                wrong.push((e.name.clone(), v.id));
-            }
-        }
-        media.close();
-    }
-    assert!(wrong.is_empty(), "{wrong:?}");
-}
 
 /// Une image montrée seule a la marge de la courbe, partout : bords, perte, changement d'horloge.
 #[covers("TIME.MARGIN.01")]

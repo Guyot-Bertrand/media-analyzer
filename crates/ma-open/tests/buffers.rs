@@ -1,7 +1,6 @@
 //! Analyse des buffers (M8f) : TS, MP4 et ES ouverts par le registre, courbes et règles relues en base.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +23,7 @@ use ma_testkit::bmff::{Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_sa
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use ma_testkit::tstd_mux::{PCR_PID, PMT_PID, TestAu, TstdMux, VIDEO_PID};
-use ma_testkit::{all, corpus_file, corpus_file_if_present};
+use ma_testkit::{corpus_file, corpus_file_if_present};
 use ma_trace::covers;
 
 #[path = "common/made.rs"]
@@ -88,22 +87,6 @@ impl Seen {
             Some(r) if r.judged && !holes => Verdict::Green,
             _ => Verdict::Partial,
         }
-    }
-
-    /// Une ligne : règles vertes, et pour les autres ce qui manque.
-    fn summary(&self) -> String {
-        let mut whys: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-        for u in &self.unjudged {
-            let edge = if u.edge { "~" } else { "" };
-            let key = format!("{edge}{} ×{}", u.why, u.count);
-            whys.entry(key).or_default().push(&u.rule);
-        }
-        let green: Vec<_> = self.rules.iter().map(|r| &*r.rule).collect();
-        let green: Vec<_> = green
-            .into_iter()
-            .filter(|r| self.verdict(r) == Verdict::Green)
-            .collect();
-        format!("verts {green:?} ; non jugés {whys:?}")
     }
 }
 
@@ -1261,140 +1244,6 @@ fn panic_ends_as_failed() {
 }
 
 // ------------------------------------------------------------------ corpus
-
-/// Première image, pire valeur et nombre d'épisodes d'une règle.
-type Sum = (u32, i64, usize);
-
-/// Fautes d'un fichier sain, et ce qui n'y est pas jugé.
-fn accused(name: &str, path: &Path) -> Vec<String> {
-    let media = open_with(path, Arc::new(FsResolver));
-    let mut wrong = Vec::new();
-    for v in media.videos() {
-        let t = Instant::now();
-        let s = analysed(media.as_ref(), v.id);
-        let took = t.elapsed();
-        println!(
-            "{name} {} {:?} {took:?}\n    {}",
-            v.id,
-            v.codec,
-            s.summary()
-        );
-        for i in &s.infos {
-            println!("    {:?} {:?}", i.curve, i.stats);
-        }
-        let mut seen: BTreeMap<&str, Sum> = BTreeMap::new();
-        for e in s.episodes.iter().filter(|e| e.rule != "buf-unjudged") {
-            let r = seen.entry(&e.rule).or_insert((e.first_idx, 0, 0));
-            *r = (r.0.min(e.first_idx), r.1.max(e.worst.abs()), r.2 + 1);
-        }
-        let known = PROVEN.iter().filter(|p| p.0 == name && p.1 == v.id);
-        let known: BTreeMap<_, _> = known.map(|p| (p.2, p.3)).collect();
-        println!("  {seen:?}");
-        if seen != known {
-            wrong.push(format!("{name} {} : {seen:?} pour {known:?}", v.id));
-        }
-    }
-    media.close();
-    wrong
-}
-
-/// Défauts de buffers prouvés de fichiers sains pour le reste : chaque valeur est retrouvée par une simulation
-/// naïve, écrite à part. Avec leur vidéo, leur première image, leur pire valeur et leur nombre d'épisodes : une
-/// faute de plus, ou qui empire, se voit. Ils viennent de `FFmpeg`, qui multiplexe sans suivre le T-STD.
-const PROVEN: [(&str, u32, &str, Sum); 22] = [
-    // Jusqu'à 15,2 Mb/s entre deux PCR ; TB d'un niveau 4 se vide à 14,52 Mb/s.
-    ("hevc_720p_open_gop", 256, "buf-tb-overflow", (99, 1659, 1)),
-    (
-        "hevc_720p_open_gop_from_cra",
-        256,
-        "buf-tb-overflow",
-        (50, 1659, 1),
-    ),
-    // 541 et 525 Ko reçus avant leur DTS, pour 239 Ko de TB, MB et EB.
-    (
-        "mpeg2_576i_closed",
-        256,
-        "buf-mb-not-empty",
-        (33, 125_323_621, 1),
-    ),
-    ("mpeg2_576i_closed", 256, "buf-mb-overflow", (8, 312_058, 1)),
-    (
-        "mpeg2_576i_open",
-        256,
-        "buf-mb-not-empty",
-        (32, 125_567_716, 1),
-    ),
-    ("mpeg2_576i_open", 256, "buf-mb-overflow", (8, 295_985, 1)),
-    // FFmpeg ajoute à chaque image un délimiteur de 6 octets que x264 n'a pas compté dans son HRD :
-    // 4,4 périodes de 90 kHz de plus par GOP. Relu en boucle, 24,5 Mb/s au niveau 3.2, dont MB se vide à
-    // 24 Mb/s : il se remplit, en 13 s.
-    ("ts_cbr25_loop", 256, "buf-cpb-initial-delay", (25, 39, 23)),
-    (
-        "ts_cbr25_loop",
-        256,
-        "buf-eb-underflow",
-        (500, 88_295_778, 2),
-    ),
-    (
-        "ts_cbr25_loop",
-        256,
-        "buf-mb-overflow",
-        (343, 12_044_829, 2),
-    ),
-    ("ts_cbr25", 256, "buf-cpb-initial-delay", (25, 39, 1)),
-    // Niveau 1.2, profil High : TB se vide à 0,69 Mb/s et MB à 0,46 Mb/s, et les images partent d'un bloc au
-    // débit du multiplex.
-    ("mpts_long", 256, "buf-mb-overflow", (76, 1967, 1000)),
-    ("mpts_long", 256, "buf-tb-overflow", (0, 4202, 1)),
-    ("mpts_long", 259, "buf-mb-overflow", (76, 1967, 1000)),
-    ("mpts_long", 259, "buf-tb-overflow", (0, 4172, 1)),
-    ("mpts_long", 262, "buf-mb-overflow", (76, 1967, 980)),
-    ("mpts_long", 262, "buf-tb-overflow", (0, 4136, 1)),
-    ("mpts_long", 265, "buf-mb-overflow", (76, 1967, 893)),
-    ("mpts_long", 265, "buf-tb-overflow", (0, 4091, 1)),
-    ("mpts_long", 268, "buf-mb-overflow", (76, 1967, 869)),
-    ("mpts_long", 268, "buf-tb-overflow", (0, 4032, 1)),
-    ("mpts_long", 271, "buf-mb-overflow", (76, 1967, 813)),
-    ("mpts_long", 271, "buf-tb-overflow", (0, 3955, 1)),
-];
-
-/// Aucun flux sain du corpus n'est accusé, sauf d'un défaut prouvé ; dit ce qui n'y est pas jugé, et pourquoi. `cargo nextest run -p
-/// ma-open --test buffers --run-ignored only --no-capture`.
-#[test]
-#[ignore = "mesure"]
-fn clean_corpus_is_not_accused() {
-    let (mut wrong, mut count) = (Vec::new(), 0);
-    for e in all().iter().filter(|e| e.clean && !e.big) {
-        let kind = Path::new(&e.file).extension().and_then(|x| x.to_str());
-        if !matches!(
-            kind,
-            Some("ts" | "m2ts" | "mp4" | "mov" | "h264" | "hevc" | "m2v")
-        ) {
-            continue;
-        }
-        wrong.extend(accused(&e.name, &corpus_file(&e.name)));
-        count += 1;
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-    assert!(count >= 20, "{count}");
-}
-
-/// De même des gros fichiers, avec la durée de chaque analyse (`--release`).
-#[test]
-#[ignore = "mesure"]
-fn big_clean_files_are_not_accused() {
-    let mut wrong = Vec::new();
-    // Un seul fichier à la fois : son nom dans `MA_ONLY`.
-    let only = std::env::var("MA_ONLY").ok();
-    let wanted = |name: &str| only.as_deref().is_none_or(|o| o == name);
-    for e in all().iter().filter(|e| e.clean && e.big && wanted(&e.name)) {
-        match corpus_file_if_present(&e.name) {
-            Some(path) => wrong.extend(accused(&e.name, &path)),
-            None => println!("{} : absent", e.name),
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
 
 /// Détail exact d'une seconde loin dans un flux au-dessus du débit de son niveau : MB y grossit sans fin, et la fenêtre
 /// repart quand même d'un point de reprise proche (`--release`).

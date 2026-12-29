@@ -110,6 +110,7 @@ code_modulo = 65536
 features = ["open_gop", "cra", "rasl"]
 big = false
 clean = true
+timing_except = ["buf-tb-overflow"]
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -153,6 +154,7 @@ code_modulo = 65536
 features = ["closed_gop", "interlaced"]
 big = false
 clean = true
+timing_except = ["buf-mb-not-empty", "buf-mb-overflow"]
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -240,6 +242,7 @@ code_modulo = 65536
 features = ["open_gop", "cra", "rasl", "starts_at_cra"]
 big = false
 clean = true
+timing_except = ["buf-tb-overflow"]
 derived_from = "hevc_720p_open_gop"
 
 [[file.tr_gap]]
@@ -811,6 +814,7 @@ code_modulo = 65536
 features = ["closed_gop", "mpts", "tracks", "long"]
 big = true
 clean = true
+timing_except = ["buf-mb-overflow", "buf-tb-overflow"]
 bitrate = "200k"
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -864,6 +868,7 @@ code_modulo = 65536
 features = ["closed_gop", "cbr"]
 big = false
 clean = true
+timing_except = ["buf-cpb-initial-delay"]
 bitrate = "24550k"
 muxrate = 27000000
 fingerprint = "fnv1a64:05fc18156d8b1e74"
@@ -1775,6 +1780,7 @@ code_modulo = 65536
 features = ["closed_gop", "cbr", "loop"]
 big = true
 clean = true
+timing_except = ["buf-cpb-initial-delay", "buf-eb-underflow", "buf-mb-overflow", "tim-cadence-step"]
 derived_from = "ts_cbr25"
 muxrate = 27000000
 fingerprint = "fnv1a64:bb0e5129221f4721"
@@ -1824,6 +1830,7 @@ code_modulo = 65536
 features = ["open_gop", "interlaced"]
 big = false
 clean = true
+timing_except = ["buf-mb-not-empty", "buf-mb-overflow"]
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -2882,6 +2889,7 @@ code_modulo = 65536
 features = ["bmff", "closed_gop", "long_mp4"]
 big = true
 clean = true
+timing_except = ["tim-cadence-step"]
 derived_from = "ts_cbr25_loop"
 
 [[file.track]]
