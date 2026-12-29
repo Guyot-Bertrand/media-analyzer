@@ -3342,6 +3342,7 @@ report-timing-unjudged = Timing and buffers: nothing could be judged.
 report-buffers-off = Buffers not checked yet: the Timing tab can check them.
 report-buffers-index = Buffers not checked: indexing stopped before the end. Open the content again to index it fully.
 report-buffers-waiting = Buffer check waiting: it starts by itself, after the running analyses.
+report-buffers-decode-mode = Buffer check waiting for the first decoded picture: it tells whether the transport analysis starts by itself, and that one goes first.
 report-buffers-running = Buffer check running: its defects will appear here.
 report-buffers-cancelled = Buffer check stopped at { $percent }%: the Timing tab can launch it again.
 report-buffers-failed = Buffer check failed at { $percent }%: the Timing tab gives the reason and can launch it again.

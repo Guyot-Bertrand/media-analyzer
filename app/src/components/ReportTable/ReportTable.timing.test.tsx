@@ -111,7 +111,8 @@ describe("timing in the report", () => {
     // Chaque phrase dit la cause et, s'il y a quelque chose à faire, où ; elle se lit seule.
     for (const [videos, view, said] of [
       [1, NONE, "Buffers pas encore contrôlés : l'onglet Timing permet de les contrôler."],
-      [1, { ...NONE, buffers: { type: "waiting" }, buffers_wait: null }, "Contrôle des buffers en attente"],
+      [1, { ...NONE, buffers: { type: "waiting" }, buffers_wait: null }, "Contrôle des buffers en attente : il démarre seul"],
+      [1, { ...NONE, buffers: { type: "waiting" }, buffers_wait: "decode_mode" }, "Contrôle des buffers en attente de la première image décodée"],
       [1, { ...NONE, buffers: { type: "running", percent: 3 }, buffers_wait: null }, "Contrôle des buffers en cours"],
       [1, { ...NONE, buffers: { type: "cancelled", percent: 40 }, buffers_wait: null }, "Contrôle des buffers interrompu à 40 % : l'onglet Timing permet de le relancer."],
       [1, { ...NONE, buffers: { type: "failed", percent: 40 }, buffers_wait: null }, "Contrôle des buffers en échec à 40 % : l'onglet Timing en donne la raison"],

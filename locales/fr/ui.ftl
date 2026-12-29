@@ -3345,6 +3345,7 @@ report-timing-unjudged = Timing et buffers : rien n'a pu être jugé.
 report-buffers-off = Buffers pas encore contrôlés : l'onglet Timing permet de les contrôler.
 report-buffers-index = Buffers pas contrôlés : l'indexation s'est arrêtée avant la fin. Rouvrez le contenu pour l'indexer en entier.
 report-buffers-waiting = Contrôle des buffers en attente : il démarre seul, après les analyses en cours.
+report-buffers-decode-mode = Contrôle des buffers en attente de la première image décodée : elle dit si l'analyse du transport part seule, et celle-ci passe avant.
 report-buffers-running = Contrôle des buffers en cours : ses défauts arriveront ici.
 report-buffers-cancelled = Contrôle des buffers interrompu à { $percent } % : l'onglet Timing permet de le relancer.
 report-buffers-failed = Contrôle des buffers en échec à { $percent } % : l'onglet Timing en donne la raison et permet de le relancer.

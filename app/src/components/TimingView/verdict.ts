@@ -44,7 +44,7 @@ function buffersLeft({ buffers, buffers_rules, buffers_wait, rules }: TimingView
     case "off":
       return [t(buffers_wait === "index_incomplete" ? "report-buffers-index" : "report-buffers-off")];
     case "waiting":
-      return [t("report-buffers-waiting")];
+      return [t(buffers_wait === "decode_mode" ? "report-buffers-decode-mode" : "report-buffers-waiting")];
     case "running":
       return [t("report-buffers-running")];
     case "cancelled":
