@@ -9,9 +9,9 @@ use std::sync::Arc;
 use ma_buffer::messages::{self, MissingHrd, Reason};
 use ma_buffer::wire::{Wire, open, seal, wire};
 use ma_buffer::{
-    Assumptions, Cpb, CpbParams, Dpb, DpbClock, DpbPicture, EstimatedCpb, HRD_UNITS, HrdAu,
-    HrdTest, HrdTimes, NoModel, OutputPicture, OutputRegularity, StampAgreement, Vbv, VbvIntervals,
-    VbvParams, VbvPicture, output_ticks,
+    Assumptions, Buf, Cpb, CpbParams, Dpb, DpbClock, DpbPicture, EstimatedCpb, HRD_UNITS, HrdAu,
+    HrdTest, HrdTimes, MAX_WAITING, NoModel, OutputPicture, OutputRegularity, StampAgreement, Vbv,
+    VbvIntervals, VbvParams, VbvPicture, output_ticks,
 };
 use ma_core::{
     Codec, MAX_START_WAIT, Marking, Message, PictureRefs, Rational, TICKS_PER_SECOND, UnjudgedWhy,
@@ -41,6 +41,8 @@ pub(super) struct Unit<'a> {
     pub broken: Option<Reason>,
     /// Une nouvelle base de temps commence, sans perte.
     pub rebased: bool,
+    /// Jonction déclarée hors bande (discontinuité HLS, Period, init) : ce qui suit est un autre codage.
+    pub joined: bool,
     /// Avant le premier point d'accès.
     pub before: Option<UnjudgedWhy>,
     /// La première à juger.
@@ -307,7 +309,10 @@ impl Models {
                 r.restart();
             }
         }
-        if u.rebased {
+        if u.joined {
+            self.join(u.rap, at, out);
+        }
+        if u.rebased || u.joined {
             self.rebase(u.rap, at, out);
         }
         let entry = self.walker.next(u.bytes);
@@ -331,7 +336,7 @@ impl Models {
                 Some(Ok(all)) => all.get(n).map(Ok),
                 Some(Err(why)) => Some(Err(*why)),
             };
-            let (lead, arrival) = self.hrd(u, p, managed, out);
+            let (lead, arrival) = self.hrd((u, n), p, managed, out);
             let anchor = self.lead().and_then(|i| self.tests[i].anchor);
             let decode = lead.ok().zip(anchor);
             self.agree(u, n, lead, refs, out);
@@ -373,6 +378,34 @@ impl Models {
                 out.take(Channel::Dpb, &mut self.tap, at, |_| None);
             }
         }
+    }
+
+    /// Un autre codage commence : ni ses délais ni son contenu ne suivent ceux d'avant. Chaque CPB finit, et
+    /// repart vide ; sans point d'accès, il attend la mise en buffer suivante, et c'est dit.
+    fn join(&mut self, rap: bool, at: Spot, out: &mut Out) {
+        self.close_output(false, at, out);
+        if self.sei {
+            for t in &mut self.tests {
+                let Ok(cpb) = &mut t.model else {
+                    continue;
+                };
+                if rap {
+                    let old = std::mem::replace(&mut t.model, Cpb::new(t.params));
+                    if let Ok(old) = old {
+                        old.finish(&mut self.tap);
+                    }
+                } else {
+                    cpb.skip(UnjudgedWhy::ClockBreak, at.idx, &mut self.tap);
+                }
+                let anchor = t.anchor.take();
+                out.take(Channel::Cpb(t.params.test), &mut self.tap, at, |e| {
+                    hrd_place(e, anchor, at)
+                });
+            }
+        }
+        self.close_vbv(false, at, out);
+        self.intervals.restart();
+        self.vbv_joined = true;
     }
 
     /// Un modèle dont les paramètres changent finit, et un autre commence.
@@ -423,10 +456,10 @@ impl Models {
     }
 
     /// CPB de chaque test. Rend les instants du premier, ou pourquoi il n'en a pas, et l'entrée
-    /// des octets selon le test `managed`.
+    /// des octets selon le test `managed`. `n` : rang de l'image codée dans l'entrée.
     fn hrd(
         &mut self,
-        u: &Unit<'_>,
+        (u, n): (&Unit<'_>, usize),
         p: &BufferPicture,
         managed: Option<HrdTest>,
         out: &mut Out,
@@ -475,6 +508,8 @@ impl Models {
             bla_without_rasl: p.bla_without_rasl,
         };
         let lead = self.lead();
+        let waiting = |t: &Test| t.model.as_ref().map_or(0, Cpb::waiting);
+        let full = self.tests.iter().map(waiting).sum::<usize>() >= MAX_WAITING;
         let (mut first, mut own) = (none, None);
         for (i, test) in self.tests.iter_mut().enumerate() {
             let cpb = match &mut test.model {
@@ -487,6 +522,9 @@ impl Models {
                     continue;
                 }
             };
+            if full {
+                cpb.skip(UnjudgedWhy::Backlog, at.idx, &mut self.tap);
+            }
             let times = if t.unreadable {
                 cpb.skip(UnjudgedWhy::Unreadable, at.idx, &mut self.tap);
                 None
@@ -497,9 +535,11 @@ impl Models {
             if let Some(times) = &times {
                 let now = at.axis.saturating_sub(ticks(times.nominal));
                 let far = |a: i64| a.abs_diff(now) > DRIFT.unsigned_abs();
-                if times.restarted || before.is_none_or(far) {
+                // L'instant de l'axe est celui de la première image de l'entrée : le second champ garde l'ancre.
+                if times.restarted || before.is_none_or(|a| n == 0 && far(a)) {
                     test.anchor = Some(now);
                 }
+                out.expect(Channel::Cpb(test.params.test), Buf::Cpb);
                 out.judge(Group::Cpb);
             }
             let restarted = times.is_some_and(|t| t.restarted);
@@ -768,6 +808,7 @@ impl Models {
                 halves: self.intervals.next(cadence),
             };
             vbv.push(&picture, &mut self.tap);
+            out.expect(Channel::Vbv, Buf::Vbv);
         } else {
             self.intervals.restart();
             vbv.skip(UnjudgedWhy::Unreadable, at.idx, time, &mut self.tap);
@@ -809,6 +850,7 @@ impl Models {
         }
         if let Some((_, model)) = &mut self.estimated {
             model.push(u.bytes.len() as u64 * 8, at.axis, at.idx, &mut self.tap);
+            out.expect(Channel::Estimated, Buf::Estimated);
             out.judge(Group::Estimated);
             out.take(Channel::Estimated, &mut self.tap, at, |e| on_axis(e, at));
         }

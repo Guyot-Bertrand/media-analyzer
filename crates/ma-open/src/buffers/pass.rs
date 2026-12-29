@@ -162,6 +162,8 @@ struct Checkpoints {
     every: i64,
     next: i64,
     written: usize,
+    /// Attente après un état trop gros ; elle double tant qu'il le reste.
+    retry: i64,
 }
 
 impl Checkpoints {
@@ -170,6 +172,7 @@ impl Checkpoints {
             every: CHECKPOINT_EVERY,
             next: CHECKPOINT_EVERY,
             written: 0,
+            retry: TICKS,
         }
     }
 
@@ -177,7 +180,15 @@ impl Checkpoints {
         axis >= self.next
     }
 
+    /// L'état est trop gros pour être gardé : le précédent servira. L'écrire coûte sa taille : réessayer à pas
+    /// constants serait quadratique tant qu'il grossit.
+    fn oversize(&mut self, axis: i64) {
+        self.next = axis.saturating_add(self.retry);
+        self.retry = self.retry.saturating_mul(2);
+    }
+
     fn wrote(&mut self, axis: i64, bytes: usize) {
+        self.retry = TICKS;
         self.next = axis.saturating_add(self.every);
         self.written += bytes;
         if self.written >= CHECKPOINTS_BYTES {
@@ -382,9 +393,7 @@ impl Job<'_> {
             place.put(b);
         });
         if state.len() > MAX_CHECKPOINT_BYTES {
-            // Le précédent servira ; ne pas réessayer à chaque image.
-            points.wrote(e.last.axis, 0);
-            points.next = e.last.axis.saturating_add(TICKS);
+            points.oversize(e.last.axis);
             return Ok(());
         }
         points.wrote(e.last.axis, state.len());
@@ -414,12 +423,15 @@ impl Job<'_> {
     ) -> Result<(), Stop> {
         let count = pictures.count();
         let mut place = TsPlace::default();
+        let junctions = match self.target {
+            Target::Ts { table, .. } => table.as_ref().map(|t| t.discontinuities()),
+            _ => None,
+        };
+        // Offset de l'image d'avant.
+        let mut behind = None;
         let mut packets = Packets::new(
             self.reader,
-            match self.target {
-                Target::Ts { table, .. } => table.as_ref().map(|t| t.discontinuities()),
-                _ => None,
-            },
+            junctions.clone(),
             (index.format(), pid),
             self.stopped,
         );
@@ -434,6 +446,7 @@ impl Job<'_> {
             reader.resume(idx, place.shift, place.pts);
             axis = ground.axis_from(place.axis);
             let before = reader.peek(idx - 1)?;
+            behind = Some(before.offset);
             cutter.resume(before, place.axis.segment);
             place.pcrs = self.pcrs_from(index, pid, place)?;
         }
@@ -518,11 +531,16 @@ impl Job<'_> {
                         Got::Torn => Some(UnjudgedWhy::Unreadable),
                         Got::Whole(_) => None,
                     };
+                    let joined = behind.replace(p.offset).is_some_and(|b| {
+                        let next = junctions.as_ref().and_then(|d| d.next_after(b));
+                        next.is_some_and(|d| d.0 <= p.offset)
+                    });
                     let batch = std::mem::take(&mut packets.batch);
                     let unit = Unit {
                         bytes: &packets.es,
                         last: p.idx + 1 == count,
                         managed: shot.pmt,
+                        joined,
                         ..unit(p, &step, ground, (at, axis.shift()), (kind.1, lost))
                     };
                     let _ = e.step(&unit, kind.0, Some((shot, batch)));
@@ -633,6 +651,7 @@ impl Job<'_> {
                     let mut unit = Unit {
                         bytes: &buf,
                         slack,
+                        joined: before.is_some_and(|b| b.1 != s.period),
                         last: p.idx + 1 == count,
                         ..unit(p, &step, ground, (at, axis.shift()), (rap, None))
                     };
@@ -758,6 +777,7 @@ impl Job<'_> {
                     damaged: big.then_some(UnjudgedWhy::Unreadable.into()),
                     broken: lost.then_some(UnjudgedWhy::Loss.into()),
                     rebased: false,
+                    joined: false,
                     before: (idx < access).then_some(UnjudgedWhy::BeforeAccess),
                     start: idx == access,
                     rap: is_rap(idx),
@@ -882,6 +902,7 @@ fn unit<'a>(
         damaged: damaged.map(Reason::from),
         broken: broken.map(Reason::from),
         rebased: step.entered && p.idx > 0,
+        joined: false,
         before: (p.idx < access.idx).then_some(access.before),
         start: p.idx == access.idx,
         rap,

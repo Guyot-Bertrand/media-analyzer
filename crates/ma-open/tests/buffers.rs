@@ -751,7 +751,139 @@ fn scrambled_ts_says_encrypted() {
     }
 }
 
+// ------------------------------------------------------------------ paires de champs, attentes longues
+
+/// Niveaux exacts de `id`, de `from` à `to`.
+fn fine(m: &dyn MediaFile, run: RunId, id: CurveId, (from, to): (i64, i64)) -> Vec<(i64, u64)> {
+    let video = m.videos()[0].id;
+    let a = m.buffers_analysis().unwrap();
+    let got = a.fine(run, video, AxisTime(from), AxisTime(to), &|| false);
+    let curves = got.unwrap().curves;
+    let found = curves.into_iter().find(|c| c.0 == id);
+    found.unwrap_or_else(|| panic!("{id:?}")).1
+}
+
+const PAIRS: HrdStream = HrdStream {
+    pairs: true,
+    fixed: true,
+    tick: 1,
+    cpbs: (1, 0),
+    initial: 44_550,
+    bytes: 6_000,
+    gop: 25,
+    step: 2,
+};
+
+/// Paires de champs, HRD annoncé valable pour le T-STD : le second champ entre dans EB une trame après le
+/// premier. Rien n'est en faute, et le HRD date chaque champ, même sans cadence fixe.
+#[test]
+#[covers("BUF.CLEAN.01")]
+fn field_pairs_follow_one_clock() {
+    use ma_ts::testutil::{pmt, psi_packets};
+    // `AVC_timing_and_HRD_descriptor` : hrd_management_valid_flag.
+    let table = pmt(
+        1,
+        0,
+        PCR_PID,
+        &[],
+        &[(0x1B, VIDEO_PID, &[42, 2, 0xFE, 0x1F])],
+    );
+    for fixed in [true, false] {
+        let stream = HrdStream { fixed, ..PAIRS };
+        let aus = stream.aus((0, 100), 90_000);
+        let mut bytes = TstdMux::constant(4_600_000)
+            .video(Codec::H264, aus)
+            .build()
+            .0;
+        for p in bytes.as_chunks_mut::<188>().0 {
+            if u16::from_be_bytes([p[1], p[2]]) & 0x1FFF == PMT_PID {
+                *p = psi_packets(PMT_PID, &table, p[3] & 15)[0];
+            }
+        }
+        let media = open("t.ts", &bytes);
+        let m = media.media.as_ref();
+        let s = analysed(m, VIDEO);
+        assert_eq!(s.faults(), Vec::<&str>::new(), "{fixed} {:#?}", s.episodes);
+        for r in &s.rules {
+            assert!(
+                !s.whys(&r.rule).contains(&"second-field"),
+                "{} {:#?}",
+                r.rule,
+                s.unjudged
+            );
+        }
+        // Une image retirée toutes les 20 ms.
+        let points = fine(m, s.run, CPB, (SECOND, SECOND * 3 / 2));
+        assert!(points.is_sorted_by_key(|p| p.0), "{points:?}");
+        let falls = points.windows(2).filter(|w| w[1].1 < w[0].1);
+        let at: Vec<i64> = falls.map(|w| w[1].0).collect();
+        assert!(at.len() > 20, "{at:?}");
+        let field = SECOND / 50;
+        assert!(
+            at.windows(2).all(|w| (w[1] - w[0]).abs_diff(field) <= 2),
+            "{at:?}"
+        );
+    }
+}
+
+/// Attente initiale plus longue que la fenêtre : le CPB n'a encore rien dit quand le DPB l'a déjà dépassée.
+/// Les niveaux du début comptent quand même les images à venir.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn the_first_window_waits_for_a_slow_cpb() {
+    let stream = HrdStream {
+        pairs: false,
+        initial: 40_000,
+        bytes: 8_000,
+        ..PAIRS
+    };
+    let es: Vec<u8> = stream.images(0, 100).concat();
+    for media in [open("t.264", &es), mp4(&es, 3_600)] {
+        let m = media.media.as_ref();
+        let video = m.videos()[0].id;
+        let s = analysed(m, video);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let all: Vec<_> = std::thread::scope(|scope| {
+            let got = scope.spawn(|| rx.into_iter().flatten().collect());
+            let a = m.buffers_analysis().unwrap();
+            let of = (AxisTime(0), AxisTime(i64::MAX));
+            a.removals(s.run, video, &[CPB], of, &|| false, tx).unwrap();
+            got.join().unwrap()
+        });
+        let mut known = 0;
+        let points = fine(m, s.run, CPB, (0, SECOND / 5));
+        for r in all.iter().filter(|r| r.mark.t <= SECOND / 5) {
+            let at = points.iter().find(|p| p.0 == r.mark.t).expect("retrait");
+            assert_eq!(Some(at.1), r.levels[0], "{:?}", r.mark);
+            known += 1;
+        }
+        assert!(known >= 5, "{known}");
+    }
+}
+
 // ------------------------------------------------------------------ entrées hostiles
+
+/// 64 CPB dont aucun ne se vide : les points de reprise trop gros ne sont pas refaits à chaque image.
+#[test]
+#[covers("BUF.ROBUST.01")]
+fn endless_waits_stay_cheap() {
+    let stream = HrdStream {
+        pairs: false,
+        fixed: true,
+        tick: 25,
+        cpbs: (32, 32),
+        initial: u32::MAX,
+        bytes: 60,
+        gop: 1 << 20,
+        step: 2,
+    };
+    let es: Vec<u8> = stream.images(0, 6_000).concat();
+    let media = open("t.264", &es);
+    let m = media.media.as_ref();
+    let t0 = Instant::now();
+    analysed(m, m.videos()[0].id);
+    assert!(t0.elapsed() < Duration::from_secs(30), "{:?}", t0.elapsed());
+}
 
 /// SPS dont le HRD NAL a `rate` et `size` en valeurs codées, et les échelles les plus grandes.
 fn hostile_sps(rate: u32, size: u32) -> Vec<u8> {
@@ -1195,6 +1327,52 @@ fn open_hls(at: &Location, resolver: Arc<dyn Resolver>, ws: &Arc<Workspace>) -> 
     .unwrap();
     wait_indexed(media.as_ref());
     media
+}
+
+/// Deux codages indépendants, coupés dans de plus longs et joints par `EXT-X-DISCONTINUITY`. L'attente initiale
+/// du second dépasse ce que laisse la fin du premier : chacun est conforme, la jonction n'accuse personne.
+#[test]
+#[covers("HRD.CPB.01")]
+fn a_declared_junction_restarts_the_cpb() {
+    // Fin d'un codage, puis début de l'autre : le premier retrait du second dit 50, le dernier du premier 48.
+    let part = |n: i64, initial| {
+        let stream = HrdStream {
+            pairs: false,
+            bytes: 8_000,
+            initial,
+            ..PAIRS
+        };
+        stream.aus((25, 75), 90_000 + 180_000 * n)
+    };
+    let parts = [part(0, 9_000), part(1, 40_500)];
+    let muxed = |aus| {
+        let mux = TstdMux::constant(4_600_000).video(Codec::H264, aus);
+        mux.build().0
+    };
+    let cpb = |s: &Seen| -> Vec<String> {
+        let of = s.faults().into_iter().filter(|r| r.starts_with("buf-cpb"));
+        of.map(str::to_owned).collect()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n".to_owned();
+    for (n, aus) in parts.iter().enumerate() {
+        std::fs::write(dir.path().join(format!("{n}.ts")), muxed(aus.clone())).unwrap();
+        list += ["", "#EXT-X-DISCONTINUITY\n"][n];
+        list += &format!("#EXTINF:2.0,\n{n}.ts\n");
+    }
+    list += "#EXT-X-ENDLIST\n";
+    let path = dir.path().join("index.m3u8");
+    std::fs::write(&path, list).unwrap();
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let media = open_hls(&Location::File(path), Arc::new(FsResolver), &ws);
+    let s = analysed(media.as_ref(), media.videos()[0].id);
+    assert_eq!(cpb(&s), [""; 0], "{:#?}", s.episodes);
+    let rule = "buf-cpb-initial-delay";
+    assert_eq!(s.verdict(rule), Verdict::Green, "{:?}", s.unjudged);
+    // Dans un seul TS, rien ne sépare les deux : la faute est réelle.
+    let one = open("t.ts", &muxed(parts.concat()));
+    let s = analysed(one.media.as_ref(), VIDEO);
+    assert!(cpb(&s).iter().any(|r| r == rule), "{:#?}", s.episodes);
 }
 
 /// Segment injoignable pendant la passe : le reste est suivi, la vraie cause est dite, et rien n'est

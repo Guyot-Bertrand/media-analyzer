@@ -378,6 +378,13 @@ impl Cpb {
         out.unjudged(why, decode_idx, t);
     }
 
+    /// Images entrées qui attendent leur retrait. Une seule ne garde que [`MAX_WAITING`] images ; à l'appelant
+    /// de borner la somme de plusieurs tests.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.s.queue.len()
+    }
+
     /// Fin du flux : juge les retraits qui restent.
     pub fn finish(mut self, out: &mut dyn Sink) {
         self.settle(None, true, out);

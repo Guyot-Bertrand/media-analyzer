@@ -140,6 +140,160 @@ pub fn mux(aus: Vec<TestAu>) -> TstdMux {
     TstdMux::constant(RATE).video(Codec::H264, aus)
 }
 
+/// H.264 à HRD : tick de `tick` / 50 s, deux par image, attente initiale sur 32 bits, délais sur 24.
+#[derive(Clone, Copy)]
+pub struct HrdStream {
+    /// Chaque image est une paire de champs, à deux retraits.
+    pub pairs: bool,
+    pub fixed: bool,
+    pub tick: u32,
+    /// CPB NAL et VCL, tous de 4 Mbit/s et 2 Mbit.
+    pub cpbs: (u32, u32),
+    /// Attente initiale, en 90 kHz.
+    pub initial: u32,
+    /// Octets de chaque image codée.
+    pub bytes: usize,
+    /// Images d'une mise en buffer à la suivante.
+    pub gop: u32,
+    /// Ticks d'une image à la suivante.
+    pub step: u32,
+}
+
+impl HrdStream {
+    fn sets(self) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(24, 0x4D_00_28);
+        w.ue(0);
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(2); // pic_order_cnt_type
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(39);
+        w.ue(if self.pairs { 10 } else { 21 });
+        w.u(1, u64::from(!self.pairs));
+        if self.pairs {
+            w.u(1, 0);
+        }
+        w.u(1, 1); // direct_8x8_inference_flag
+        w.u(1, 0);
+        w.u(1, 1);
+        w.u(4, 0);
+        w.u(1, 1);
+        w.u(32, self.tick.into());
+        w.u(32, 50);
+        w.u(1, u64::from(self.fixed));
+        for n in [self.cpbs.0, self.cpbs.1] {
+            w.u(1, u64::from(n > 0));
+            if n == 0 {
+                continue;
+            }
+            w.ue(n - 1);
+            w.u(8, 0);
+            for _ in 0..n {
+                w.ue(4_000_000 / 64 - 1);
+                w.ue(2_000_000 / 16 - 1);
+                w.u(1, 0);
+            }
+            w.u(15, 0b11111_10111_10111);
+            w.u(5, 0);
+        }
+        w.u(1, 0); // low_delay_hrd_flag
+        w.u(2, 0);
+        let mut pps = BitWriter::new();
+        pps.ue(0);
+        pps.ue(0);
+        pps.u(2, 0);
+        pps.ue(0);
+        pps.ue(0);
+        pps.ue(0);
+        pps.u(3, 0);
+        pps.se(0);
+        pps.se(0);
+        pps.se(0);
+        pps.u(3, 0);
+        [nal(0x67, w), nal(0x68, pps)].concat()
+    }
+
+    /// Champ (`bottom`) ou image, et son retrait `delay` après la mise en buffer d'avant.
+    fn coded(self, rank: u32, delay: u32, bottom: Option<bool>) -> Vec<u8> {
+        let opens = rank == 0 && bottom != Some(true);
+        let mut sei = BitWriter::new();
+        if opens {
+            let n = self.cpbs.0 + self.cpbs.1;
+            sei.u(8, 0);
+            let size = 1 + 8 * n;
+            for _ in 0..size / 255 {
+                sei.u(8, 255);
+            }
+            sei.u(8, u64::from(size % 255));
+            sei.ue(0);
+            for _ in 0..n {
+                sei.u(32, self.initial.into());
+                sei.u(32, 0);
+            }
+            sei.u(7, 0b100_0000);
+        }
+        sei.u(8, 1);
+        sei.u(8, 6);
+        sei.u(24, delay.into());
+        sei.u(24, 0);
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(if opens { 7 } else { 5 });
+        w.ue(0);
+        w.u(4, u64::from(rank % 16));
+        if let Some(bottom) = bottom {
+            w.u(1, 1);
+            w.u(1, u64::from(bottom));
+        }
+        if opens {
+            w.ue(0);
+        }
+        w.u(if opens { 2 } else { 3 }, 0);
+        w.se(0);
+        let mut au = Vec::new();
+        if bottom != Some(true) {
+            au.extend([0, 0, 0, 1, 0x09, 0xF0]);
+        }
+        if opens {
+            au.extend(self.sets());
+        }
+        au.extend(nal(0x06, sei));
+        for _ in 0..self.bytes.saturating_sub(au.len() + 12) {
+            w.u(8, 0x5A);
+        }
+        au.extend(nal(if opens { 0x65 } else { 0x41 }, w));
+        au
+    }
+
+    /// Images `from..to` d'un codage plus long : la première, si elle ouvre un GOP, garde le retrait qu'elle y a.
+    pub fn images(self, from: u32, to: u32) -> Vec<Vec<u8>> {
+        let one = |i: u32| {
+            let rank = i % self.gop;
+            let delay = if rank == 0 && i > 0 { self.gop } else { rank } * self.step;
+            if self.pairs {
+                let top = self.coded(rank, delay, Some(false));
+                let after = rank * self.step + self.step / 2;
+                [top, self.coded(rank, after, Some(true))].concat()
+            } else {
+                self.coded(rank, delay, None)
+            }
+        };
+        (from..to).map(one).collect()
+    }
+
+    /// Les mêmes, à un horodatage toutes les 40 ms depuis `start` (90 kHz).
+    pub fn aus(self, (from, to): (u32, u32), start: i64) -> Vec<TestAu> {
+        let stamped = |(n, bytes): (i64, Vec<u8>)| TestAu {
+            bytes,
+            pts: start + n * 3_600,
+            dts: None,
+            stamps: OWN,
+        };
+        (0..).zip(self.images(from, to)).map(stamped).collect()
+    }
+}
+
 // ------------------------------------------------------------------ ouverture et lecture
 
 pub struct Open {

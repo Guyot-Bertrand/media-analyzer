@@ -351,7 +351,7 @@ pub(super) struct Window {
     pub to: i64,
     pub curves: Vec<(CurveId, Vec<(i64, u64)>)>,
     points: usize,
-    /// Dernier instant de chaque courbe, dans la fenêtre ou non.
+    /// Dernier instant de chaque courbe, dans la fenêtre ou non ; `i64::MIN` : attendue, encore sans niveau.
     seen: Vec<(CurveId, i64)>,
     pub pictures: Vec<PictureMark>,
     /// Au lieu des points, le remplissage à chaque retrait.
@@ -382,19 +382,23 @@ impl Window {
         }
     }
 
-    /// Toutes les courbes vues ont dépassé la fenêtre.
+    /// Toutes les courbes vues ou attendues ont dépassé la fenêtre.
     pub(super) fn done(&self) -> bool {
         self.removals.is_none() && !self.seen.is_empty() && self.seen.iter().all(|s| s.1 > self.to)
+    }
+
+    fn reach(&mut self, id: CurveId, t: i64) {
+        match self.seen.iter_mut().find(|s| s.0 == id) {
+            Some(s) => s.1 = s.1.max(t),
+            None => self.seen.push((id, t)),
+        }
     }
 
     fn push(&mut self, id: CurveId, t: i64, value: u64) {
         if self.removals.is_some() {
             return;
         }
-        match self.seen.iter_mut().find(|s| s.0 == id) {
-            Some(s) => s.1 = s.1.max(t),
-            None => self.seen.push((id, t)),
-        }
+        self.reach(id, t);
         if !(self.from..=self.to).contains(&t) || self.points >= MAX_FINE_POINTS {
             return;
         }
@@ -468,6 +472,13 @@ impl Out {
 
     pub(super) fn window_mut(&mut self) -> Option<&mut Window> {
         self.window.as_mut()
+    }
+
+    /// `channel` a reçu une image : ses niveaux viendront, peut-être bien après elle.
+    pub(super) fn expect(&mut self, channel: Channel, buf: Buf) {
+        if let Some(w) = &mut self.window {
+            w.reach(channel.curve(buf), i64::MIN);
+        }
     }
 
     pub(super) fn into_window(self) -> Option<Window> {
