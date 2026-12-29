@@ -377,6 +377,8 @@ fn failed_open_still_exports() {
     let text = export(&t, first, None);
     has(&text, "state=failed");
     has(&text, "error=unsupported reason=no_video");
+    // Quel flux est une vidéo n'est pas connu : ses unités ne sont pas cherchées, et c'est dit.
+    has(&text, "units=unavailable reason=not-open");
     has(&text, "packet=0 ");
     absent(&text, FILE);
 
@@ -689,4 +691,132 @@ fn cancel_leaves_no_file() {
     assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
     assert!(started.elapsed() < Duration::from_millis(500));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+/// Où un fichier `muet.ts` cesse de répondre.
+#[derive(Clone, Copy, PartialEq)]
+enum Mute {
+    Open,
+    Head,
+}
+
+/// Partage qui ne répond plus : chaque appel sur `muet.ts` se signale, puis attend `release`.
+struct MuteShare {
+    at: Mute,
+    reached: mpsc::Sender<()>,
+    release: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+struct MuteSource {
+    inner: ma_io::FileSource,
+    reached: mpsc::Sender<()>,
+    release: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+/// Attend la fin du test (son émetteur est détruit), 20 s au plus.
+fn hang(reached: &mpsc::Sender<()>, release: &Mutex<mpsc::Receiver<()>>) {
+    let _ = reached.send(());
+    let until = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < until {
+        let got = release.lock().unwrap().try_recv();
+        if got == Err(mpsc::TryRecvError::Disconnected) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+impl std::fmt::Debug for MuteSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MuteSource")
+    }
+}
+
+impl ma_io::ReadAt for MuteSource {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ma_io::IoError> {
+        hang(&self.reached, &self.release);
+        self.inner.read_at(offset, buf)
+    }
+}
+
+impl ma_io::SourceImpl for MuteSource {
+    fn check_unchanged(&self) -> Result<(), ma_io::IoError> {
+        self.inner.check_unchanged()
+    }
+    fn locality(&self) -> ma_io::Locality {
+        ma_io::Locality::Local
+    }
+}
+
+impl ma_open::Resolver for MuteShare {
+    fn open(&self, loc: &ma_open::Location) -> Result<ma_io::Source, ma_io::IoError> {
+        let mute = matches!(loc, ma_open::Location::File(p) if p.ends_with("muet.ts"));
+        if mute && self.at == Mute::Open {
+            hang(&self.reached, &self.release);
+        }
+        match ma_open::FsResolver.open(loc)? {
+            ma_io::Source::File(inner) if mute && self.at == Mute::Head => {
+                Ok(ma_io::Source::Http(Arc::new(MuteSource {
+                    inner,
+                    reached: self.reached.clone(),
+                    release: Arc::clone(&self.release),
+                })))
+            }
+            other => Ok(other),
+        }
+    }
+}
+
+/// Fichier d'un partage qui ne répond plus, session encore « en cours d'ouverture » : les exports annulés
+/// finissent tout de suite, sans rien laisser, et les deux fils de fond servent encore.
+fn cancel_on_a_mute_share(at: Mute) {
+    let (reached_tx, reached) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let share = MuteShare {
+        at,
+        reached: reached_tx,
+        release: Arc::new(Mutex::new(release_rx)),
+    };
+    let t = common::engine_custom(
+        Arc::new(ma_ffmpeg::FfmpegFactory::default()),
+        Arc::new(share),
+        TestHooks::default(),
+    );
+    let mute = t.files.path().join("muet.ts");
+    std::fs::copy(corpus_file("ts_ref"), &mute).unwrap();
+    let dir = t.files.path().join("sortie");
+    std::fs::create_dir(&dir).unwrap();
+    let s = t.open(&mute, None);
+    // L'ouverture de la session, bloquée la première.
+    reached.recv_timeout(WAIT).unwrap();
+    assert_eq!(t.session().state, SessionState::Opening);
+    for i in 0..2 {
+        let req = request(&dir.join(format!("{i}.txt")), None, Locale::Fr);
+        let job = t.export_diagnostic(s, req).unwrap().value.job;
+        reached.recv_timeout(WAIT).expect("lecture de l'export");
+        let started = Instant::now();
+        t.cancel_job(s, job).unwrap();
+        assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    let s = open_at(&t, &corpus_file("ts_ref"));
+    has(&export(&t, s, None), "packet=0 ");
+    drop(release);
+}
+
+#[covers("DIAG.EXPORT.01")]
+#[test]
+fn cancel_while_the_open_hangs() {
+    cancel_on_a_mute_share(Mute::Open);
+}
+
+#[covers("DIAG.EXPORT.01")]
+#[test]
+fn cancel_while_the_head_read_hangs() {
+    cancel_on_a_mute_share(Mute::Head);
 }

@@ -172,6 +172,8 @@ pub const MESSAGES: &[MsgDef] = &[
     AU_TOO_LARGE,
     AU_UNRESOLVED,
     PICTURE_START_LOST,
+    CAPTURE_STARTS_MID_PICTURE,
+    PICTURES_BEFORE_PMT,
     PICTURE_MISSING,
     PICTURE_MISSING_ABOUT,
     PICTURE_MISSING_UNKNOWN,
@@ -191,5 +193,23 @@ mod tests {
         let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
         let issues = ma_testkit::check_catalog(MESSAGES, &locales);
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    /// Chaque message défini dans ce fichier est dans [`MESSAGES`], une fois : absent, il échapperait au
+    /// contrôle du catalogue.
+    #[test]
+    fn every_definition_is_listed_once() {
+        let defined: Vec<&str> = include_str!("messages.rs")
+            .lines()
+            .filter_map(|l| l.strip_prefix("    id: \"")?.strip_suffix("\","))
+            .collect();
+        assert!(defined.len() > 20, "{defined:?}");
+        let wrong: Vec<&str> = defined
+            .iter()
+            .copied()
+            .filter(|id| MESSAGES.iter().filter(|m| m.id == *id).count() != 1)
+            .collect();
+        assert_eq!(wrong, Vec::<&str>::new());
+        assert_eq!(defined.len(), MESSAGES.len());
     }
 }

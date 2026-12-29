@@ -10,8 +10,9 @@
 //!   analyse non plus ; la base est lue sur la voie des analyses.
 //! - **Bornes** : chaque section a la sienne et dit combien de lignes manquent ; le fichier fait
 //!   [`DIAG_MAX_BYTES`] au plus. Une section illisible dit son erreur, et les suivantes sont écrites.
-//! - **Annulation** : consultée à chaque ligne d'index et pendant les lectures, faites sur un fil à part :
-//!   un serveur ou un disque qui ne répond pas ne la retient pas. Rien ne reste au chemin demandé.
+//! - **Annulation** : consultée à chaque ligne d'index et pendant l'ouverture et les lectures du fichier,
+//!   faites sur un fil à part : un serveur ou un disque qui ne répond pas ne la retient pas. Rien ne reste
+//!   au chemin demandé.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -574,10 +575,22 @@ impl Bytes {
         })
     }
 
-    /// Fichier d'une session sans média ; `Ok(None)` : pas un TS.
-    fn of_file(path: &std::path::Path, resolver: &dyn Resolver) -> Result<Option<Bytes>, ApiError> {
+    /// Fichier d'une session sans média ; `Ok(None)` : pas un TS. Ouvert et reconnu sur un fil à part, que
+    /// l'annulation n'attend pas : un `open(2)` peut ne jamais revenir (partage réseau muet, tube nommé).
+    fn of_file(
+        path: PathBuf,
+        resolver: Arc<dyn Resolver>,
+        sink: &dyn Sink,
+    ) -> Result<Option<Bytes>, ApiError> {
+        let rx = aside(move |tx| {
+            let _ = tx.send(Bytes::probe(path, resolver.as_ref()));
+        })?;
+        next(&rx, sink)?
+    }
+
+    fn probe(path: PathBuf, resolver: &dyn Resolver) -> Result<Option<Bytes>, ApiError> {
         let source = resolver
-            .open(&Location::File(path.to_owned()))
+            .open(&Location::File(path))
             .map_err(|e| convert::io_error(&e))?;
         let head =
             read_head(&source, ma_io::PROBE_BYTES).map_err(|e| convert::open_error(&e.into()))?;
@@ -598,37 +611,57 @@ impl Bytes {
         sink: &dyn Sink,
     ) -> Result<(Vec<u8>, Option<ApiError>), ApiError> {
         let len = usize::try_from(to.saturating_sub(from)).unwrap_or(0);
-        let (tx, rx) = mpsc::channel();
         let read = Arc::clone(&self.read);
-        std::thread::Builder::new()
-            .name("ma-diag-read".into())
-            .spawn(move || {
-                let mut at = from;
-                let mut left = len;
-                while left > 0 {
-                    let mut chunk = vec![0; left.min(CHUNK)];
-                    let r = read(at, &mut chunk).map(|()| chunk);
-                    let failed = r.is_err();
-                    at += CHUNK as u64;
-                    left = left.saturating_sub(CHUNK);
-                    if tx.send(r).is_err() || failed {
-                        return;
-                    }
+        let rx = aside(move |tx| {
+            let mut at = from;
+            let mut left = len;
+            while left > 0 {
+                let mut chunk = vec![0; left.min(CHUNK)];
+                let r = read(at, &mut chunk).map(|()| chunk);
+                let failed = r.is_err();
+                at += CHUNK as u64;
+                left = left.saturating_sub(CHUNK);
+                if tx.send(r).is_err() || failed {
+                    return;
                 }
-            })
-            .map_err(|_| convert::internal())?;
+            }
+        })?;
         let mut out = Vec::with_capacity(len);
         while out.len() < len {
-            stop(sink)?;
-            match rx.recv_timeout(POLL) {
-                Ok(Ok(chunk)) => out.extend(chunk),
-                Ok(Err(e)) => return Ok((out, Some(convert::io_error(&e)))),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                // Le fil s'est arrêté sans tout rendre : il a paniqué.
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(convert::internal()),
+            match next(&rx, sink)? {
+                Ok(chunk) => out.extend(chunk),
+                Err(e) => return Ok((out, Some(convert::io_error(&e)))),
             }
         }
         Ok((out, None))
+    }
+}
+
+/// Fait `work` sur un fil à part, jamais joint : bloqué dans un appel du système, il finit avec lui, sans
+/// retenir la tâche ni un fil de l'ordonnanceur.
+fn aside<T: Send + 'static>(
+    work: impl FnOnce(&mpsc::Sender<T>) + Send + 'static,
+) -> Result<mpsc::Receiver<T>, ApiError> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("ma-diag-read".into())
+        .spawn(move || work(&tx))
+        .map_err(|_| convert::internal())?;
+    Ok(rx)
+}
+
+/// Prochain envoi d'un fil d'[`aside`], l'annulation consultée toutes les [`POLL`].
+///
+/// # Errors
+/// `Cancelled` ; `Internal` si le fil s'est arrêté sans tout rendre (il a paniqué).
+fn next<T>(rx: &mpsc::Receiver<T>, sink: &dyn Sink) -> Result<T, ApiError> {
+    loop {
+        stop(sink)?;
+        match rx.recv_timeout(POLL) {
+            Ok(v) => return Ok(v),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(convert::internal()),
+        }
     }
 }
 
@@ -923,8 +956,9 @@ fn packets(
         .kv("reason", "not-a-transport-stream");
     let bytes = match (&state.media, &job.local) {
         (Some(m), _) => Bytes::of_media(m),
-        (None, Some(path)) => match Bytes::of_file(path, job.resolver.as_ref()) {
+        (None, Some(path)) => match Bytes::of_file(path.clone(), Arc::clone(&job.resolver), sink) {
             Ok(b) => b,
+            Err(ApiError::Cancelled) => return Err(ApiError::Cancelled),
             Err(e) => {
                 let l = Line::default().kv("packets", "unavailable");
                 let l = match e {
@@ -959,6 +993,14 @@ fn packets(
     };
     if job.export.picture.is_some() && au.is_none() {
         out.line(&Line::default().kv("chosen-picture", "not-indexed"))?;
+    }
+    if state.media.is_none() {
+        // Sans média, quel flux est une vidéo n'est pas connu : aucun type d'unité n'est cherché.
+        out.line(
+            &Line::default()
+                .kv("units", "unavailable")
+                .kv("reason", "not-open"),
+        )?;
     }
     let videos = index.map(|i| i.videos()).unwrap_or_default();
     let mut shown = Vec::new();
