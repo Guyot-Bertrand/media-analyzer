@@ -293,6 +293,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-buffer"
+version = "0.9.1"
+dependencies = [
+ "ma-core",
+]
+
+[[package]]
 name = "ma-conform"
 version = "0.9.1"
 dependencies = [
@@ -337,6 +344,7 @@ dependencies = [
  "libfuzzer-sys",
  "ma-bits",
  "ma-bmff",
+ "ma-buffer",
  "ma-conform",
  "ma-core",
  "ma-dash",
@@ -347,6 +355,7 @@ dependencies = [
  "ma-io",
  "ma-mpeg2v",
  "ma-store",
+ "ma-timing",
  "ma-tr101290",
  "ma-ts",
 ]
@@ -401,6 +410,13 @@ dependencies = [
  "rusqlite",
  "rustix",
  "thiserror",
+]
+
+[[package]]
+name = "ma-timing"
+version = "0.9.1"
+dependencies = [
+ "ma-core",
 ]
 
 [[package]]

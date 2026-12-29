@@ -6,7 +6,7 @@
 //! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
 //! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
 //! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax` et
-//! `conform`, les
+//! `conform`, des octets quelconques pour `timing` et `buffers`, les
 //! playlists de test de `ma-hls` pour `hls_parse`, la tête des MP4, MOV et fragments du corpus
 //! pour `bmff_parse`),
 //! construit les cibles (`cargo +nightly fuzz build`), lance `cargo +nightly fuzz run` à raison de
@@ -25,7 +25,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 17] = [
+pub const TARGETS: [&str; 19] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -40,6 +40,8 @@ pub const TARGETS: [&str; 17] = [
     "syn_mpeg2",
     "es_syntax",
     "conform",
+    "timing",
+    "buffers",
     "hls_parse",
     "bmff_parse",
     "dash_parse",
@@ -490,6 +492,26 @@ fn seed_conform(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     Ok(n)
 }
 
+/// Amorces de `timing` et de `buffers`, qui lisent des nombres : des octets quelconques (générateur à graine fixe),
+/// quelques-uns pour chaque modèle.
+fn seed_numbers(dest: &Path) -> anyhow::Result<usize> {
+    const SEEDS: u64 = 20;
+    for seed in 0..SEEDS {
+        let mut x = (seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut bytes: Vec<u8> = (0..4_096)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()[3]
+            })
+            .collect();
+        bytes[0] = seed.to_le_bytes()[0];
+        write_seed(dest, &format!("noise-{seed}"), &bytes)?;
+    }
+    Ok(usize::try_from(SEEDS)?)
+}
+
 /// Amorces de `target` dans `dest` ; renvoie le nombre de fichiers écrits. Un corpus absent donne
 /// zéro amorce (avertissement), pas une erreur.
 fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
@@ -502,6 +524,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     }
     if target == "conform" {
         return seed_conform(corpus, dest);
+    }
+    if ["timing", "buffers"].contains(&target) {
+        return seed_numbers(dest);
     }
     if target == "hls_parse" {
         return seed_hls(&crate::repo_root().join(HLS_FIXTURES), dest);

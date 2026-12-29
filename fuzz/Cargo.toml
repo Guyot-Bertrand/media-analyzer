@@ -1,6 +1,6 @@
 [package]
 name = "ma-fuzz"
-description = "Cibles cargo-fuzz des parseurs TS et ES, de la lecture des playlists HLS et de l'arbre des boîtes ISO BMFF, de l'analyseur TR 101 290 des lecteurs de syntaxe vidéo et des règles de conformité (hors workspace, nightly)"
+description = "Cibles cargo-fuzz des parseurs TS et ES, de la lecture des playlists HLS et de l'arbre des boîtes ISO BMFF, de l'analyseur TR 101 290 des lecteurs de syntaxe vidéo des règles de conformité, des horodatages et des modèles de buffers (hors workspace, nightly)"
 edition = "2024"
 license = "GPL-3.0-or-later"
 version = "0.0.0"
@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 ma-bits = { path = "../crates/ma-bits" }
+ma-buffer = { path = "../crates/ma-buffer" }
 ma-bmff = { path = "../crates/ma-bmff" }
 ma-conform = { path = "../crates/ma-conform" }
 ma-core = { path = "../crates/ma-core" }
@@ -22,6 +23,7 @@ ma-hls = { path = "../crates/ma-hls" }
 ma-dash = { path = "../crates/ma-dash" }
 ma-mpeg2v = { path = "../crates/ma-mpeg2v" }
 ma-io = { path = "../crates/ma-io", features = ["testing"] }
+ma-timing = { path = "../crates/ma-timing" }
 ma-store = { path = "../crates/ma-store" }
 ma-tr101290 = { path = "../crates/ma-tr101290" }
 # `testutil` : multiplex synthétique de la cible `tr_analyzer`.
@@ -152,6 +154,20 @@ bench = false
 [[bin]]
 name = "dash_parse"
 path = "fuzz_targets/dash_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "timing"
+path = "fuzz_targets/timing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "buffers"
+path = "fuzz_targets/buffers.rs"
 test = false
 doc = false
 bench = false

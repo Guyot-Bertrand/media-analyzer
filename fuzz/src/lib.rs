@@ -13,6 +13,10 @@
 //! existant ; `stream_bit` des feuilles croissant et borné par l'unité du flux ; chaque nœud
 //! contenu (bits) dans les groupes dont le sous-arbre le contient.
 
+mod timing;
+
+pub use timing::{run_buffers, run_timing};
+
 use std::fmt::Debug;
 
 use ma_bits::{End, Fast, Fault, Faults, Rbsp, Rule, TreeRecorder, UnitTree, rbsp, rules};
@@ -473,10 +477,10 @@ pub fn run_syntax(data: &[u8]) {
         let _ = w.next(au);
         // De même pour les références : à une perte, il repart de l'entrée suivante.
         let refs = refs.get_or_insert_with(|| ma_es::RefsWalker::new(codec, before));
-        if let Some(w) = refs {
-            if w.next(au).is_err() {
-                w.restart();
-            }
+        if let Some(w) = refs
+            && w.next(au).is_err()
+        {
+            w.restart();
         }
     }
 }
