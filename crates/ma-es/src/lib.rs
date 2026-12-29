@@ -300,6 +300,8 @@ pub struct AuMeta {
     /// 6. H.264, HEVC : `pic_struct` si le SPS l'annonce, sinon 2 pour une image, 1 pour un champ
     /// seul ; MPEG-2 : H.262 C.9 à C.12.
     pub display_fields: u8,
+    /// HEVC codé en images entières : `pic_struct`, si le SPS l'annonce (0 et 3 à 8).
+    pub pic_struct: Option<u8>,
 }
 
 impl Default for AuMeta {
@@ -317,6 +319,7 @@ impl Default for AuMeta {
             ends: AuEnds::default(),
             poc: None,
             display_fields: 0,
+            pic_struct: None,
         }
     }
 }

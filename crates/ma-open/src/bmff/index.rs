@@ -65,7 +65,8 @@ const PARAM_BITS: [ParamSet; 8] = [
 /// `flags` : bit 0, synchrone d'après les tables (`stss`) ; bit 1, chiffré (`sinf`) ; bit 2,
 /// jeux de l'entrée insérés devant l'AU (échantillon synchrone dont l'entrée a des jeux : la
 /// lecture de l'AU et l'analyse des têtes à l'indexation voient les mêmes octets) ; bit 3, sous-titres CEA-608/708 ; bit 4, des échantillons manquent
-/// juste avant lui ([`BmffSample::AFTER_GAP`]) ; bits 8 à 15, unités de paramètres portées
+/// juste avant lui ([`BmffSample::AFTER_GAP`]) ; bit 5, image HEVC affichée trame par trame
+/// ([`BmffSample::AS_FIELDS`]) ; bits 8 à 15, unités de paramètres portées
 /// ([`BmffSample::params`]) ; bits 16 à 31, `sample_description_index` ([`BmffSample::entry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BmffSample {
@@ -95,6 +96,8 @@ impl BmffSample {
     /// fMP4 : trou dans les temps de décodage devant l'échantillon (échantillons écartés, coupés
     /// par une borne, ou fragment absent).
     pub const AFTER_GAP: u32 = 1 << 4;
+    /// Comme [`ma_core::StampFlags::AS_FIELDS`].
+    pub const AS_FIELDS: u32 = 1 << 5;
 
     /// Synchrone d'après les tables (`stss`).
     #[must_use]
@@ -893,6 +896,9 @@ impl EntryBuilder {
         sample.set_params(params);
         if meta.field == Field::Frame {
             sample.display_fields = meta.display_fields;
+        }
+        if matches!(meta.pic_struct, Some(3..=6)) {
+            sample.flags |= BmffSample::AS_FIELDS;
         }
         if meta.captions {
             sample.flags |= BmffSample::CAPTIONS;

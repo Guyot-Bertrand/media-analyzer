@@ -10,7 +10,7 @@ use ma_ts::{TsIndex, VideoIndex};
 
 use super::order::Doubt;
 use super::{PAGE, Stopped};
-use crate::bmff::BmffIndex;
+use crate::bmff::{BmffIndex, BmffSample};
 use crate::check::{CheckError, Stop};
 use crate::syntax::SETS_PAGE;
 
@@ -22,6 +22,10 @@ const HZ_90: Rational = Rational {
 /// Écart (90 kHz) au-delà duquel deux images voisines, de deux segments de l'index, ne se suivent pas :
 /// le recul qui fait ouvrir un segment à l'index.
 const MAX_STEP: u64 = 90_000;
+
+/// Images où chercher un `pic_struct`, et combien en lire à la fois : la première le porte, d'ordinaire.
+const PIC_STRUCT_WAIT: u32 = 64;
+const PIC_STRUCT_STEP: u32 = 8;
 
 /// Dernier octet d'une image de TS, connu au paquet près.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +57,8 @@ pub(crate) struct Pic {
     pub common: i64,
     /// Durée affichée, en trames ; 0 : inconnue.
     pub shown: u8,
+    /// HEVC : affichée trame par trame ([`StampFlags::AS_FIELDS`]).
+    pub as_fields: bool,
     /// Champs codés dans deux access units.
     pub pair: bool,
     pub damaged: bool,
@@ -151,6 +157,7 @@ impl Pictures<'_> {
                         time_base: HZ_90,
                         common: au.pts_raw,
                         shown: au.display_fields,
+                        as_fields: au.stamps.as_fields(),
                         pair: au.fields == 2,
                         damaged: au.damaged,
                         stamps: Some(au.stamps),
@@ -181,6 +188,7 @@ impl Pictures<'_> {
                         },
                         common: e.pts,
                         shown: s.display_fields,
+                        as_fields: s.flags & BmffSample::AS_FIELDS != 0,
                         pair: false,
                         damaged: false,
                         stamps: None,
@@ -201,6 +209,32 @@ impl Pictures<'_> {
             ));
         }
         Ok(out)
+    }
+
+    /// `pic_struct` de l'image `idx`, à sa famille près (0 : trames ensemble ; 3 : l'une après l'autre), ou de
+    /// la première qui le dit avant le point d'accès suivant, où la séquence peut changer.
+    fn pic_struct(&self, idx: u32) -> Result<Option<u8>, Stop> {
+        let end = idx.saturating_add(PIC_STRUCT_WAIT).min(self.count());
+        for from in (idx..end).step_by(PIC_STRUCT_STEP as usize) {
+            let to = from.saturating_add(PIC_STRUCT_STEP).min(end);
+            for p in self.read(from..to)? {
+                if p.idx > idx && self.rap(p.idx) {
+                    return Ok(None);
+                }
+                if p.shown > 0 {
+                    return Ok(Some(if p.as_fields { 3 } else { 0 }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn rap(&self, idx: u32) -> bool {
+        let entry = match *self {
+            Pictures::Ts { index, pid } => index.with_video(pid, |v| v.entry(idx)).flatten(),
+            Pictures::Bmff { index, track } => index.entry(track, idx),
+        };
+        entry.is_some_and(|e| e.rap != RapKind::None)
     }
 
     /// Premier point d'accès ; `None` : l'index n'en a aucun. Rien ne dit alors que la vidéo commence avant
@@ -318,6 +352,8 @@ pub(crate) struct Declared {
     pub rate: Option<Rational>,
     /// Deux cadences fixes différentes.
     pub several: bool,
+    /// HEVC : cette cadence dépend de `pic_struct`, lu dans une seule image par jeu.
+    pub by_pic_struct: bool,
     /// (1re image, faible délai déclaré à partir d'elle), par image croissante.
     low_delay: Vec<(u32, bool)>,
 }
@@ -349,13 +385,22 @@ impl Declared {
                             continue;
                         };
                         let of = vps.values().find(|v| Some(v.0) == row.dep);
-                        let decl = timing_decl(codec, of.map(|v| &v.1[..]), &row.bytes);
+                        let vps = of.map(|v| &v.1[..]);
+                        let mut decl = timing_decl(codec, vps, &row.bytes, None);
+                        if decl.is_some_and(|d| d.wants_pic_struct)
+                            && let Some(shown) = pictures.pic_struct(row.decode_idx)?
+                        {
+                            decl = timing_decl(codec, vps, &row.bytes, Some(shown));
+                            out.by_pic_struct = true;
+                        }
                         let TimingDecl {
                             frame_rate,
                             low_delay,
+                            ..
                         } = decl.unwrap_or(TimingDecl {
                             frame_rate: None,
                             low_delay: false,
+                            wants_pic_struct: false,
                         });
                         let rate =
                             frame_rate.and_then(|r| Rational::reduced(r.num.into(), r.den.into()));

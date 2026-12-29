@@ -2465,6 +2465,9 @@ impl EntryBuilder {
         let mut captions = meta.captions;
         let mut ends = meta.ends;
         let mut stamps = first.stamps;
+        if matches!(meta.pic_struct, Some(3..=6)) {
+            stamps = stamps.with(StampFlags::AS_FIELDS);
+        }
         let mut display_fields = meta.display_fields;
         if let Some(s) = second {
             params.insert(s.meta.params);

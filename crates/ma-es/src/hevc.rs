@@ -210,20 +210,21 @@ impl Hevc {
         (pps, sps, sps.map(|s| s.vps_id))
     }
 
-    /// Durée affichée de l'image de la tranche du dernier `read`.
-    fn display_fields(&self) -> u8 {
+    /// Durée affichée de l'image de la tranche du dernier `read`, et le `pic_struct` qui la dit.
+    fn display_fields(&self) -> (u8, Option<u8>) {
         let Some(sps) = self.active().1 else {
-            return 0;
+            return (0, None);
         };
         if sps.vui.as_ref().is_some_and(|v| v.field_seq) {
-            1
+            (1, None)
         } else if ma_h265::frame_field_info(sps) {
             let read = self.au.timing.and_then(|t| t.pic_struct(0));
-            read.map_or(0, frame_fields)
+            let read = read.filter(|&p| frame_fields(p) > 0);
+            (read.map_or(0, frame_fields), read)
         } else if sps.complete {
-            2
+            (2, None)
         } else {
-            0
+            (0, None)
         }
     }
 
@@ -300,7 +301,7 @@ impl Hevc {
         let t = self.last.ty;
         self.au.has_slice = true;
         self.au.meta.poc = self.poc();
-        self.au.meta.display_fields = self.display_fields();
+        (self.au.meta.display_fields, self.au.meta.pic_struct) = self.display_fields();
         let meta = &mut self.au.meta;
         meta.first_vcl_type = t;
         meta.reference = !(t <= 14 && t.is_multiple_of(2));

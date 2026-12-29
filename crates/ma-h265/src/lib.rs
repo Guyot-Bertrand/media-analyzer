@@ -234,6 +234,8 @@ pub struct Sps {
     pub lt_ref_pic_poc_lsb_sps: Vec<u32>,
     pub temporal_mvp: bool,
     pub vui: Option<Vui>,
+    /// `vui_parameters_present_flag` a été lu : sans `vui`, le SPS n'en a pas, ni HRD.
+    pub vui_known: bool,
     /// Tout ce qui précède `vui_parameters_present_flag` a été lu : tout ce dont dépend
     /// l'en-tête de tranche (F3). Faux avec `sps_scc_extension_flag` = 1 : l'en-tête de tranche
     /// dépend alors de champs SCC non lus (`motion_vector_resolution_control_idc`).
@@ -270,6 +272,7 @@ impl Default for Sps {
             lt_ref_pic_poc_lsb_sps: Vec::new(),
             temporal_mvp: false,
             vui: None,
+            vui_known: false,
             core_ok: false,
             complete: false,
         }

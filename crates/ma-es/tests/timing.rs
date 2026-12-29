@@ -7,6 +7,7 @@ use ma_es::{
     AuTiming, BufferWalker, BufferingPeriod, ContainerHdr, InitialDelay, RefsWalker, StoredParam,
     au_timing, au_timings, framer, param_set_ids, units, video_facts,
 };
+use ma_testkit::hevc::{self, HevcClock};
 use ma_testkit::{TraceUnit, corpus_file, ffmpeg_es, trace_headers};
 use proptest::prelude::*;
 
@@ -482,6 +483,83 @@ fn a_cut_sps_never_hides_its_hrd() {
         }
         assert!(cut_before > 3, "{name}, {cut_before}");
     }
+}
+
+/// SPS sans VUI, dont manque le seul octet du bit d'arrêt : il n'a pas de HRD, et cela se sait.
+#[test]
+fn an_sps_without_vui_has_no_hrd_even_without_its_stop_bit() {
+    let decl = |codec, entry: &[u8]| BufferWalker::new(codec, &[]).next(entry).unwrap().decl;
+    // Les champs finissent sur un octet : le dernier ne porte que `rbsp_trailing_bits`.
+    let stop = |sps: &[u8]| assert_eq!(sps.last(), Some(&0x80));
+    let hevc = |cut: usize| {
+        let au = hevc::picture(None, None);
+        let sps = hevc::sps(None);
+        stop(&sps);
+        let at = au.windows(sps.len()).position(|w| w == sps).unwrap() + sps.len();
+        [&au[..at - cut], &au[at..]].concat()
+    };
+    let mut w = BitWriter::new();
+    w.u(24, 0x4D_00_28);
+    for v in [0, 3, 2, 1] {
+        w.ue(v);
+    }
+    w.u(1, 0);
+    w.ue(7);
+    w.ue(7);
+    w.u(5, 0b00100); // trames permises, inférence directe, ni rognage, ni VUI
+    let sps = nal(0x67, w);
+    stop(&sps);
+    let mut pps = BitWriter::new();
+    pps.ue(0);
+    pps.ue(0);
+    pps.u(2, 0);
+    for _ in 0..3 {
+        pps.ue(0);
+    }
+    pps.u(3, 0);
+    for _ in 0..3 {
+        pps.se(0);
+    }
+    pps.u(3, 0);
+    let pps = nal(0x68, pps);
+    let mut slice = BitWriter::new();
+    slice.ue(0);
+    slice.ue(7);
+    slice.ue(0);
+    slice.u(8, 0); // frame_num, field_pic_flag
+    slice.ue(0);
+    slice.u(2, 0);
+    slice.se(0);
+    slice.u(16, 0xA5A5);
+    let slice = nal(0x65, slice);
+    let h264 = |cut: usize| [&sps[..sps.len() - cut], &pps, &slice].concat();
+    for cut in [0, 1] {
+        for d in [decl(Codec::Hevc, &hevc(cut)), decl(Codec::H264, &h264(cut))] {
+            assert!(d.hrd.is_none() && !d.hrd_unreadable, "{cut} {d:#?}");
+        }
+    }
+}
+
+/// Reprise après une image dont le `pic_struct` donne la cadence, devant une image qui n'en a pas de lisible.
+#[test]
+fn a_resumed_walk_keeps_the_last_pic_struct() {
+    let clock = Some(HevcClock {
+        fixed: true,
+        pic_struct: true,
+    });
+    let (first, second) = (hevc::picture(clock, Some(3)), hevc::picture(clock, None));
+    let mut walk = BufferWalker::new(Codec::Hevc, &[]);
+    let rate = |w: &mut BufferWalker, au: &[u8]| {
+        let e = w.next(au).unwrap();
+        (e.decl.facts.seq.frame_rate, e.decl.timing.frame_rate)
+    };
+    let known = rate(&mut walk, &first);
+    assert_eq!(known.0.map(|r| (r.num, r.den)), Some((25, 1)));
+    assert_eq!(known.0, known.1);
+    let mut again = BufferWalker::new(Codec::Hevc, &sets(Codec::Hevc, &first));
+    again.resume_shown(walk.shown());
+    assert_eq!(rate(&mut walk, &second), known);
+    assert_eq!(rate(&mut again, &second), known);
 }
 
 /// `cpb_cnt_minus1` hors bornes : la lecture s'arrête, le HRD est là.

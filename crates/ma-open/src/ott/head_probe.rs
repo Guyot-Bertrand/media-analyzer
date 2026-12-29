@@ -471,7 +471,7 @@ impl InitInfo {
                 .collect(),
             _ => Vec::new(),
         };
-        let seq = ma_es::stream_decl(codec, &sps).map(|d| d.seq);
+        let seq = ma_es::stream_decl(codec, &sps, None).map(|d| d.seq);
         let visual = entry.visual.as_ref();
         Some(InitDecl {
             codec,

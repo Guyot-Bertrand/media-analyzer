@@ -152,6 +152,8 @@ pub struct Sps {
     /// Gauche, droite, haut, bas, en unités de rognage.
     pub crop: [u32; 4],
     pub vui: Option<Vui>,
+    /// `vui_parameters_present_flag` a été lu : sans `vui`, le SPS n'en a pas, ni HRD.
+    pub vui_known: bool,
     /// `chroma_format_idc` et les profondeurs de bits sont connus (lus, ou implicites hors des
     /// profils qui les portent) : un PPS peut compter ses listes et borner ses QP.
     pub chroma_ok: bool,
@@ -183,6 +185,7 @@ impl Default for Sps {
             direct_8x8_inference: None,
             crop: [0; 4],
             vui: None,
+            vui_known: false,
             chroma_ok: false,
             core_ok: false,
             complete: false,

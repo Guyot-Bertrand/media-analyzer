@@ -154,6 +154,8 @@ pub(crate) struct DeclSeen {
     pub nal_type: u8,
     /// L'échantillon vient d'un fragment (sinon des tables du `moov`).
     pub in_fragment: bool,
+    /// [`ma_es::AuMeta::pic_struct`].
+    pub pic_struct: Option<u8>,
 }
 
 /// Boîte qui déclare un drapeau : sorte, offset, chemin.
@@ -344,6 +346,9 @@ struct EntryDecl {
     rate: Option<(u32, u32)>,
     /// Fréquence comparée aux durées d'échantillons (une fois par entrée).
     rate_judged: bool,
+    /// HEVC : SPS de référence (et son VPS) dont la fréquence dépend du `pic_struct` d'une image, pas
+    /// encore vu.
+    unshown: Option<Vec<Vec<u8>>>,
     /// HEVC sans SPS dans la configuration : dernier VPS du flux (SPS de référence).
     vps: Option<Vec<u8>>,
     /// Empreinte (FNV-1a, taille) des derniers octets du flux jugés par (genre, identifiant), et
@@ -455,7 +460,7 @@ fn field_value(d: &StreamDecl, field: &str) -> Param {
 /// Champs qui diffèrent entre le jeu de la configuration `declared` et celui du flux
 /// `measured`, avec leurs valeurs (`bytes` : octets en hexadécimal).
 fn diffs(codec: Codec, declared: &[u8], measured: &[u8]) -> Vec<Diff> {
-    let decl = |b: &[u8]| stream_decl(codec, &[b]);
+    let decl = |b: &[u8]| stream_decl(codec, &[b], None);
     let (a, b) = (decl(declared), decl(measured));
     param_diff(codec, declared, measured)
         .into_iter()
@@ -562,13 +567,14 @@ impl EntryDecl {
             referenced: false,
             rate: None,
             rate_judged: false,
+            unshown: None,
             vps: None,
             judged: HashMap::new(),
         })
     }
 
     /// Déclarations du 1er SPS de la configuration (VPS compris) ; `None` sans SPS lisible.
-    fn config_reference(&self) -> Option<StreamDecl> {
+    fn config_reference(&mut self) -> Option<StreamDecl> {
         if !self
             .sets
             .iter()
@@ -577,18 +583,27 @@ impl EntryDecl {
             return None;
         }
         let units: Vec<&[u8]> = self.sets.iter().map(|(_, b)| b.as_slice()).collect();
-        stream_decl(self.codec, &units)
+        let decl = stream_decl(self.codec, &units, None)?;
+        self.unshown = unshown(&decl, &units);
+        Some(decl)
+    }
+
+    /// `pic_struct` d'une image de l'entrée : la fréquence du SPS de référence qui l'attendait.
+    fn shown(&mut self, pic_struct: u8) {
+        let Some(units) = self.unshown.take() else {
+            return;
+        };
+        let refs: Vec<&[u8]> = units.iter().map(Vec::as_slice).collect();
+        if let Some(sps) = stream_decl(self.codec, &refs, Some(pic_struct)) {
+            self.rate = reference_rate(&sps);
+        }
     }
 
     /// SPS de référence `sps` connu : sa fréquence d'images gardée (voir [`frame_rate_val`]),
     /// contrôles d'en-tête et d'image.
     fn reference(&mut self, sps: &StreamDecl) -> Vec<Val> {
         self.referenced = true;
-        self.rate = sps
-            .seq
-            .frame_rate
-            .filter(|r| sps.frame_timing && r.num > 0 && r.den > 0)
-            .map(|r| (r.num, r.den));
+        self.rate = reference_rate(sps);
         self.checks(sps)
     }
 
@@ -1204,11 +1219,33 @@ impl DeclaredChecker {
         }
     }
 
+    /// `pic_struct` d'une image indexée de l'entrée `key`.
+    fn shown(&mut self, key: (u32, u32), pic_struct: u8) {
+        let Some(codec) = (self.entries.get(&key))
+            .filter(|d| d.unshown.is_some())
+            .map(|d| d.codec)
+        else {
+            return;
+        };
+        let cadence = self.cadence_of(key.0, codec);
+        let Some(d) = self.entries.get_mut(&key) else {
+            return;
+        };
+        d.shown(pic_struct);
+        if let Some(v) = frame_rate_val(d, cadence) {
+            let (init, track, segment) = (d.init, d.track, d.segment);
+            self.add_vals(init, track, segment, vec![v]);
+        }
+    }
+
     /// Échantillon vidéo indexé de la piste `track` : point d'accès mesuré `s.rap` contre le
     /// drapeau synchrone déclaré (voir le module).
     pub(crate) fn video_sample(&mut self, track: u32, s: &DeclSeen) {
         if !self.on() {
             return;
+        }
+        if let Some(pic_struct) = s.pic_struct {
+            self.shown((track, s.sample.entry()), pic_struct);
         }
         let hit = if s.in_fragment && !self.overflowed.contains(&track) {
             let q = self.trafs.entry(track).or_default();
@@ -1296,14 +1333,15 @@ impl DeclaredChecker {
                 (Codec::H264 | Codec::Hevc, ParamKind::Sps) => {
                     let mut units: Vec<&[u8]> = d.vps.iter().map(Vec::as_slice).collect();
                     units.push(p.bytes);
-                    if let Some(r) = stream_decl(d.codec, &units) {
+                    if let Some(r) = stream_decl(d.codec, &units, None) {
+                        d.unshown = unshown(&r, &units);
                         d.vps = None;
                         vals = d.reference(&r);
                         vals.extend(frame_rate_val(d, cadence));
                     }
                 }
                 (Codec::Mpeg2, ParamKind::Mpeg2Sequence) => {
-                    if let Some(r) = stream_decl(d.codec, &sequence_units(p.bytes)) {
+                    if let Some(r) = stream_decl(d.codec, &sequence_units(p.bytes), None) {
                         vals = d.reference(&r);
                         vals.extend(frame_rate_val(d, cadence));
                     }
@@ -1741,6 +1779,18 @@ impl Wanted {
 /// PGCD (`gcd(0, b) = b`).
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Fréquence de `sps`, si elle se compare à une durée d'échantillon.
+fn reference_rate(sps: &StreamDecl) -> Option<(u32, u32)> {
+    let rate = sps.seq.frame_rate.filter(|_| sps.frame_timing)?;
+    (rate.num > 0 && rate.den > 0).then_some((rate.num, rate.den))
+}
+
+/// Unités `units` de `sps`, à relire quand le `pic_struct` d'une image sera connu.
+fn unshown(sps: &StreamDecl, units: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+    sps.wants_pic_struct
+        .then(|| units.iter().map(|u| u.to_vec()).collect())
 }
 
 /// Rapport « num/den » réduit.
@@ -2526,6 +2576,7 @@ mod tests {
             decode_idx: track_sample - 1,
             nal_type: 1,
             in_fragment: true,
+            pic_struct: None,
         };
         c.video_sample(1, &seen(1, 2));
         c.video_sample(2, &seen(1, 1));
@@ -2588,6 +2639,7 @@ mod tests {
             referenced: true,
             rate: None,
             rate_judged: false,
+            unshown: None,
             vps: None,
             judged: HashMap::new(),
         }

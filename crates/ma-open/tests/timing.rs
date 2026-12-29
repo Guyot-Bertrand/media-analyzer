@@ -17,7 +17,8 @@ use ma_testkit::bmff::{
     es_samples, shift_tfdt,
 };
 use ma_testkit::corpus_file;
-use ma_testkit::tstd_mux::{AUDIO_PID, PCR_PID, TestAu, VIDEO_PID as PID, slot_tick};
+use ma_testkit::hevc::{self, HevcClock};
+use ma_testkit::tstd_mux::{AUDIO_PID, PCR_PID, TestAu, TstdMux, VIDEO_PID as PID, slot_tick};
 use ma_timing::{Families, UnjudgedWhy};
 use ma_trace::covers;
 
@@ -620,6 +621,50 @@ fn missing_pictures_drift_from_a_declared_rate() {
     faults.sort_unstable();
     assert_eq!(faults, ["tim-cadence-drift", "tim-cadence-step"]);
     assert!(s.episodes.iter().all(|e| e.first_idx == 1_200));
+}
+
+/// Images HEVC à cadence déclarée fixe de 50 tics par seconde ; chacune : son PTS, et son `pic_struct`.
+fn hevc_fixed(list: impl Iterator<Item = (i64, Option<u8>)>) -> Open {
+    let clock = Some(HevcClock {
+        fixed: true,
+        pic_struct: true,
+    });
+    let one = |(pts, shown)| TestAu {
+        bytes: hevc::picture(clock, shown),
+        pts,
+        dts: None,
+        stamps: OWN,
+    };
+    ts(TstdMux::constant(RATE).video(Codec::Hevc, list.map(one).collect()))
+}
+
+/// HEVC progressif de cadence fixe qui annonce `pic_struct` : la cadence déclarée est la référence, et un flux
+/// 500 ppm trop lent dérive.
+#[covers("TIME.CADENCE.01", "TIME.BASE.02")]
+#[test]
+fn hevc_with_pic_struct_drifts_from_its_declared_rate() {
+    let pts = |i: i64, step: i64, ppm: i64| 90_000 + i * step + i * step * ppm / 1_000_000;
+    let slow = seen(&hevc_fixed(
+        (0..6_000).map(|i| (pts(i, 1_800, 500), Some(0))),
+    ));
+    assert_eq!(slow.faults(), ["tim-cadence-drift"], "{slow:#?}");
+    assert_eq!(slow.cadence, Some((50, 1, "declared".to_owned())));
+    // Affichées trame par trame, les images durent deux tics : 25 par seconde est ce qui est déclaré.
+    let fields = seen(&hevc_fixed((0..2_000).map(|i| (pts(i, 3_600, 0), Some(3)))));
+    assert_clean(&fields);
+    assert!(fields.judged("tim-cadence-drift"));
+    assert_eq!(fields.cadence, Some((25, 1, "declared".to_owned())));
+    // Le même SPS pour les deux : aucune des deux cadences ne vaut partout, et rien n'est accusé.
+    let both = (0..4_000).map(|i| match i {
+        0..2_000 => (pts(i, 1_800, 0), Some(0)),
+        _ => (pts(2_000, 1_800, 0) + (i - 2_000) * 3_600, Some(3)),
+    });
+    let both = seen(&hevc_fixed(both));
+    assert!(!both.faults().contains(&"tim-cadence-drift"), "{both:#?}");
+    // `pic_struct` annoncé, jamais écrit : aucune cadence déclarée.
+    let mute = seen(&hevc_fixed((0..2_000).map(|i| (pts(i, 3_600, 0), None))));
+    assert_clean(&mute);
+    assert_ne!(mute.cadence.unwrap().2, "declared");
 }
 
 /// Paquets perdus : l'axe est coupé, rien n'est reproché autour, et la suite se juge.

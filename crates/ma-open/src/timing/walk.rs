@@ -255,6 +255,8 @@ pub(crate) struct Survey {
     dts_at_pcr: Option<i64>,
     /// Temps de décodage écoulé, bout à bout, de la 1re image au premier point d'accès.
     access_at: i64,
+    /// Images HEVC affichées d'un bloc, et trame par trame : leurs durées élémentaires diffèrent.
+    shown_as: [bool; 2],
 }
 
 /// Image du premier parcours.
@@ -325,7 +327,11 @@ impl Ground {
         if survey.access_at > MAX_ACCESS_WAIT {
             access.before = UnjudgedWhy::AccessLate;
         }
-        let declared = Declared::read(&pictures, stopped)?;
+        let mut declared = Declared::read(&pictures, stopped)?;
+        if declared.by_pic_struct && survey.shown_as == [true; 2] {
+            // Un même jeu peut servir aux deux : aucune cadence ne vaut pour toutes les images.
+            declared.rate = None;
+        }
         let firsts = survey.starts.iter().map(|s| s.0);
         let found = firsts.zip(survey.rates.iter().copied());
         let references = References::new(&segs, found, &declared);
@@ -478,6 +484,7 @@ impl Surveyor<'_> {
             threshold: i64::from(self.threshold_ms) * (TICKS / 1_000),
             dts_at_pcr: None,
             access_at: 0,
+            shown_as: [false; 2],
         };
         let mut clock = Clock::default();
         let mut reader = Reader::new(self.pictures);
@@ -518,6 +525,7 @@ impl Surveyor<'_> {
                         out.dts_at_pcr = p.dts;
                     }
                 }
+                out.shown_as[usize::from(p.as_fields)] |= p.shown > 0;
                 let doubt = p.doubt();
                 let item = Timed {
                     start: out.starts.len().saturating_sub(1),

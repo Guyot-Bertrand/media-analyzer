@@ -16,6 +16,7 @@
 //!   de M8c.
 //! - `dash::DashFixture` (feature `http`) : copie d'une entrée DASH du corpus, MPD retouché et
 //!   segments retirés, décalés, gonflés ou complétés d'`emsg`.
+//! - [`hevc`] : flux HEVC fabriqué, à cadence fixe et `pic_struct` au choix.
 //! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
 //!   injectables ; binaire `test-http-server` pour les tests e2e.
 //! - [`shift_timestamps`] : décalage des PCR, PTS et DTS d'un TS (variantes HLS décalées).
@@ -39,6 +40,7 @@ mod corrupt;
 #[cfg(feature = "http")]
 pub mod dash;
 mod frame_code;
+pub mod hevc;
 #[cfg(feature = "http")]
 pub mod hls;
 #[cfg(feature = "http")]

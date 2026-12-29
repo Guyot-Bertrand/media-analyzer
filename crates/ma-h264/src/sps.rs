@@ -128,7 +128,9 @@ fn data<R: Recorder>(
         s.interp(cropped_size(width, height));
     }
     sps.core_ok = true;
-    if s.flag("vui_parameters_present_flag")? {
+    let vui = s.flag("vui_parameters_present_flag")?;
+    sps.vui_known = true;
+    if vui {
         vui::read(s, &mut sps.vui)?;
     }
     Ok(())

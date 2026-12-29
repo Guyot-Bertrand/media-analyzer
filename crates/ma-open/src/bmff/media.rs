@@ -1056,6 +1056,7 @@ impl TrackPass {
             decode_idx: d,
             nal_type: au.map_or(0, |a| a.meta.first_vcl_type),
             in_fragment: u64::from(p.sample.sample) > self.tables_end,
+            pic_struct: au.and_then(|a| a.meta.pic_struct),
         });
         self.builder
             .resolve(p.sample, p.pts, au.map(|a| &a.meta), p.params, p.ahead_min);
@@ -2581,6 +2582,7 @@ impl Pass<'_> {
             decode_idx: d,
             nal_type: 0,
             in_fragment: k >= tp.tables_end,
+            pic_struct: None,
         });
         tp.builder
             .resolve(sample, pts, Some(&meta), params, ahead_min);

@@ -99,6 +99,18 @@ impl BufferWalker {
         }
     }
 
+    /// Dernier `pic_struct` lu, dont dépend la cadence HEVC : le seul état que les jeux ne redonnent pas.
+    #[must_use]
+    pub fn shown(&self) -> Option<u8> {
+        self.shown
+    }
+
+    /// Lecture reprise après l'image de [`BufferWalker::shown`].
+    pub fn resume_shown(&mut self, shown: Option<u8>) {
+        self.shown = shown;
+        self.stale = true;
+    }
+
     /// Jeux reçus hors des entrées, ou dans des entrées sautées, par ordre de réception.
     pub fn params(&mut self, params: &[StoredParam<'_>]) {
         for p in params {
@@ -297,7 +309,7 @@ fn avc(sps: &ma_h264::Sps) -> BufferDecl {
         decoding_units: false,
     });
     // SPS coupé dans un HRD, ou avant de dire s'il y en a un.
-    let hrd_unreadable = !sps.complete && vui.is_none_or(|v| !v.hrd_known);
+    let hrd_unreadable = !sps.complete && !vui.map_or(sps.vui_known, |v| v.hrd_known);
     BufferDecl {
         facts: ma_h264::facts(sps, None),
         timing: avc_timing(sps),
@@ -329,11 +341,11 @@ fn hevc(sps: &ma_h265::Sps, vps: Option<&ma_h265::Vps>, shown: Option<u8>) -> Bu
     };
     let mut any = [own, shared].into_iter().flatten();
     // Jeu coupé avant de dire s'il a un HRD.
-    let unsaid = !sps.complete && vui.is_none_or(|v| !v.hrd_known)
+    let unsaid = !sps.complete && !vui.map_or(sps.vui_known, |v| v.hrd_known)
         || shared.is_none() && vps.is_some_and(|v| !v.complete);
     BufferDecl {
         facts: ma_h265::facts_shown(sps, vps, None, shown),
-        timing: hevc_timing(sps, vps),
+        timing: hevc_timing(sps, vps, shown),
         tick: clock.and_then(|t| tick(t.num_units_in_tick, t.time_scale)),
         hrd: hrd.map(|h| HrdDecl {
             delay_bits: h.au_cpb_removal_delay_length,

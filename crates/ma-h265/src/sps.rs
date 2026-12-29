@@ -154,7 +154,9 @@ fn body<R: Recorder>(
     sps.temporal_mvp = s.flag("sps_temporal_mvp_enabled_flag")?;
     s.flag("strong_intra_smoothing_enabled_flag")?;
     sps.core_ok = true;
-    if s.flag("vui_parameters_present_flag")? {
+    let vui = s.flag("vui_parameters_present_flag")?;
+    sps.vui_known = true;
+    if vui {
         vui::read(s, msl, &mut sps.vui)?;
     }
     if s.flag("sps_extension_present_flag")? {

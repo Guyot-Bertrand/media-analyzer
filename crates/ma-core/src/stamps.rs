@@ -20,8 +20,16 @@ impl StampFlags {
     /// `DSM_trick_mode_flag` = 1 dans le PES de l'access unit, qu'elle le commence ou non. Ce n'est pas
     /// un horodatage.
     pub const TRICK: StampFlags = StampFlags(1 << 4);
+    /// HEVC : image entière affichée trame par trame (`pic_struct` de 3 à 6), dont dépend la durée
+    /// élémentaire d'une cadence fixe. Ce n'est pas un horodatage.
+    pub const AS_FIELDS: StampFlags = StampFlags(1 << 5);
 
-    const ALL: u8 = Self::PTS.0 | Self::DTS.0 | Self::FORBIDDEN.0 | Self::OWN_PES.0 | Self::TRICK.0;
+    const ALL: u8 = Self::PTS.0
+        | Self::DTS.0
+        | Self::FORBIDDEN.0
+        | Self::OWN_PES.0
+        | Self::TRICK.0
+        | Self::AS_FIELDS.0;
 
     #[must_use]
     pub const fn with(self, other: StampFlags) -> StampFlags {
@@ -54,6 +62,11 @@ impl StampFlags {
     }
 
     #[must_use]
+    pub const fn as_fields(self) -> bool {
+        self.0 & Self::AS_FIELDS.0 != 0
+    }
+
+    #[must_use]
     pub const fn bits(self) -> u8 {
         self.0
     }
@@ -77,9 +90,11 @@ mod tests {
         assert!(both.pts() && both.dts() && both.own_pes() && !both.forbidden());
         assert_eq!(StampFlags::from_bits(both.bits()), both);
         assert!(StampFlags::FORBIDDEN.forbidden() && !StampFlags::FORBIDDEN.pts());
-        assert_eq!(StampFlags::from_bits(0xE0), StampFlags::NONE);
+        assert_eq!(StampFlags::from_bits(0xC0), StampFlags::NONE);
         let trick = StampFlags::from_bits(StampFlags::TRICK.bits());
         assert!(trick.trick() && !trick.own_pes() && !both.trick());
+        let fields = StampFlags::from_bits(StampFlags::AS_FIELDS.bits());
+        assert!(fields.as_fields() && !fields.trick() && !both.as_fields());
         assert_eq!(StampFlags::default(), StampFlags::NONE);
     }
 }
