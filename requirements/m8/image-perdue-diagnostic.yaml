@@ -1,5 +1,5 @@
 # Image perdue visible et export de diagnostic (lot M8, étape M8f-bis)
-# Validées par le porteur le 2026-12-28 ; PERF.LOST.01 reste draft jusqu'à sa mesure. Conception approuvée le 2026-12-28 :
+# Validées par le porteur le 2026-12-28 ; PERF.LOST.01 l'est depuis sa mesure (docs/25-mesures-m8f-bis.md). Conception approuvée le 2026-12-28 :
 # docs/superpowers/specs/2026-12-28-m8f-bis-image-perdue-diagnostic-design.md
 
 - id: LOST.PIC.01
@@ -133,4 +133,4 @@
     - "Indexation de mpts_long : au plus 2 % de plus qu'avant l'étape."
   levels: [measure]
   source: "conception M8f-bis, « Contraintes »"
-  status: draft
+  status: validated
