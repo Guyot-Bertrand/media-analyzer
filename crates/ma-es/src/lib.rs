@@ -334,6 +334,8 @@ pub struct AuBoundary {
     /// Faux : aucune tranche lue (MPEG-2 : aucun en-tête d'image). En H.264 et HEVC, seulement après
     /// une perte ([`AuFramer::lose`]).
     pub start_read: bool,
+    /// Code de début de cette 1re tranche (ou de l'en-tête d'image) ; `end` si rien n'est lu.
+    pub read_at: u64,
 }
 
 /// Découpeur d'AU en flux.

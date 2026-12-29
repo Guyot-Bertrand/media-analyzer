@@ -575,7 +575,7 @@ impl MediaFile for TsMedia {
             entry,
             offset: au.pes_packet,
             packet: Some(au.packet_index.saturating_sub(behind)),
-            pts: Some(au.pts_raw),
+            pts: (au.pts_source != ma_core::StampSource::Unknown).then_some(au.pts_raw),
             dts: au.dts,
             pts_estimated: au.pts_estimated,
             size: au.size,

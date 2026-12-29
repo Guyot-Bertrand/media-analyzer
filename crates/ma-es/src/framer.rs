@@ -94,6 +94,8 @@ struct OpenAu {
     delimited: bool,
     /// Des octets y manquent.
     lost: bool,
+    /// Voir [`AuBoundary::read_at`].
+    read_at: Option<u64>,
 }
 
 pub(crate) struct Framer<P> {
@@ -177,22 +179,26 @@ impl<P: NalParser> Framer<P> {
                 has_slice: false,
                 delimited: delimiter,
                 lost: false,
+                read_at: None,
             });
         }
         if let Some(a) = &mut self.au {
             self.parser.add();
             a.has_slice |= matches!(kind, NalKind::FirstSlice | NalKind::Slice);
             a.lost |= p.lost;
+            if a.read_at.is_none() && self.parser.start_read(a.has_slice) {
+                a.read_at = Some(p.start);
+            }
         }
     }
 
     fn close(&mut self, a: &OpenAu, end: u64, out: &mut Vec<AuBoundary>) {
-        let start_read = self.parser.start_read(a.has_slice);
         out.push(AuBoundary {
             start: a.start,
             end,
             meta: self.parser.take(),
-            start_read,
+            start_read: a.read_at.is_some(),
+            read_at: a.read_at.unwrap_or(end),
         });
     }
 }

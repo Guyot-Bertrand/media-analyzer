@@ -424,7 +424,8 @@ fn images_and_syntax_check_survive_a_lost_segment() {
             media.frame_info(v, i).unwrap().unwrap().damaged
         })
         .count();
-    assert_eq!(damaged, 1);
+    // L'image d'avant le segment perdu, et la case des images perdues avec lui.
+    assert_eq!(damaged, 2);
     let check = media.syntax_analysis().unwrap();
     check.check().unwrap();
     let end = check.wait(Duration::from_secs(60));

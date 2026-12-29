@@ -97,6 +97,23 @@ pub(crate) const PICTURE_START_LOST: MsgDef = MsgDef {
     params: &["pid", "bytes", "packets"],
 };
 
+/// `count` images perdues d'affilée, dont le début n'a pas été reçu : une entrée chacune, au PTS déduit.
+pub(crate) const PICTURE_MISSING: MsgDef = MsgDef {
+    id: "ts-picture-missing",
+    params: &["pid", "count"],
+};
+/// Environ `count` images perdues (plus de 10 s) : une seule entrée, numéros suivants approchés.
+pub(crate) const PICTURE_MISSING_ABOUT: MsgDef = MsgDef {
+    id: "ts-picture-missing-about",
+    params: &["pid", "count"],
+};
+/// Images perdues en nombre inconnu : une seule entrée, numéros suivants approchés. `why` :
+/// `clock_break`, `variable_rate`, `unequal_durations` ou `several_losses`.
+pub(crate) const PICTURE_MISSING_UNKNOWN: MsgDef = MsgDef {
+    id: "ts-picture-missing-unknown",
+    params: &["pid", "why"],
+};
+
 /// Discontinuité de PTS (recul d'un RAP ou `discontinuity_indicator` du PCR) : nouveau
 /// segment de présentation.
 pub(crate) const PTS_DISCONTINUITY: MsgDef = MsgDef {
@@ -141,6 +158,9 @@ pub const MESSAGES: &[MsgDef] = &[
     AU_TOO_LARGE,
     AU_UNRESOLVED,
     PICTURE_START_LOST,
+    PICTURE_MISSING,
+    PICTURE_MISSING_ABOUT,
+    PICTURE_MISSING_UNKNOWN,
     PTS_DISCONTINUITY,
     FORCED_PUBLISH,
     AUDIO_RESYNC,

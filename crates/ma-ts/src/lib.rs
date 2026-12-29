@@ -18,6 +18,7 @@ mod events;
 mod file;
 mod index;
 mod loss;
+mod lost;
 mod messages;
 mod observe;
 mod packet;
@@ -46,6 +47,7 @@ pub use index::{
     RECORD_BYTES, Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
 };
 pub use loss::Loss;
+pub use lost::MAX_LOST_PICTURES;
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).

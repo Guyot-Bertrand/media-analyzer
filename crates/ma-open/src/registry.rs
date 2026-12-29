@@ -731,7 +731,7 @@ pub struct FrameInfo {
     /// Numéro du paquet à `offset` (TS) ; `None` sans paquets (ES brut).
     pub packet: Option<u64>,
     /// PTS du flux (`pts_raw`, 90 kHz), jamais celui de l'index ; `None` sans horodatage (ES
-    /// brut).
+    /// brut) ou au PTS inconnu (image perdue).
     pub pts: Option<i64>,
     /// DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
     pub dts: Option<i64>,

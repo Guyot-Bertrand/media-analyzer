@@ -154,13 +154,18 @@ impl SyntaxEvents {
         self.waiting.push_back(w);
     }
 
+    /// La borne est dépassée.
+    pub(crate) fn over(&self) -> bool {
+        self.waiting.len() > MAX_PENDING_EVENTS || self.bytes > MAX_PENDING_EVENT_BYTES
+    }
+
     /// Applique la borne ; `added` : entrées déjà ajoutées à l'index. À appeler après les
     /// entrées d'un `push` du découpeur, et non entre ses événements et ses entrées : un
     /// événement chassé avant l'ajout de l'entrée qui, rendue par le même `push`, le porte,
     /// partirait sans elle. Entre deux appels, la file dépasse la borne au plus des événements
     /// d'un `push` (bornés par la file du découpeur).
     pub fn bound(&mut self, added: u32) {
-        while self.waiting.len() > MAX_PENDING_EVENTS || self.bytes > MAX_PENDING_EVENT_BYTES {
+        while self.over() {
             if let Some(old) = self.pop() {
                 self.release(old, None, added, None);
             }

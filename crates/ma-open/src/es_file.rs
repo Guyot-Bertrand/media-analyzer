@@ -1437,6 +1437,7 @@ mod tests {
                 ..AuMeta::default()
             },
             start_read: true,
+            read_at: start,
         }
     }
 

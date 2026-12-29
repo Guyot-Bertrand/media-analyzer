@@ -25,6 +25,17 @@ ts-pes-invalid = Invalid or incomplete PES header on PID { $pid }: PES ignored.
 ts-au-no-pts = Picture without PTS on PID { $pid }: PTS estimated.
 ts-au-too-large = Picture ignored on PID { $pid }: { $size } bytes, more than the maximum picture size.
 ts-au-unresolved = Picture ignored on PID { $pid }: position or PES not found in the stream.
+ts-picture-missing = Packets lost on PID { $pid }: { $count ->
+        [one] { $count } picture is missing, placed from its neighbours
+       *[other] { $count } pictures are missing, placed from their neighbours
+    }.
+ts-picture-missing-about = Long loss on PID { $pid }: about { $count } pictures are missing, shown as a single entry. The numbers of the following pictures are approximate.
+ts-picture-missing-unknown = Loss on PID { $pid }, unknown number of missing pictures: { $why ->
+        [clock_break] the stream clock changes at this point
+        [variable_rate] the rate of the neighbouring pictures is not regular
+        [unequal_durations] pictures do not all have the same duration, several numbers are possible
+       *[several_losses] several losses follow each other between two timestamped pictures
+    }. The numbers of the following pictures are approximate.
 ts-picture-start-lost = Start of picture lost on PID { $pid }: { $bytes ->
         [0] no bytes received
         [one] { $bytes } byte received

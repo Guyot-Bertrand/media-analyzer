@@ -25,6 +25,17 @@ ts-pes-invalid = En-tête PES invalide ou incomplet sur le PID { $pid } : PES 
 ts-au-no-pts = Image sans PTS sur le PID { $pid } : PTS estimé.
 ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus que la taille maximale d'une image.
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
+ts-picture-missing = Paquets perdus sur le PID { $pid } : { $count ->
+        [one] { $count } image manque, placée d'après les images voisines
+       *[other] { $count } images manquent, placées d'après les images voisines
+    }.
+ts-picture-missing-about = Longue perte sur le PID { $pid } : environ { $count } images manquent, montrées par une seule case. Les numéros des images suivantes sont approximatifs.
+ts-picture-missing-unknown = Perte sur le PID { $pid }, nombre d'images manquantes inconnu : { $why ->
+        [clock_break] l'horloge du flux change à cet endroit
+        [variable_rate] la cadence des images voisines n'est pas régulière
+        [unequal_durations] les images n'ont pas toutes la même durée, plusieurs nombres sont possibles
+       *[several_losses] plusieurs pertes se suivent entre deux images horodatées
+    }. Les numéros des images suivantes sont approximatifs.
 ts-picture-start-lost = Début d'image perdu sur le PID { $pid } : { $bytes ->
         [0] aucun octet reçu
         [one] { $bytes } octet reçu
