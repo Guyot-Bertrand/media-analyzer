@@ -39,6 +39,21 @@ export const MAX_GROUPS = 1000;
 export const EXPORT_PAGE = 4096;
 
 /**
+ * Premiers paquets du fichier décrits par `export_diagnostic`.
+ */
+export const DIAG_FIRST_PACKETS = 500;
+
+/**
+ * Paquets décrits par `export_diagnostic` avant l'image choisie, et autant après.
+ */
+export const DIAG_AROUND_PACKETS = 200;
+
+/**
+ * Taille maximale du fichier de `export_diagnostic`.
+ */
+export const DIAG_MAX_BYTES = 4194304;
+
+/**
  * `count` maximal de `frames_window`.
  */
 export const MAX_WINDOW = 512;
@@ -2971,6 +2986,37 @@ lang?: Locale | null, };
 export type ExportView = { job: JobId, };
 
 /**
+ * Image choisie d'un export de diagnostic.
+ */
+export type DiagnosticPicture = { video: number, pres_idx: number, };
+
+/**
+ * Export de diagnostic demandé à `Engine::export_diagnostic` : un texte à envoyer pour étudier un
+ * défaut. Aucun nom réel n'y est écrit (fichier, dossier, machine, URL, service…) : des noms
+ * fabriqués les remplacent.
+ */
+export type DiagnosticExport = {
+/**
+ * Chemin absolu du fichier à écrire, aux mêmes règles que `ReportExport::path`.
+ */
+path: string,
+/**
+ * Image dont les paquets, l'index et le décodage sont décrits, en plus du début du fichier.
+ */
+picture?: DiagnosticPicture | null,
+/**
+ * Langue de l'en-tête et des titres ; absente : celle des réglages (`ui.language`). Le reste du
+ * fichier est le même en toute langue.
+ */
+lang?: Locale | null, };
+
+/**
+ * Réponse de `Engine::export_diagnostic` : la tâche de fond qui écrit le fichier (`JobKind::Export`,
+ * progression, annulation ; `job_result` de la tâche finie : `JobResult::Unit`).
+ */
+export type ExportDiagnostic = { job: JobId, };
+
+/**
  * Genre d'échec réseau (`ApiError::Io.net`).
  */
 export type NetErrorName = "unreachable" | "timeout" | "status" | "certificate" | "protocol" | "too_large" | "cancelled" | "refused";
@@ -4645,6 +4691,12 @@ export type ExportReportRequest = { session: SessionId, export: ReportExport, };
 export type ExportViewRequest = { session: SessionId, export: ViewExport, };
 
 /**
+ * `export_diagnostic` : exporte dans `export.path` de quoi étudier un défaut, sans nom réel (tâche de
+ * fond). Accepte aussi une session en cours d'ouverture ou en échec, tant qu'elle n'est pas fermée.
+ */
+export type ExportDiagnosticRequest = { session: SessionId, export: DiagnosticExport, };
+
+/**
  * `open_url` (M8a) : ferme le contenu courant et ouvre l'URL `url` (`http`, `https` : manifeste
  * HLS ou ressource TS ; `file` : comme `open`). Rend la nouvelle session sans attendre.
  */
@@ -4911,6 +4963,7 @@ export type EngineMethods = {
   bitrate_series: { request: BitrateSeriesRequest, response: Reply<BitrateSeries> },
   export_report: { request: ExportReportRequest, response: Answer<ExportReport> },
   export_view: { request: ExportViewRequest, response: Answer<ExportView> },
+  export_diagnostic: { request: ExportDiagnosticRequest, response: Answer<ExportDiagnostic> },
   open_url: { request: OpenUrlRequest, response: SessionId },
   analyze_variant: { request: AnalyzeVariantRequest, response: SessionId },
   analyze_rendition: { request: AnalyzeRenditionRequest, response: SessionId },

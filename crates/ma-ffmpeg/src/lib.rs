@@ -35,3 +35,35 @@ pub const FFMPEG_FEATURE: &str = if cfg!(feature = "ffmpeg8") {
 } else {
     "ffmpeg6"
 };
+
+/// Version de la bibliothèque `FFmpeg` chargée (`av_version_info`), réduite à `[0-9A-Za-z.+~-]`.
+#[must_use]
+pub fn version() -> String {
+    // SAFETY: `av_version_info` n'a pas de condition d'appel et rend une chaîne statique terminée par
+    // un octet nul, ou un pointeur nul (écarté).
+    let raw = unsafe {
+        let p = rsmpeg::ffi::av_version_info();
+        if p.is_null() {
+            return String::new();
+        }
+        std::ffi::CStr::from_ptr(p)
+    };
+    raw.to_string_lossy()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '~' | '-'))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_is_plain_and_not_empty() {
+        let v = super::version();
+        assert_ne!(v, "");
+        assert!(
+            v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".+~-".contains(c)),
+            "{v}"
+        );
+    }
+}

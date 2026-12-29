@@ -66,7 +66,9 @@ pub use error::{
 };
 pub use event::{Event, Lifecycle, LifecycleMessage, VideoFrames};
 pub use export::{
-    EXPORT_PAGE, ExportFormat, ExportReport, ExportView, ExportedView, ReportExport, ViewExport,
+    DIAG_AROUND_PACKETS, DIAG_FIRST_PACKETS, DIAG_MAX_BYTES, DiagnosticExport, DiagnosticPicture,
+    EXPORT_PAGE, ExportDiagnostic, ExportFormat, ExportReport, ExportView, ExportedView,
+    ReportExport, ViewExport,
 };
 pub use frames::{
     CountDoubtName, DegradedBy, FrameItem, FramesWindow, GotoFrame, LeadingName, LostCountView,
@@ -83,14 +85,15 @@ pub use job::{
 pub use message::{MsgRef, ParamValue, Severity};
 pub use methods::{
     AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
-    CloseRequest, DecodeModeRequest, EngineRequest, ExportReportRequest, ExportViewRequest,
-    FrameDataRequest, FramePixelsRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest,
-    JobsRequest, LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest,
-    ReportCountsRequest, ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest,
-    ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
-    SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
-    StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest, WaitFrameRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, ExportDiagnosticRequest, ExportReportRequest,
+    ExportViewRequest, FrameDataRequest, FramePixelsRequest, FramesWindowRequest, GotoFrameRequest,
+    JobResultRequest, JobsRequest, LifecycleRequest, NavTargetsRequest, OpenRequest,
+    PcrInfoRequest, ReportCountsRequest, ReportGroupsRequest, ReportOfFrameRequest,
+    ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
+    SelectVideoRequest, SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest,
+    StartAnalysisRequest, StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest,
+    TrDashboardRequest, TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest,
+    WaitFrameRequest,
 };
 pub use methods::{
     AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,

@@ -694,7 +694,7 @@ pub(crate) fn pixel_layout(l: PixelLayout) -> PixelLayoutName {
     }
 }
 
-fn not_decodable(r: NotDecodable) -> NotDecodableReason {
+pub(crate) fn not_decodable(r: NotDecodable) -> NotDecodableReason {
     match r {
         NotDecodable::BeforeFirstRap => NotDecodableReason::BeforeFirstRap,
         NotDecodable::LeadingOfFirstRap => NotDecodableReason::LeadingOfFirstRap,

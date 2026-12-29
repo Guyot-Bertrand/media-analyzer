@@ -16,7 +16,7 @@ use unic_langid::LanguageIdentifier;
 use crate::api::{Locale, MsgRef, ParamValue};
 use crate::convert;
 
-const FR: &str = include_str!("../../../locales/fr/engine.ftl");
+pub(crate) const FR: &str = include_str!("../../../locales/fr/engine.ftl");
 const EN: &str = include_str!("../../../locales/en/engine.ftl");
 
 /// Rendu des messages dans une langue.

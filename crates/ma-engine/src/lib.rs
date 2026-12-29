@@ -63,6 +63,7 @@ mod transport;
 pub use api::MAX_COMPUTED_PAGE;
 pub use engine::{
     Engine, EngineOptions, FRAMES_STOP, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError,
+    Versions,
 };
 #[doc(hidden)]
 pub use frames::last_nav_scan;

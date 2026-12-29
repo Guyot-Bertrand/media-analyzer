@@ -476,6 +476,7 @@ pub fn options(
         resolver,
         test,
         downloads_dir: None,
+        versions: ma_engine::Versions::default(),
     }
 }
 

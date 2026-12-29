@@ -459,7 +459,7 @@ fn raw_rows(
 // ------------------------------------------------------------------ texte
 
 /// Nom au contrat d'un code sans valeur (`snake_case`) : la clé de son texte.
-fn code(v: &impl std::fmt::Debug) -> String {
+pub(crate) fn code(v: &impl std::fmt::Debug) -> String {
     let mut out = String::new();
     for c in format!("{v:?}").chars() {
         if c.is_ascii_uppercase() && !out.is_empty() {

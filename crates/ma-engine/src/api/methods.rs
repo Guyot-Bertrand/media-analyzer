@@ -23,12 +23,12 @@ use ts_rs::TS;
 
 use super::{
     Alignment, Analyses, AnalysisKind, Answer, ApiError, BitrateSeries, BitrateStats,
-    DecodeModeName, ExportReport, ExportView, FormatChoice, FrameData, FrameDescriptor,
-    FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame, JobId, JobResult,
-    Jobs, Lifecycle, NavMode, NavTargets, PcrInfo, Reply, ReportCounts, ReportExport, ReportFilter,
-    ReportFrom, ReportGroups, ReportOfFrame, ReportPage, SeqStats, Session, SessionId, Settings,
-    StartedAnalyses, Structure, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
-    VideoSequences, VideoSheet, ViewExport,
+    DecodeModeName, DiagnosticExport, ExportDiagnostic, ExportReport, ExportView, FormatChoice,
+    FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow,
+    GotoFrame, JobId, JobResult, Jobs, Lifecycle, NavMode, NavTargets, PcrInfo, Reply,
+    ReportCounts, ReportExport, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage,
+    SeqStats, Session, SessionId, Settings, StartedAnalyses, Structure, SyntaxFrame, Thumbnails,
+    TrDashboard, TrHistogram, TrIndicatorCode, VideoSequences, VideoSheet, ViewExport,
 };
 use super::{
     AlignmentPage, CleanupSummary, ComputedPage, EventOrder, EventPage, ManifestCounts,
@@ -551,6 +551,19 @@ request!(
     |r| (r.session, r.export)
 );
 
+/// `export_diagnostic` : exporte dans `export.path` de quoi étudier un défaut, sans nom réel (tâche de
+/// fond). Accepte aussi une session en cours d'ouverture ou en échec, tant qu'elle n'est pas fermée.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExportDiagnosticRequest {
+    pub session: SessionId,
+    pub export: DiagnosticExport,
+}
+request!(
+    ExportDiagnosticRequest,
+    export_diagnostic -> Answer<ExportDiagnostic>,
+    |r| (r.session, r.export)
+);
+
 /// `open_url` (M8a) : ferme le contenu courant et ouvre l'URL `url` (`http`, `https` : manifeste
 /// HLS ou ressource TS ; `file` : comme `open`). Rend la nouvelle session sans attendre.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -988,6 +1001,7 @@ macro_rules! with_json_methods {
             $crate::api::methods::BitrateSeriesRequest,
             $crate::api::methods::ExportReportRequest,
             $crate::api::methods::ExportViewRequest,
+            $crate::api::methods::ExportDiagnosticRequest,
             $crate::api::methods::OpenUrlRequest,
             $crate::api::methods::AnalyzeVariantRequest,
             $crate::api::methods::AnalyzeRenditionRequest,

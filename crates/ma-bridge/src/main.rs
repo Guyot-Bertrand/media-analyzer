@@ -66,6 +66,10 @@ async fn main() -> ExitCode {
         decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
         resolver: Arc::new(ma_open::FsResolver),
         downloads_dir: None,
+        versions: ma_engine::Versions {
+            app: env!("CARGO_PKG_VERSION").to_owned(),
+            ffmpeg: ma_ffmpeg::version(),
+        },
         test: TestHooks::default(),
     };
     let (engine, events) = match Engine::start(opts) {

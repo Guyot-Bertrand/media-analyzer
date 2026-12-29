@@ -1857,3 +1857,16 @@ export-timing-why = { $reason ->
     [before_pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
    *[other] raison que cette version ne sait pas nommer
 }
+export-diag-title = Diagnostic de Media Analyzer
+export-diag-content = Contenu : versions, structure du flux, en-têtes des premiers paquets et de ceux autour de l'image choisie, index, messages, journal, décodage
+export-diag-absent = Absent : image, son, texte des sous-titres, contenu des paquets, noms réels (fichiers, dossiers, adresses, services), texte brut des erreurs de FFmpeg
+export-diag-names = Noms fabriqués : fichier-1, dossier-1, hote-1, texte-1. Le même nom désigne toujours la même chose dans ce fichier.
+export-diag-review = À relire avant l'envoi
+export-diag-versions = Versions et système
+export-diag-session = Session et décodeur
+export-diag-container = Conteneur, programmes et pistes
+export-diag-packets = Paquets
+export-diag-entries = Index des images
+export-diag-messages = Messages du rapport
+export-diag-journal = Journal du programme
+export-diag-decoding = Décodage autour de l'image choisie

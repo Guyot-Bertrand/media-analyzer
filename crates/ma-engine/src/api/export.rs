@@ -186,3 +186,42 @@ pub struct ViewExport {
 pub struct ExportView {
     pub job: JobId,
 }
+
+/// Premiers paquets du fichier décrits par `Engine::export_diagnostic`.
+pub const DIAG_FIRST_PACKETS: u32 = 500;
+/// Paquets décrits avant le premier paquet de l'image choisie, et autant après son dernier.
+pub const DIAG_AROUND_PACKETS: u32 = 200;
+/// Taille maximale du fichier de diagnostic.
+pub const DIAG_MAX_BYTES: u64 = 4 << 20;
+
+/// Image choisie d'un export de diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DiagnosticPicture {
+    pub video: u32,
+    pub pres_idx: u32,
+}
+
+/// Export de diagnostic demandé à `Engine::export_diagnostic` : un texte à envoyer pour étudier un
+/// défaut. Aucun nom réel n'y est écrit (fichier, dossier, machine, URL, service…) : des noms
+/// fabriqués les remplacent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DiagnosticExport {
+    /// Chemin absolu du fichier à écrire, aux mêmes règles que `ReportExport::path`.
+    pub path: String,
+    /// Image dont les paquets, l'index et le décodage sont décrits, en plus du début du fichier.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub picture: Option<DiagnosticPicture>,
+    /// Langue de l'en-tête et des titres ; absente : celle des réglages (`ui.language`). Le reste du
+    /// fichier est le même en toute langue.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub lang: Option<Locale>,
+}
+
+/// Réponse de `Engine::export_diagnostic` : la tâche de fond qui écrit le fichier (`JobKind::Export`,
+/// progression, annulation ; `job_result` de la tâche finie : `JobResult::Unit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExportDiagnostic {
+    pub job: JobId,
+}

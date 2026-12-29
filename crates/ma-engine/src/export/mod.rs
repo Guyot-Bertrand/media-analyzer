@@ -1,5 +1,6 @@
 //! Export du rapport filtré (RPT.EXPORT.01) : tâche de fond `JobKind::Export`. L'export du
-//! contenu d'une vue ([`views`]) en reprend l'écriture, les formats et le parcours.
+//! contenu d'une vue ([`views`]) en reprend l'écriture, les formats et le parcours ; l'export de
+//! diagnostic ([`diagnostic`]) a sa propre forme, où aucun nom réel ne peut entrer.
 //!
 //! - **Lecture** : pages de [`EXPORT_PAGE`] messages par curseur sur `seq` (`After`), sur la voie
 //!   des analyses de la base (`ReadLane::Analysis`) : l'export ne tient pas la voie des requêtes
@@ -16,6 +17,8 @@
 //! - **Formats** : CSV machine ([`csv`]) ou texte lisible rendu par Fluent ([`text`]).
 
 mod csv;
+pub(crate) mod diagnostic;
+mod names;
 mod text;
 pub(crate) mod timing;
 pub(crate) mod views;

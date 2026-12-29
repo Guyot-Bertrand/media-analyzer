@@ -9,7 +9,7 @@
 //!
 //! Verrous : moteur, puis session, puis ordonnanceur, puis canal (et journal, puis canal).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    AnalysisKind, AnalysisWait, ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId,
+    AnalysisKind, AnalysisWait, ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, MsgRef,
     Session as ApiSession, SessionId, SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
@@ -56,6 +56,76 @@ pub(crate) struct Retired {
     pub media: Option<Arc<dyn MediaFile>>,
     /// Images de la session (fil `ma-frames`), si une image a été demandée.
     pub frames: Option<Arc<Frames>>,
+}
+
+/// Issues d'image gardées au plus.
+const DECODE_OUTCOMES: usize = 256;
+/// Replis gardés au plus (un par service d'images).
+const DECODE_FALLBACKS: usize = 32;
+
+/// Issue d'une image demandée au décodeur.
+#[derive(Debug, Clone)]
+pub(crate) struct DecodeOutcome {
+    pub video: u32,
+    pub pres_idx: u32,
+    /// `Ok(true)` : rendue, abîmée.
+    pub result: Result<bool, ApiError>,
+}
+
+/// Repli logiciel du décodeur.
+#[derive(Debug, Clone)]
+pub(crate) struct Fallback {
+    pub video: u32,
+    pub pres_idx: Option<u32>,
+    pub reason: MsgRef,
+}
+
+/// Ce que la session retient du décodage pour l'export de diagnostic, qui n'en lance aucun. À part de
+/// [`Frames`], qui peut mourir et être relancé.
+#[derive(Default)]
+pub(crate) struct DecodeLog(Mutex<DecodeKept>);
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DecodeKept {
+    /// Dernière issue de chaque image, la plus récente en dernier.
+    pub outcomes: VecDeque<DecodeOutcome>,
+    pub fallbacks: VecDeque<Fallback>,
+}
+
+impl DecodeLog {
+    fn lock(&self) -> MutexGuard<'_, DecodeKept> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Retient l'issue d'une image ; une demande abandonnée n'en est pas une.
+    pub fn outcome(&self, video: u32, pres_idx: u32, result: Result<bool, ApiError>) {
+        if matches!(result, Err(ApiError::Cancelled)) {
+            return;
+        }
+        let mut kept = self.lock();
+        kept.outcomes
+            .retain(|o| (o.video, o.pres_idx) != (video, pres_idx));
+        if kept.outcomes.len() == DECODE_OUTCOMES {
+            kept.outcomes.pop_front();
+        }
+        kept.outcomes.push_back(DecodeOutcome {
+            video,
+            pres_idx,
+            result,
+        });
+    }
+
+    pub fn fallback(&self, f: Fallback) {
+        let mut kept = self.lock();
+        if kept.fallbacks.len() == DECODE_FALLBACKS {
+            kept.fallbacks.pop_front();
+        }
+        kept.fallbacks.push_back(f);
+    }
+
+    pub fn kept(&self) -> DecodeKept {
+        self.lock().clone()
+    }
 }
 
 /// Ce qui change dans une session.
@@ -120,6 +190,8 @@ pub(crate) struct Session {
     /// AU gardées pour `Engine::syntax_bytes` (`syntax.rs`), vidées à la fermeture ; à part du
     /// verrou de la session (remplies par les tâches de `syntax_frame`).
     pub aus: Arc<AuCache>,
+    /// Dernières issues du décodeur, remplies par `ma-frames`.
+    pub decode_log: Arc<DecodeLog>,
     /// Relevé des compteurs du rapport (`Tracker::report_counts`) : lecture en base puis
     /// émission sous le verrou de la session, en une section. Vient avant le verrou de la
     /// session dans l'ordre des verrous.
@@ -135,6 +207,7 @@ impl Session {
             cancel: Arc::new(AtomicBool::new(false)),
             keep_control: AtomicBool::new(false),
             aus: Arc::new(AuCache::default()),
+            decode_log: Arc::default(),
             report_read: Mutex::new(()),
             data: Mutex::new(Data {
                 state: SessionState::Opening,

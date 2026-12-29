@@ -135,7 +135,7 @@ pub(crate) fn current_states(rows: Vec<TrStateRow>, ts: Option<&TsStructure>) ->
         .collect()
 }
 
-fn stream_kind(k: StreamKind) -> StreamKindName {
+pub(crate) fn stream_kind(k: StreamKind) -> StreamKindName {
     match k {
         StreamKind::Video(_) => StreamKindName::Video,
         StreamKind::Audio(None) => StreamKindName::Audio { codec: None },
