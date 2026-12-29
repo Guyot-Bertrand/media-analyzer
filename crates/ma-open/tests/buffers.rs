@@ -1,6 +1,7 @@
 //! Analyse des buffers (M8f) : TS, MP4 et ES ouverts par le registre, courbes et règles relues en base.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1358,7 +1359,7 @@ fn a_declared_junction_restarts_the_cpb() {
     for (n, aus) in parts.iter().enumerate() {
         std::fs::write(dir.path().join(format!("{n}.ts")), muxed(aus.clone())).unwrap();
         list += ["", "#EXT-X-DISCONTINUITY\n"][n];
-        list += &format!("#EXTINF:2.0,\n{n}.ts\n");
+        writeln!(list, "#EXTINF:2.0,\n{n}.ts").unwrap();
     }
     list += "#EXT-X-ENDLIST\n";
     let path = dir.path().join("index.m3u8");

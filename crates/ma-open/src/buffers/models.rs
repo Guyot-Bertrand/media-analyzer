@@ -42,6 +42,8 @@ pub(super) struct Unit<'a> {
     /// Une nouvelle base de temps commence, sans perte.
     pub rebased: bool,
     /// Jonction déclarée hors bande (discontinuité HLS, Period, init) : ce qui suit est un autre codage.
+    /// Pas un `discontinuity_indicator` : il n'annonce qu'une base de temps, dont les données suivent les autres dans
+    /// les mêmes buffers (H.222.0 §2.4.3.5).
     pub joined: bool,
     /// Avant le premier point d'accès.
     pub before: Option<UnjudgedWhy>,
@@ -456,10 +458,10 @@ impl Models {
     }
 
     /// CPB de chaque test. Rend les instants du premier, ou pourquoi il n'en a pas, et l'entrée
-    /// des octets selon le test `managed`. `n` : rang de l'image codée dans l'entrée.
+    /// des octets selon le test `managed`. `rank` : celui de l'image codée dans l'entrée.
     fn hrd(
         &mut self,
-        (u, n): (&Unit<'_>, usize),
+        (u, rank): (&Unit<'_>, usize),
         p: &BufferPicture,
         managed: Option<HrdTest>,
         out: &mut Out,
@@ -536,7 +538,7 @@ impl Models {
                 let now = at.axis.saturating_sub(ticks(times.nominal));
                 let far = |a: i64| a.abs_diff(now) > DRIFT.unsigned_abs();
                 // L'instant de l'axe est celui de la première image de l'entrée : le second champ garde l'ancre.
-                if times.restarted || before.is_none_or(|a| n == 0 && far(a)) {
+                if times.restarted || before.is_none_or(|a| rank == 0 && far(a)) {
                     test.anchor = Some(now);
                 }
                 out.expect(Channel::Cpb(test.params.test), Buf::Cpb);
