@@ -8,7 +8,8 @@
 //! - MP4, MOV, fMP4, ES : pas d'instant d'arrivée, donc pas de T-STD ; un CPB est estimé si le flux n'en
 //!   déclare pas. Un ES n'a pas d'horodatage : ses images suivent leur cadence déclarée.
 //!
-//! Une courbe absente dit pourquoi : `no-arrival`, `no-hrd`, `no-sei`, ou le code d'une
+//! Une courbe absente dit pourquoi : `no-arrival`, `no-hrd`, `no-sei`, `unknown-fill` (VBV sans `vbv_delay`, pris en
+//! route, dont le contenu n'est jamais connu), ou le code d'une
 //! [`Reason`](ma_buffer::messages::Reason), la plus fréquente. Un contrôle dit de même les images qu'il ne
 //! juge pas : il n'est « conforme » que s'il a jugé, sans autre lacune qu'un bord normal.
 

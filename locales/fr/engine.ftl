@@ -1797,5 +1797,6 @@ export-timing-why = { $reason ->
     [maybe_still] une image est peut-être fixe, avec droit à 60 s dans les buffers, mais la PMT ne le dit pas
     [no_hrd] le flux ne déclare pas de HRD, ce qui n'est pas une erreur
     [no_sei] le flux déclare un HRD, mais pas les SEI qui en donnent les instants
+    [unknown_fill] le flux ne dit pas combien de données le VBV contient au départ (vbv_delay = 0xFFFF), et rien ne permet ensuite de le savoir
    *[other] raison que cette version ne sait pas nommer
 }

@@ -209,7 +209,8 @@ impl Vbv {
         self
     }
 
-    /// Image suivante. Niveaux ([`Buf::Vbv`], en octets) : avant et après chaque retrait.
+    /// Image suivante. Niveaux ([`Buf::Vbv`], en octets) : avant et après chaque retrait ; aucun tant que le contenu
+    /// est inconnu.
     pub fn push(&mut self, x: &VbvPicture, out: &mut dyn Sink) {
         if x.header_bits.max(x.body_bits) > MAX_BITS {
             self.skip(UnjudgedWhy::Damaged, x.decode_idx, x.time, out);
@@ -322,8 +323,11 @@ impl Vbv {
             }
         }
         out.held(Buf::Vbv, x.decode_idx, known.then(|| bytes(held, den)));
-        out.level(Buf::Vbv, x.time, bytes(held, den));
-        out.level(Buf::Vbv, x.time, bytes(left, den));
+        // Supposé plein pour ne rien accuser à tort ; ce n'est pas un niveau à montrer.
+        if self.s.known {
+            out.level(Buf::Vbv, x.time, bytes(held, den));
+            out.level(Buf::Vbv, x.time, bytes(left, den));
+        }
         let grown = |left: i128| halves.map_or(left, |n| (left + n * gain).min(size));
         self.s.open = halves.map(|_| grown(left));
         let least = self.s.floor - own;

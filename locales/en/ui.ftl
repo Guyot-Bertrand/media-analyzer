@@ -3453,6 +3453,7 @@ timing-why-mpeg1 = the video is MPEG-1, whose buffer is not simulated
 timing-why-maybe-still = a picture may be a still picture, allowed 60 s in the buffers, but the PMT does not say so
 timing-why-no-hrd = the stream declares no HRD, which is not an error
 timing-why-no-sei = the stream declares a HRD, but not the SEI that give its times
+timing-why-unknown-fill = the stream does not say how much data the VBV holds at the start (vbv_delay = 0xFFFF), and nothing tells it later
 timing-why-other = reason this version cannot name
 timing-break-tip = { $cause }, at { $at }. The curves stop and start again: nothing joins them.
 timing-cut = No curve at this zoom: every point holds a break, and drawing it would join two unrelated parts.
@@ -3630,7 +3631,7 @@ timing-eb-tip = Video buffer (EB): coded pictures wait there to be decoded, and 
 timing-cpb-tip = Coded picture buffer (CPB) of the H.264 and HEVC reference decoder, with the bit rate, size and delays that the stream declares (HRD).
 timing-cpb-estimated-tip = Estimated coded picture buffer (CPB): the stream does not give enough to simulate the real one, so the bit rate and size are assumptions. It shows a trend, never an error.
 timing-dpb-tip = Decoded picture buffer (DPB): pictures kept as references or waiting to be displayed. It is counted in pictures.
-timing-vbv-tip = Buffer of the MPEG-2 reference decoder (VBV): it fills at the declared bit rate, and each picture leaves at once when decoded.
+timing-vbv-tip = Buffer of the MPEG-2 reference decoder (VBV): it fills at the declared bit rate, and each picture leaves at once when decoded. When the stream gives no delay (vbv_delay = 0xFFFF), its content is unknown at first: the curve starts once it is known for sure.
 timing-size = Maximum size (dashed): { $v }
 timing-size-varies = Maximum size (dashed lines): from { $min } to { $max } along the stream, and percentages refer to the largest
 timing-size-pending = Maximum size known at the end of the check

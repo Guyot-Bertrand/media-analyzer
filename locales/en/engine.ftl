@@ -1781,5 +1781,6 @@ export-timing-why = { $reason ->
     [maybe_still] a picture may be a still picture, allowed 60 s in the buffers, but the PMT does not say so
     [no_hrd] the stream declares no HRD, which is not an error
     [no_sei] the stream declares a HRD, but not the SEI that give its times
+    [unknown_fill] the stream does not say how much data the VBV holds at the start (vbv_delay = 0xFFFF), and nothing tells it later
    *[other] reason this version cannot name
 }

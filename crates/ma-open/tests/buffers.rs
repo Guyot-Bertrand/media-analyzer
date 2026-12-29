@@ -535,6 +535,50 @@ fn a_capture_cut_at_both_ends_stays_green() {
     }
 }
 
+/// VBV sans `vbv_delay` (0xFFFF) pris en route : la courbe ne montre pas un buffer supposé plein. Elle commence où
+/// l'export donne son premier niveau ; si aucun ne l'est jamais, elle manque, et dit pourquoi.
+#[test]
+#[covers("VBV.MODEL.01", "BUF.CURVE.01")]
+fn an_assumed_vbv_level_is_not_drawn() {
+    let (media, s) = corpus("mpeg2_vbv_vbr");
+    let m = media.as_ref();
+    let video = m.videos()[0].id;
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let removals: Vec<_> = std::thread::scope(|scope| {
+        let got = scope.spawn(|| rx.into_iter().flatten().collect());
+        let whole = (AxisTime(0), AxisTime(i64::MAX));
+        let buffers = m.buffers_analysis().unwrap();
+        let ids = [CurveId::Vbv];
+        let done = buffers.removals(s.run, video, &ids, whole, &|| false, tx);
+        done.unwrap();
+        got.join().unwrap()
+    });
+    let known = removals.iter().position(|r| r.levels[0].is_some()).unwrap();
+    assert!((2..100).contains(&known), "{known}");
+    let end = m.store().curve_end(s.run, video, CurveId::Vbv).unwrap();
+    let end = end.unwrap();
+    let points = (m.store()).curve(s.run, video, CurveId::Vbv, AxisTime(0), end, 4_000);
+    let points = points.unwrap();
+    let first = points.iter().find(|p| !p.is_empty()).unwrap();
+    assert_eq!(first.first_idx as usize, known);
+    let shown: Vec<_> = removals.iter().filter_map(|r| r.levels[0]).collect();
+    let most = s.stats(CurveId::Vbv).unwrap().max;
+    assert_eq!(i64::try_from(*shown.iter().max().unwrap()), Ok(most));
+
+    // Coupé avant : le contenu n'est jamais connu. Les règles, elles, jugent au plus favorable.
+    let bytes = std::fs::read(corpus_file("mpeg2_vbv_vbr")).unwrap();
+    let packets = bytes.len() / 188;
+    let short = &bytes[..packets * known / removals.len() / 2 * 188];
+    let media = open("t.ts", short);
+    let s = analysed(media.media.as_ref(), VIDEO);
+    assert_eq!(s.stats(CurveId::Vbv), Err("unknown-fill"));
+    assert!(
+        s.rules
+            .iter()
+            .any(|r| r.rule == "buf-vbv-underflow" && r.judged)
+    );
+}
+
 /// Image I MPEG-2 seule dans sa séquence, dans un paquet.
 fn still() -> Vec<u8> {
     let es = std::fs::read(corpus_file("es_mpeg2")).unwrap();

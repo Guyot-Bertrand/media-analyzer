@@ -568,6 +568,20 @@ fn an_open_vbv_joined_midway_has_no_invented_level() {
         }
         assert_eq!(lost.held, late.held);
         assert_eq!(lost.held.len(), given.len() - at);
+        // La courbe non plus ne montre pas un contenu supposé plein.
+        let times: Vec<_> = late.levels.chunks(2).map(|l| l[0].0).collect();
+        let shown = |h: &&(u32, Option<u64>)| h.1.is_some();
+        let sure: Vec<_> = late.held.iter().filter(shown).map(|h| h.0.into()).collect();
+        if p.low_delay {
+            // Une image en retard y est, à un instant que le modèle a choisi.
+            assert!(sure.iter().all(|t| times.contains(t)), "graine {seed}");
+            let first = late.held.iter().position(|h| h.1.is_some());
+            let before = given.len() - times.len() - at;
+            assert!(first.is_none_or(|f| before <= f), "graine {seed}");
+            assert_eq!(before == 0, late.held[0].1.is_some(), "graine {seed}");
+        } else {
+            assert_eq!(times, sure, "graine {seed} : {t:?}");
+        }
         for (got, want) in lost.held.iter().zip(&whole[at..]) {
             if got.1.is_some() {
                 assert_eq!(got, want, "graine {seed} : {t:?}");

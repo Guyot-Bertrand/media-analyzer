@@ -100,6 +100,7 @@ export const WHY_TEXTS = {
   maybe_still: "timing-why-maybe-still",
   no_hrd: "timing-why-no-hrd",
   no_sei: "timing-why-no-sei",
+  unknown_fill: "timing-why-unknown-fill",
   other: "timing-why-other",
 } as const satisfies Record<TimingReason, string>;
 

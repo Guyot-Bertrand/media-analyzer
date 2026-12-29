@@ -171,6 +171,9 @@ pub enum TimingReason {
     NoHrd,
     /// HRD déclaré, mais sans les SEI qui le pilotent.
     NoSei,
+    /// VBV sans `vbv_delay` (0xFFFF) pris en route : son contenu n'est jamais connu. Les règles, elles, jugent en le
+    /// supposant plein.
+    UnknownFill,
     /// Raison que cette version du contrat ne nomme pas.
     Other,
 }

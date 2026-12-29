@@ -3456,6 +3456,7 @@ timing-why-mpeg1 = la vidéo est en MPEG-1, dont le buffer n'est pas simulé
 timing-why-maybe-still = une image est peut-être fixe, avec droit à 60 s dans les buffers, mais la PMT ne le dit pas
 timing-why-no-hrd = le flux ne déclare pas de HRD, ce qui n'est pas une erreur
 timing-why-no-sei = le flux déclare un HRD, mais pas les SEI qui en donnent les instants
+timing-why-unknown-fill = le flux ne dit pas combien de données le VBV contient au départ (vbv_delay = 0xFFFF), et rien ne permet ensuite de le savoir
 timing-why-other = raison que cette version ne sait pas nommer
 timing-break-tip = { $cause }, à { $at }. Les courbes s'arrêtent et repartent : rien ne les relie.
 timing-cut = Aucune courbe à ce zoom : chaque point contient une rupture, et le tracer relierait deux parties sans rapport.
@@ -3633,7 +3634,7 @@ timing-eb-tip = Buffer de la vidéo (EB) : les images codées y attendent leur 
 timing-cpb-tip = Buffer d'images codées (CPB) du décodeur de référence de H.264 et HEVC, selon le débit, la taille et les délais que le flux déclare (HRD).
 timing-cpb-estimated-tip = Buffer d'images codées (CPB) estimé : le flux ne donne pas de quoi simuler le vrai, donc le débit et la taille sont des hypothèses. Il indique une tendance, jamais une erreur.
 timing-dpb-tip = Buffer d'images décodées (DPB) : images gardées pour servir de référence ou pour attendre leur affichage. Il se compte en images.
-timing-vbv-tip = Buffer du décodeur de référence de MPEG-2 (VBV) : il se remplit au débit déclaré, et chaque image en sort d'un coup à son décodage.
+timing-vbv-tip = Buffer du décodeur de référence de MPEG-2 (VBV) : il se remplit au débit déclaré, et chaque image en sort d'un coup à son décodage. Sans délai dans le flux (vbv_delay = 0xFFFF), son contenu est inconnu au départ : la courbe commence quand il est connu avec certitude.
 timing-size = Taille maximale (tireté) : { $v }
 timing-size-varies = Taille maximale (tiretés) : de { $min } à { $max } selon les moments du flux, et le pourcentage est celui de la plus grande
 timing-size-pending = Taille maximale connue à la fin du contrôle

@@ -772,7 +772,13 @@ impl Models {
             self.intervals.restart();
             vbv.skip(UnjudgedWhy::Unreadable, at.idx, time, &mut self.tap);
         }
-        if self.tap.0.iter().any(|e| matches!(e, Event::Level(..))) {
+        // Sans `vbv_delay`, un contenu inconnu est supposé plein : l'image est jugée, sans niveau à montrer.
+        let has = |of: fn(&Event) -> bool| self.tap.0.iter().any(of);
+        let assumed = t.vbv_delay == Some(u16::MAX) && has(|e| matches!(e, Event::Held(.., None)));
+        if assumed {
+            out.assume_full();
+        }
+        if assumed || has(|e| matches!(e, Event::Level(..))) {
             out.judge(Group::Vbv);
         }
         out.take(Channel::Vbv, &mut self.tap, at, |e| on_axis(e, at));
