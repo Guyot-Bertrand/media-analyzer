@@ -307,6 +307,8 @@ pub struct VideoFacts {
     pub references: ReferencesFact,
     /// H.264 : `log2_max_mv_length_vertical`, si `bitstream_restriction_flag`.
     pub log2_max_mv_vertical: Option<u32>,
+    /// H.264 : `direct_8x8_inference_flag`.
+    pub direct_8x8_inference: Option<bool>,
     /// HEVC : du PPS actif (1 × 1 sans tuiles).
     pub tiles: Option<TilesFact>,
     pub video_format: Option<u8>,
@@ -358,6 +360,7 @@ impl VideoFacts {
             transform_8x8: None,
             references: ReferencesFact::default(),
             log2_max_mv_vertical: None,
+            direct_8x8_inference: None,
             tiles: None,
             video_format: None,
             primaries: None,

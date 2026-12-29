@@ -217,15 +217,17 @@
 
 - id: VCONF.LEVEL.01
   title: "Limites de niveau H.264"
-  description: "Taille d'image, cadence de macroblocs, DPB, vecteurs verticaux déclarés, débit et CPB du HRD respectent le niveau déclaré. Les limites de débit et de CPB suivent le profil et le type de HRD (VCL ou NAL). La cadence déclarée n'est une faute que si les temps du flux la confirment ; l'amplitude verticale déclarée des vecteurs n'est qu'un majorant : au-delà de la limite, c'est une information."
+  description: "Taille d'image, cadence de macroblocs, DPB, vecteurs verticaux déclarés, débit et CPB du HRD respectent le niveau déclaré. Les limites de débit et de CPB suivent le profil et le type de HRD (VCL ou NAL). Les niveaux qui l'interdisent n'admettent pas d'entrelacé, ni direct_8x8_inference_flag à 0 dès le niveau 3 quand le profil a des images B. La cadence déclarée n'est une faute que si les temps du flux la confirment, et une cadence déclarée trop basse ne cache pas un flux que ses temps montrent trop rapide ; l'amplitude verticale déclarée des vecteurs n'est qu'un majorant : au-delà de la limite, c'est une information."
   domain: F5
   lot: M8
   acceptance:
     - "En High, niveau 4.0, un HRD NAL de 40 Mb/s lève l'erreur avec la valeur, la limite (30 Mb/s) et le type de HRD ; 25 Mb/s ne lève rien."
     - "Un 1920 × 1080 à 50 images/s déclaré niveau 4.0, dont les temps confirment la cadence pendant au moins 5 s, lève l'erreur de cadence de macroblocs."
+    - "Un 1920 × 1080 déclaré à 25 images/s en niveau 4.0, dont les temps montrent 50 images/s pendant au moins 5 s, lève la même erreur, dite mesurée."
+    - "Un SPS High de niveau 4.2 avec frame_mbs_only_flag à 0 lève l'erreur ; en niveau 4.1, rien."
     - "Une cadence déclarée que les temps ne confirment pas (excès de moins de 2 %, gigue, suite trop courte) ne lève rien."
   levels: [unit]
-  source: "conception M8e §5.3 ; H.264 tableau A-1, §A.3"
+  source: "conception M8e §5.3 ; H.264 tableaux A-1, A-4 et A-5, §A.3"
   status: implemented
 
 - id: VCONF.LEVEL.02

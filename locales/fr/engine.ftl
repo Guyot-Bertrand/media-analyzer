@@ -1259,6 +1259,10 @@ vid-level-hrd-cpb = Taille de tampon déclarée ({ $hrd ->
    *[other] { " " }en profil { $profile }
 } ({ $clause }).
 vid-level-mv = Le SPS annonce des vecteurs de mouvement verticaux jusqu'à { $value } échantillons (log2_max_mv_length_vertical), alors que le niveau { $level } les limite à { $limit }. Ce n'est qu'un majorant : le flux reste conforme si ses vecteurs réels, non mesurés ici, tiennent dans le niveau ({ $clause }).
+vid-level-coding = Niveau { $level } : { $field ->
+    [direct_8x8_inference_flag] direct_8x8_inference_flag vaut 0, alors que ce niveau exige 1 : le mode direct doit y prendre ses vecteurs par bloc de 8 × 8
+   *[frame_mbs_only_flag] codage entrelacé permis par le SPS (frame_mbs_only_flag vaut 0), alors que ce niveau n'admet que des images entières
+} ({ $clause }).
 vid-level-tiles = Niveau { $level } : { $value } { $what ->
     [rows] rangées
    *[columns] colonnes

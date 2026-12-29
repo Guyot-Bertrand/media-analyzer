@@ -419,6 +419,78 @@ fn jitter_is_not_a_rate() {
     assert_eq!(ids(&judge(&f, &at(310))), [("vid-level-rate", 0)]);
 }
 
+/// Table A-4 : niveaux sans entrelacé, et mode direct par bloc de 8 × 8 dès le niveau 3.
+#[covers("VCONF.LEVEL.01")]
+#[test]
+fn h264_coding_forbidden_by_level() {
+    let seen = |idc, level, coding, direct| {
+        let mut f = avc(idc, level, (320, 192), None);
+        (f.coding, f.direct_8x8_inference) = (coding, direct);
+        let out = judge(&f, &[]);
+        let of = out.iter().filter(|o| o.rule.def.id == "vid-level-coding");
+        of.map(|o| text(o, "field").to_owned()).collect::<Vec<_>>()
+    };
+    let (frames, fields, mbaff) = (
+        PictureCoding::Frames,
+        PictureCoding::FramesOrFields,
+        PictureCoding::Mbaff,
+    );
+    for level in [10, 11, 12, 13, 20, 42, 50, 51, 52, 60, 61, 62] {
+        for idc in [77, 100] {
+            for coding in [fields, mbaff] {
+                assert_eq!(
+                    seen(idc, level, coding, Some(true)),
+                    ["frame_mbs_only_flag"],
+                    "{level}"
+                );
+            }
+            assert_eq!(seen(idc, level, frames, Some(true)), [""; 0], "{level}");
+        }
+    }
+    for level in [21, 22, 30, 31, 32, 40, 41] {
+        assert_eq!(seen(100, level, fields, Some(true)), [""; 0], "{level}");
+    }
+    let direct = ["direct_8x8_inference_flag"];
+    assert_eq!(seen(100, 30, frames, Some(false)), direct);
+    assert_eq!(seen(77, 41, frames, Some(false)), direct);
+    assert_eq!(seen(100, 22, frames, Some(false)), [""; 0]);
+    // Baseline : sans objet, comme sans images B (`constraint_set5_flag`) ; SPS coupé : inconnu.
+    assert_eq!(seen(66, 40, frames, Some(false)), [""; 0]);
+    let mut f = avc(100, 40, (320, 192), None);
+    f.direct_8x8_inference = Some(false);
+    f.profile.as_mut().unwrap().compat = 0x04;
+    assert_eq!(judge(&f, &[]), []);
+    assert_eq!(seen(100, 42, fields, None), [""; 0]);
+}
+
+/// La cadence déclarée tient, les temps disent le double : la mesure accuse, et le dit.
+#[covers("VCONF.LEVEL.01", "VCONF.LEVEL.02")]
+#[test]
+fn a_low_declared_rate_does_not_hide_a_fast_stream() {
+    let f = avc(100, 40, HD, Some(25));
+    let out = judge(&f, &steady(300, 50, 100));
+    let o = only(&out, "vid-level-rate");
+    params_error(o);
+    assert_eq!((text(o, "source"), text(o, "rate")), ("measured", "50"));
+    assert_eq!((uint(o, "value"), uint(o, "limit")), (408_000, 245_760));
+    let out = judge(&hevc(150, false, UHD, Some(25)), &steady(300, 50, 100));
+    assert_eq!(text(only(&out, "vid-level-rate"), "source"), "measured");
+    // Entrelacé : une entrée qui n'est peut-être qu'une trame ne compte pas pour une image.
+    let mut paff = f.clone();
+    paff.coding = PictureCoding::FramesOrFields;
+    assert_eq!(judge(&paff, &steady(300, 50, 100)), []);
+    // Rien de prouvé : la déclaration suffit, comme sans aucun temps.
+    for pics in [
+        steady(200, 50, 100),
+        steady(300, 30, 100),
+        vec![(None, 100, false); 300],
+    ] {
+        assert_eq!(judge(&f, &pics), []);
+        let rate = |u: &(&str, Why)| u.0 == "vid-level-rate";
+        assert!(!unsaid(&f, &pics).iter().any(rate));
+    }
+}
+
 /// Les nombres du message sont ceux de la cadence mesurée, pas d'un arrondi.
 #[covers("VCONF.LEVEL.02")]
 #[test]
@@ -1120,11 +1192,11 @@ fn what_is_not_judged_is_said() {
         assert!(u.iter().all(|u| u.1 == Why::NoLimits), "{u:?}");
         u.len()
     };
-    assert_eq!(all(&avc(77, 9, HD, None)), 7);
+    assert_eq!(all(&avc(77, 9, HD, None)), 8);
     assert_eq!(all(&hevc(100, false, UHD, None)), 9);
     assert_eq!(all(&mpeg2(0x54, HD, 60)), 5);
-    assert_eq!(all(&avc(118, 10, HD, None)), 7);
-    assert_eq!(all(&plain_facts(Codec::H264)), 7);
+    assert_eq!(all(&avc(118, 10, HD, None)), 8);
+    assert_eq!(all(&plain_facts(Codec::H264)), 8);
     // Tier High sous le niveau 4 : pas de débit ni de CPB maximal.
     assert_eq!(all(&hevc(93, true, (1280, 720), Some(25))), 3);
 
@@ -1159,7 +1231,7 @@ fn pictures_before_the_first_sequence() {
         c.access_unit(&au, &mut Vec::new());
     };
     for (f, rules) in [
-        (avc(100, 40, HD, Some(25)), 7),
+        (avc(100, 40, HD, Some(25)), 8),
         (hevc(120, false, HD, Some(25)), 9),
         (mpeg2(0x48, (720, 576), 25), 5),
     ] {

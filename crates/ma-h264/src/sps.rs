@@ -109,7 +109,7 @@ fn data<R: Recorder>(
     if !sps.frame_mbs_only {
         sps.mbaff = s.flag("mb_adaptive_frame_field_flag")?;
     }
-    s.flag("direct_8x8_inference_flag")?;
+    sps.direct_8x8_inference = Some(s.flag("direct_8x8_inference_flag")?);
     if s.flag("frame_cropping_flag")? {
         for (k, name) in [
             "frame_crop_left_offset",

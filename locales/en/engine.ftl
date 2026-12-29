@@ -1253,6 +1253,10 @@ vid-level-hrd-cpb = Declared buffer size ({ $hrd ->
    *[other] { " " }in { $profile } profile
 } ({ $clause }).
 vid-level-mv = The SPS announces vertical motion vectors up to { $value } samples (log2_max_mv_length_vertical), while level { $level } limits them to { $limit }. This is only an upper bound: the stream still conforms if its actual vectors, not measured here, fit the level ({ $clause }).
+vid-level-coding = Level { $level }: { $field ->
+    [direct_8x8_inference_flag] direct_8x8_inference_flag is 0, while this level requires 1: direct mode must take its vectors per 8 × 8 block
+   *[frame_mbs_only_flag] interlaced coding allowed by the SPS (frame_mbs_only_flag is 0), while this level only allows whole frames
+} ({ $clause }).
 vid-level-tiles = Level { $level }: { $value } tile { $what ->
     [rows] rows
    *[columns] columns

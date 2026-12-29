@@ -147,6 +147,8 @@ pub struct Sps {
     pub height_map_units: u32,
     pub frame_mbs_only: bool,
     pub mbaff: bool,
+    /// `direct_8x8_inference_flag` ; `None` : SPS coupé avant lui.
+    pub direct_8x8_inference: Option<bool>,
     /// Gauche, droite, haut, bas, en unités de rognage.
     pub crop: [u32; 4],
     pub vui: Option<Vui>,
@@ -178,6 +180,7 @@ impl Default for Sps {
             height_map_units: 0,
             frame_mbs_only: true,
             mbaff: false,
+            direct_8x8_inference: None,
             crop: [0; 4],
             vui: None,
             chroma_ok: false,

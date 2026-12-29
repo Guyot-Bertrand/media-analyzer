@@ -125,6 +125,7 @@ pub fn facts(sps: &Sps, pps: Option<&Pps>) -> VideoFacts {
         PocParams::Type1 { .. } => 1,
         PocParams::Type2 => 2,
     });
+    f.direct_8x8_inference = sps.direct_8x8_inference;
     f.references.max_ref_frames = Some(sps.max_num_ref_frames);
     if let Some(p) = pps {
         f.entropy = Some(if p.cabac {

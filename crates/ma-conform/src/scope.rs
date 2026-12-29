@@ -87,6 +87,8 @@ fn limits(rule: &ConfRule, f: &VideoFacts) -> bool {
         video
     } else if is(&rule::LEVEL_MV) {
         codec == Codec::H264 && f.log2_max_mv_vertical.is_some()
+    } else if is(&rule::LEVEL_CODING) {
+        codec == Codec::H264 && f.direct_8x8_inference.is_some()
     } else if is(&rule::LEVEL_TILES) {
         codec == Codec::Hevc && f.tiles.is_some()
     } else if is(&rule::LEVEL_SLICES) {

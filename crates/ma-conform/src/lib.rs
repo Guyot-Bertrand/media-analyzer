@@ -302,7 +302,6 @@ impl Checker {
             idx: au.decode_idx,
             quiet: au.discontinuity,
         };
-        self.level.picture(au);
         let mut all = ma_es::units(self.codec, au.bytes).map(|(_, u)| u);
         let cut: Vec<&[u8]> = all.by_ref().take(MAX_AU_UNITS).collect();
         let units = cut.iter().copied();
@@ -322,6 +321,13 @@ impl Checker {
                 }
             }
         };
+        // Une image non comprise peut n'être qu'une trame : la cadence mesurée n'accuse pas sur un doute.
+        let lone_field = match &read.pictures[..] {
+            [] => true,
+            [one] => one.field.is_some(),
+            _ => false,
+        };
+        self.level.picture(au, lone_field);
         let access = matches!(&self.stream, Stream::Mpeg2(s) if s.access);
         let next = all.next();
         let whole = next.is_none();
