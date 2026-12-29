@@ -435,7 +435,7 @@ impl<'a> Raps<'a> {
     }
 }
 
-/// Image perdue ou abîmée dont dépend l'image `info`.
+/// Image perdue ou abîmée dont peut dépendre l'image `info`.
 fn degraded_by(src: &dyn AuSource, info: &FrameInfo) -> Option<DegradedBy> {
     let cause = src.entry(info.depends_on?)?;
     Some(DegradedBy {
@@ -445,8 +445,8 @@ fn degraded_by(src: &dyn AuSource, info: &FrameInfo) -> Option<DegradedBy> {
     })
 }
 
-/// Raison d'une image que le décodeur ne rend pas, si une image perdue ou abîmée l'explique ; `None` : cause
-/// inconnue, ou illisible.
+/// Raison d'une image entière que le décodeur ne rend pas, si une image perdue ou abîmée peut l'expliquer ;
+/// `None` : cause inconnue ou illisible, ou image elle-même abîmée (ses propres octets perdus suffisent).
 pub(crate) fn missing_reference(
     media: &dyn MediaFile,
     src: &dyn AuSource,
@@ -454,6 +454,9 @@ pub(crate) fn missing_reference(
     decode_idx: u32,
 ) -> Option<ApiError> {
     let info = media.frame_info(video, decode_idx).ok().flatten()?;
+    if info.damaged {
+        return None;
+    }
     let cause = degraded_by(src, &info)?;
     Some(ApiError::NotDecodable {
         reason: NotDecodableReason::MissingReference,

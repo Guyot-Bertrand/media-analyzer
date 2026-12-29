@@ -173,6 +173,7 @@ pub struct FrameItem {
     /// DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
     #[ts(type = "number | null")]
     pub dts: Option<i64>,
+    /// Le PTS n'est pas lu dans le flux. Vrai aussi quand il est inconnu : lire `pts_unknown` d'abord.
     pub pts_estimated: bool,
     /// Octets d'ES de l'image.
     pub size: u32,
@@ -186,7 +187,7 @@ pub struct FrameItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub lost: Option<LostPicture>,
-    /// Le PTS de l'image perdue n'a pas pu être déduit ; absent : faux.
+    /// Le PTS de l'image perdue n'a pas pu être déduit : `pts` est `None`, et `pts_estimated` est vrai aussi ; absent : faux.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub pts_unknown: bool,
@@ -194,7 +195,7 @@ pub struct FrameItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub dts_estimated: Option<i64>,
-    /// Image perdue ou abîmée dont celle-ci dépend.
+    /// Image perdue ou abîmée dont celle-ci peut dépendre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub degraded_by: Option<DegradedBy>,
@@ -242,7 +243,7 @@ pub enum CountDoubtName {
     SeveralLosses,
 }
 
-/// Première image perdue ou abîmée dont une image dépend.
+/// Première image perdue ou abîmée depuis le point d'accès : une autre peut en dépendre, sans que ce soit démontré.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DegradedBy {
     pub pres_idx: u32,

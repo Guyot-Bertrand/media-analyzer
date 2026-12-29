@@ -63,10 +63,10 @@ err-not-decodable-before-first-rap = Picture not decodable: it precedes the firs
 err-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
 err-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
 err-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
-err-not-decodable-start-lost = Picture not decodable: its start is lost, and what remains cannot be decoded.
+err-not-decodable-start-lost = Picture not decodable: its start was not read, and what remains cannot be decoded.
 err-not-decodable-missing-reference = { $missing ->
-    [unknown] Picture not decodable: it depends on a lost or damaged picture.
-   *[other] Picture not decodable: it depends on picture { $missing }, lost or damaged.
+    [unknown] Picture not decodable: it may depend on a lost or damaged picture.
+   *[other] Picture not decodable: it may depend on picture { $missing }, lost or damaged.
 }
 err-not-decodable-other = Picture not decodable.
 err-decode = The decoder could not render this picture.

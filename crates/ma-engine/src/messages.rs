@@ -178,12 +178,12 @@ pub(crate) const API_NOT_DECODABLE_OUT_OF_RANGE: MsgDef = MsgDef {
     id: "api-not-decodable-out-of-range",
     params: &[],
 };
-/// Image non décodable : son début est perdu.
+/// Image non décodable : son début n'a pas été lu.
 pub(crate) const API_NOT_DECODABLE_START_LOST: MsgDef = MsgDef {
     id: "api-not-decodable-start-lost",
     params: &[],
 };
-/// Image que le décodeur ne rend pas, faute de l'image `missing` (ordre de présentation), perdue ou abîmée ;
+/// Image que le décodeur ne rend pas, et qui peut dépendre de l'image `missing` (ordre de présentation), perdue ou abîmée ;
 /// `unknown` : numéro absent.
 pub(crate) const API_NOT_DECODABLE_MISSING_REFERENCE: MsgDef = MsgDef {
     id: "api-not-decodable-missing-reference",

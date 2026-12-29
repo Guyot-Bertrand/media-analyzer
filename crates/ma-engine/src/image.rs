@@ -1187,7 +1187,7 @@ impl Worker {
         })
     }
 
-    /// L'image `sent` n'est pas rendue (absente, ou son AU refusée) à cause d'une image perdue ou abîmée.
+    /// L'image `sent` n'est pas rendue (absente, ou son AU refusée) et peut dépendre d'une image perdue ou abîmée.
     fn missing_reference(&self, sent: &Sent, e: &FrameError) -> Option<ApiError> {
         if !matches!(e, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData) {
             return None;

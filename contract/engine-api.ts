@@ -941,7 +941,7 @@ count: LostCountView,
 packets_min?: number, };
 
 /**
- * Première image perdue ou abîmée dont une image dépend.
+ * Première image perdue ou abîmée depuis le point d'accès : une autre peut en dépendre, sans que ce soit démontré.
  */
 export type DegradedBy = { pres_idx: number, decode_idx: number,
 /**
@@ -968,7 +968,11 @@ pts: number | null,
 /**
  * DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
  */
-dts: number | null, pts_estimated: boolean,
+dts: number | null,
+/**
+ * Le PTS n'est pas lu dans le flux. Vrai aussi quand il est inconnu : lire `pts_unknown` d'abord.
+ */
+pts_estimated: boolean,
 /**
  * Octets d'ES de l'image.
  */
@@ -990,7 +994,7 @@ decodable: boolean,
  */
 lost?: LostPicture,
 /**
- * Le PTS de l'image perdue n'a pas pu être déduit ; absent : faux.
+ * Le PTS de l'image perdue n'a pas pu être déduit : `pts` est `None`, et `pts_estimated` est vrai aussi ; absent : faux.
  */
 pts_unknown?: boolean,
 /**
@@ -998,7 +1002,7 @@ pts_unknown?: boolean,
  */
 dts_estimated?: number,
 /**
- * Image perdue ou abîmée dont celle-ci dépend.
+ * Image perdue ou abîmée dont celle-ci peut dépendre.
  */
 degraded_by?: DegradedBy, };
 

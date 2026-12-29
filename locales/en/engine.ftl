@@ -409,10 +409,10 @@ api-not-decodable-before-first-rap = Picture not decodable: it precedes the firs
 api-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
 api-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
 api-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
-api-not-decodable-start-lost = Picture not decodable: its start is lost, and what remains cannot be decoded.
+api-not-decodable-start-lost = Picture not decodable: its start was not read, and what remains cannot be decoded.
 api-not-decodable-missing-reference = { $missing ->
-    [unknown] Picture not decodable: it depends on a lost or damaged picture.
-   *[other] Picture not decodable: it depends on picture { $missing }, lost or damaged.
+    [unknown] Picture not decodable: it may depend on a lost or damaged picture.
+   *[other] Picture not decodable: it may depend on picture { $missing }, lost or damaged.
 }
 
 # Picture decoding (ma-engine)

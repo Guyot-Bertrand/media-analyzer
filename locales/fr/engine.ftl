@@ -409,10 +409,10 @@ api-not-decodable-before-first-rap = Image non décodable : elle précède le p
 api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
 api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
 api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
-api-not-decodable-start-lost = Image non décodable : son début est perdu, il ne reste pas de quoi la décoder.
+api-not-decodable-start-lost = Image non décodable : son début n'a pas été lu, et le reste ne suffit pas à la décoder.
 api-not-decodable-missing-reference = { $missing ->
-    [unknown] Image non décodable : elle dépend d'une image perdue ou abîmée.
-   *[other] Image non décodable : elle dépend de l'image { $missing }, perdue ou abîmée.
+    [unknown] Image non décodable : elle peut dépendre d'une image perdue ou abîmée.
+   *[other] Image non décodable : elle peut dépendre de l'image { $missing }, perdue ou abîmée.
 }
 
 # Décodage des images (ma-engine)

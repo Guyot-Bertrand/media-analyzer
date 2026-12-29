@@ -378,6 +378,24 @@ fn missing_reference_names_the_picture() {
     }
 }
 
+/// Deux pertes dans un GOP : la seconde image, elle-même abîmée et refusée par le décodeur, n'accuse pas la première.
+#[covers("LOST.UI.02")]
+#[test]
+fn a_damaged_picture_does_not_blame_another() {
+    let t = engine_with_ffmpeg();
+    let (ts, map) = load("h264_720p_nob");
+    let own = map[51].packets[map[51].packets.len() - 2];
+    let gone = [slice_start(&map[50]), vec![own]].concat();
+    let s = open(&t, &drop_packets(&ts, &gone));
+    let it = window(&t, s).remove(51);
+    assert!(it.damaged && it.lost.is_none(), "{it:?}");
+    assert_eq!(it.degraded_by.map(|d| d.pres_idx), Some(50));
+    match decoded(&t, s, 51) {
+        Err(ApiError::Decode { message }) => assert_eq!(message.id, "decode-failed"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Une image dont rien n'est reçu n'a ni syntaxe ni données : c'est dit, sans erreur interne.
 #[covers("LOST.UI.01")]
 #[test]

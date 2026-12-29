@@ -107,10 +107,10 @@ pub enum NotDecodableReason {
     BrokenLink,
     /// Numéro d'image hors du fichier.
     OutOfRange,
-    /// Le début de l'image est perdu : il n'y a rien à décoder.
+    /// Le début de l'image n'a pas été lu (perdu, ou reçu avant la PMT) : le reste ne se décode pas.
     StartLost,
-    /// Le décodeur ne rend pas l'image, et une image perdue ou abîmée dont elle dépend l'explique
-    /// (`missing`).
+    /// Le décodeur ne rend pas l'image, elle-même entière, qui peut dépendre d'une image perdue ou abîmée
+    /// (`missing`) : dépendance possible, pas démontrée.
     MissingReference,
 }
 
