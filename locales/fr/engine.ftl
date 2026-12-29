@@ -1036,7 +1036,10 @@ dash-segment-misaligned = Défaut d'alignement des segments : le segment { $seg
    *[false] {""}
 }{ $count ->
     [1] {""}
-   *[other] {" "}(même écart sur { $count } segments de suite)
+   *[other] {" "}({ $steady ->
+        [false] jusqu'à { $worst_ms } ms d'écart
+       *[true] même écart
+    } sur { $count } segments de suite)
 }.
 dash-segment-not-sap = Le segment { $segment } commence par { $measured ->
     [0] une image qui n'est pas un point d'accès

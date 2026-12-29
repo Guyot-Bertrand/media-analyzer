@@ -1036,7 +1036,10 @@ dash-segment-misaligned = Segment alignment fault: segment { $segment } starts {
    *[false] {""}
 }{ $count ->
     [1] {""}
-   *[other] {" "}(same offset over { $count } consecutive segments)
+   *[other] {" "}({ $steady ->
+        [false] offset of up to { $worst_ms } ms
+       *[true] same offset
+    } over { $count } consecutive segments)
 }.
 dash-segment-not-sap = Segment { $segment } starts with { $measured ->
     [0] a picture that is not an access point

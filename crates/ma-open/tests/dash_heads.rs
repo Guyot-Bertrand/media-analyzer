@@ -251,6 +251,27 @@ fn constant_shift_is_one_message() {
     assert_eq!((uint(m, "segment"), uint(m, "count")), (Some(2), Some(5)));
 }
 
+/// Un écart qui grandit à chaque segment est un seul défaut, qui dit jusqu'où il va.
+#[covers("DASH.CHECK.06")]
+#[test]
+fn a_growing_shift_is_one_message() {
+    let env = env(TEMPLATE, &[]);
+    for k in 2..=6 {
+        let by = SHIFT * (k - 1);
+        env.patch(&format!("seg-1-{k}.m4s"), |b| shift_tfdt(b, 0, by));
+    }
+    let msgs = env.faults();
+    let m = only(
+        &msgs,
+        "dash-segment-misaligned",
+        Severity::Error,
+        "Alignment",
+    );
+    assert_eq!((uint(m, "segment"), uint(m, "count")), (Some(2), Some(5)));
+    let said = (text(m, "offset_ms"), text(m, "steady"), text(m, "worst_ms"));
+    assert_eq!(said, ("200.0", "false", "1000.0"));
+}
+
 /// MPD `s` dont la Representation `rep` annonce son segment 3 (rang 2) 200 ms plus tard.
 fn late_timeline(s: &str, rep: u32) -> String {
     let rep = s.find(&format!(r#"<Representation id="{rep}""#)).unwrap();

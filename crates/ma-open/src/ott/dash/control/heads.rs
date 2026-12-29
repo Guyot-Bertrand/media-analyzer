@@ -558,6 +558,11 @@ impl Run<'_> {
             ("base", Param::UInt(u64::from(base))),
             ("declared", Param::Text(declared.to_string())),
             ("count", Param::UInt(shift.count)),
+            ("steady", Param::Text(shift.steady.to_string())),
+            (
+                "worst_ms",
+                Param::Text(format!("{:.1}", ticks_ms(shift.worst))),
+            ),
         ];
         let kind = (&DASH_SEGMENT_MISALIGNED, severity, sub::ALIGNMENT);
         self.faults(t, [(kind, params)]);
