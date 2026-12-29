@@ -696,11 +696,11 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
   - `Representation@id` en double dans un `AdaptationSet` (z4-m12) : le doublon est dit, mais les autres constats de la 2e sont pris pour des redites, et le chemin désigne la dernière. Demande un autre chemin, donc une autre clé partout.
   - `sidx` cherché sans `@indexRange` dans les 64 premiers Kio (z4-m13) : introuvable derrière un `moov` plus gros. Change le nombre de lectures de l'ouverture.
   - Chemins gardés au-delà du plafond de messages (z4-m15) : mémoire sur un MPD hostile seulement, dans les bornes de la lecture.
-  - Dérive : un message `dash-segment-misaligned` par segment dont l'écart change (T10 m3), dans la limite de 1 000 par Representation. Le regroupement d'une dérive relève de l'onglet Timing (M8f).
+  - ~~Dérive : un message `dash-segment-misaligned` par segment dont l'écart change (T10 m3)~~ : réglé en M8f, une dérive est un seul message, avec son écart le plus grand.
   - `SegmentList` dont la timeline finit par `S r="-1"` dans une Period sans fin : un seul segment, sans fenêtre calculée. Combinaison jamais vue ; les adresses y sont listées.
   - `@endNumber`, `S@n` et `S@k` sont dits ignorés (`dash-attribute-ignored`), pas pris en compte : le nombre ou les numéros des segments peuvent être faux.
 - **Table des variantes non virtualisée** : utilisable à 1 000 Representations (moins d'une seconde), pas à 10 000 (environ une minute par affichage).
-- **Campagne complète de mesures** : reportée à la Tâche 17 du plan M8f (décision du porteur, 2026-12-26) ; PERF.MP4.OPEN.01 (option B, indexation en moins de 200 ms) y est jugée.
+- ~~**Campagne complète de mesures** : reportée à la Tâche 17 du plan M8f (décision du porteur, 2026-12-26) ; PERF.MP4.OPEN.01 (option B, indexation en moins de 200 ms) y est jugée.~~ Faite (M8f, Tâche 17, `24-mesures-m8f.md` §1).
 - **Limites acceptées de la copie locale (NET.DL.02, NET.DL.03)** : copie déplacée ensuite vers un dossier dont le nom contient « # » ou « ? » (« &…; » aussi pour un MPD) : plus confinée pour FFmpeg ; pour un MPD, destination dont le nom contient « & » ou « $$ » : FFmpeg peut lire un dossier voisin. Décrites dans `INSTALL.md` ; la réponse de fond est M8g (noms fabriqués par l'application).
 - **Réglé par M8g**, sans correctif : un lien à la place d'une playlist déjà mise de côté (« <nom>.old-N ») reste à côté sans effet ; hors de l'espace de travail, une relance peut laisser ces fichiers (dit dans `INSTALL.md`, pas à l'écran).
 - **Dette de lecture des segments (relecture du lot 4)** : un segment en échec peut être demandé deux fois avant d'être marqué absent, donc l'attente doublée sur un délai dépassé (r2) ; dans une playlist I-frame, une I-frame elle-même coupée est écartée sans message (r3) ; une course très étroite entre deux lectures rend une erreur de trop, la lecture suivante réussit (r4) ; un segment local supprimé après l'ouverture fait échouer tout le bloc de lecture (r5, limite écrite dans SEG.MISSING.01).
@@ -739,11 +739,11 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - Fiche : si la 1re IDR est sautée et son SPS jamais relu par la passe, « rognage » reste dit conforme (T13 n2). Sans point d'accès intact et complet, une image intacte qui porte ses jeux reste « douteuse » (T11 n2).
 - **Doublon voulu en l'état** : un PPS ou un SPS absent donne deux erreurs pour la même slice, `syn-*-pps-missing` ou `syn-*-sps-missing` (Syntaxe) et `vid-order-param-unavailable` (Vidéo, VCONF.ORDER.01). À dédoublonner plus tard.
 - **Passe et fichiers** :
-  - Ordre des passes d'un TS : si le mode de décodage n'est pas encore connu à la fin de l'index, le contrôle vidéo prend l'unique créneau, et TR 101 290 et les débits attendent toute sa durée (zone C m2). Non mesuré de bout en bout ; au plus la durée de la passe vidéo, environ 4 s pour 1,6 Go en cache (`23-mesures-m8e.md` §6).
+  - Ordre des passes d'un TS : si le mode de décodage n'est pas encore connu à la fin de l'index, le contrôle vidéo prend l'unique créneau, et TR 101 290 et les débits attendent toute sa durée (zone C m2). Mesuré (M8f, `24-mesures-m8f.md` §3) : environ 4 s de plus, seulement dans ce cas.
   - Vidéo changée à l'instant du lancement : la nouvelle passe à son tour, pas en premier ; aucun résultat faux (zone C m3).
   - En fin de passe, seule l'erreur « fichier modifié » compte : un fichier local supprimé ou un partage démonté finit « complet », comme un serveur injoignable (zone C m4).
   - `BlockCache` ne transmet pas `read_until` : sans effet aujourd'hui (la passe lit sans ce cache), un appelant futur y perdrait l'arrêt rapide (A-m4).
-  - L'index `messages_span` (schéma v25) couvre tous les messages : coût non connu : le fichier de la mesure d'indexation ne produit aucun message (`23-mesures-m8e.md` §6). À mesurer sur un flux qui en produit beaucoup (zone C m6).
+  - ~~L'index `messages_span` (schéma v25) couvre tous les messages : coût non connu : le fichier de la mesure d'indexation ne produit aucun message (`23-mesures-m8e.md` §6). À mesurer sur un flux qui en produit beaucoup (zone C m6).~~ Mesuré (M8f, `24-mesures-m8f.md` §3) : 0,3 µs par message, clos.
   - Source d'une piste introuvable : la conformité est omise sans le dire (cas non attendu, T11 m4) ; commentaires mal coupés dans `check.rs`, `schema.rs`, `messages.rs` (T11 m6).
   - Un fichier local qui grandit pendant la passe (enregistrement en cours) la fait échouer, « fichier modifié », comme en navigation ; l'interface dit de le rouvrir ; avant la Tâche 17, un TS ou un ES pouvait finir sans rien dire.
   - Un MP4 sur NFS est tenu pour local et démarre seul, une variante d'un manifeste local sur NFS attend une demande (T12 m4). Un bloc de 1 Mio en cours de lecture sur un partage monté n'est pas interruptible.
@@ -769,6 +769,29 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - Durées inconnues (piste chiffrée, MP4 en champs) : aucun pas mesuré, donc jamais « variable » ; les points déduits ne sont pas jugés, mais la cadence affichée peut être une moyenne sans sens.
   - Deux cadences fixes déclarées : toute la vidéo est dite variable, alors que chaque tronçon a maintenant la sienne (prudent, et dit).
   - Jonction HLS dont l'audio précède le 1er PCR : non étudiée.
+  - Durée d'une image inconnue dans un tronçon sans cadence déclarée où des images manquent : la cadence de référence redevient la moyenne, trous compris, et une dérive peut être dite à tort jusqu'à la première marche. Il faut les trois à la fois.
+  - Sans cadence déclarée, un vrai saut de PTS vidéo n'est dit que comme une marche de cadence, pas comme un écart audio/vidéo ; une gigue d'au moins 7/16 d'image arrête le jugement de la dérive.
+  - Aucun test ne vérifie qu'une nouvelle suite se juge de nouveau après une marche.
+  - Deux PTS faux juste avant la première durée inconnue : pris pour une marche jusqu'à la fin du tronçon (points non jugés, pente affichée faussée). Une dérive faite de marches est masquée dès une durée inconnue. Les essais mêlés n'ont pas de préfixe connu, et le balayage reste à 25 images/s sans gigue (T4).
+- **Dette de l'interface Timing** :
+  - Pendant l'analyse, la courbe provisoire relie les deux côtés d'une rupture ; elle se corrige à la fin (T8 D1).
+  - Infobulle de sourdine : elle dit la règle coupée dans les réglages, alors que le message est au-delà du seuil de sourdine ; visible seulement avec un seuil abaissé (T8 D2).
+  - « ≈ » sur tout le reste d'un tronçon après un seul DTS qui ne croît pas, et infobulle qui ne cite pas les règles coupées (T8 D3, D5) ; notes absentes de l'en-tête quand la liste est repliée (T8 D4) ; ruptures très serrées expliquées par 50 repères au plus (T8 D6).
+  - La pente absente se recherche en relisant toute la courbe à chaque lecture du fichier entier : non mesuré sur 24 h (T8 D7). Instant exact non essayé au passage de 2^33 (T8 D8).
+  - Règles de timing coupées après une passe des buffers sans défaut : « rien n'a pu être jugé », au lieu de « jugé sous les anciennes règles » ; la LED est juste (T14).
+  - Flux sans aucun point d'accès : jugé en entier, il peut être vert, alors que le même flux avec un point d'accès après 10 s reste neutre (T7).
+- **Dette des buffers** :
+  - H.264, HEVC : pas d'essai du doute « images fixes » entre 10 et 60 s (T13 D1) ; au-delà de 60 s, le message cite la limite normale (D3) ; la piste de `buf-mb-overflow` sort même sans débordement de TB (D5) ; pas d'essai d'un fichier HTTP inchangé après le contrôle final (D6).
+  - `mpts_long`, PID 256 et 259 : `buf-mb-overflow` atteint le plafond de 1 000 épisodes ; des fautes de plus n'en changeraient pas le nombre (T13 D4).
+  - Doute de TB levé un peu tôt (T9 D1).
+  - SEI : bits d'alignement affichés à tort quand le SPS porte un HRD sans NAL ni VCL et que le VPS manque ; HEVC à plusieurs calques sans HRD de SPS : toute `pic_timing` est dite illisible ; condition « SPS complet » sans test propre (T10).
+  - HRD : l'essai des tailles incertaines prouve seulement qu'un doute est dit, pas lequel ; toute image peut-être en retard est tenue pour incertaine ; borne des délais alternatifs HEVC avec `sub_pic_hrd_params_present_flag` = 1 à confirmer dans la norme (T11).
+  - DPB : perte entière d'une image dont il ne reste que la copie redondante ou une autre couche, tue par le modèle (le transport la signale) ; saut d'horloge en avant non vu ; la clause de `buf-dpb-overflow` dans une liste de règles reste celle du HRD (T12).
+- **Dette des essais et de l'outillage** : `cargo xtask fuzz` : un échec de construction laisse le témoin de CI « en cours » (T0b 1), le journal d'une faute est effacé par la passe suivante (T0b 2), le terminal ne montre pas la fin du journal fautif (T0b 3), l'essai d'arrêt ne vérifie pas la raison (T0b 4), `--time 0` ne lance que les premières cibles (T0b 5) ; `Gate::wait` sans délai dans `crates/ma-engine/tests/timing.rs`, commentaires mal placés vers `mask_sql` (T7). `timing_clean` ajoute environ 4 min en debug, surtout `uhd_big` et `mpts_long`.
+
+## Étape M8f-bis, entre M8f et M8g
+
+Décidée par le porteur : image perdue visible dans le bandeau d'images, et export d'un diagnostic en texte. Conception et plan : `docs/superpowers/specs/2026-12-28-m8f-bis-image-perdue-diagnostic-design.md` et `docs/superpowers/plans/2026-12-28-m8f-bis-image-perdue-diagnostic.md`.
 
 ## Version complète de M8, à la fin de M8g
 
