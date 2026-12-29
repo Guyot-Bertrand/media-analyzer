@@ -8,6 +8,16 @@
 
 Deux campagnes complètes le même matin, `cargo xtask measure` (commits 46e6a3e5 et 57c1b34e), 17 et 23 minutes, sans incident. La première a trouvé un vrai défaut, corrigé ; la seconde a tout remesuré sur le code corrigé. **Les deux sont publiées : la seconde n'efface pas la première.** Résultats marqués `dirty` (documents et deux archives de maquettes non commités) : ils ne valent pas preuve pour la version ; la Tâche 18 rejoue.
 
+**Sorties brutes.** Conservées : la 2e campagne (57c1b34e), la passe de PERF.TIMING.01 du §2 (b9d16c36) et les journaux de fuzz (§6). **Sans sortie brute conservée**, effacées au nettoyage de la tâche, donc non vérifiables après coup :
+
+- toute la colonne « 1re » des deux tableaux, RPT.SCALE.01 à 1 244 ms compris ; les 540 ms et 0,4 ms de sa requête ;
+- la passe ciblée de PERF.OPEN.01 (0 échec, 6,3 s) : le seul résultat conservé de cette exigence reste un **échec** ;
+- §2 : les chiffres d'`uhd_big` et la réponse du moteur seul, sur 40 fenêtres ;
+- §3 en entier (attente des analyses, `messages_span`) ;
+- §4 en entier (avant et après, 180 configurations identiques).
+
+La Tâche 18 rejoue la campagne sur un commit propre et garde ses sorties.
+
 ### Hors seuil ou manquants
 
 | Exigence | Critère | Seuil | 1re | 2e (code corrigé) | État |
@@ -93,16 +103,16 @@ Deux campagnes complètes le même matin, `cargo xtask measure` (commits 46e6a3e
 
 ## 2. PERF.TIMING.01
 
-Trois derniers critères : passe ciblée du matin ; les deux campagnes (§1) donnent la même chose, rapport de 0,145 et 0,149, redessin à 62 et 64 ms, détail à 178 et 168 ms. Les seuils des buffers et du redessin sont **proposés, à confirmer par le porteur**.
+Passe ciblée `cargo xtask measure --only PERF.TIMING.01` sur le commit b9d16c36 (tour de correction), sorties brutes conservées. Les deux campagnes (§1) donnent la même chose pour les trois derniers critères. Les seuils des buffers et du redessin sont **proposés, à confirmer par le porteur**.
 
 | Critère | Seuil | Résultat | Verdict |
 |---|---|---|---|
-| Indexation de `mpts_long.ts` contre 4ccc8386 (avant M8f) | ≤ 1,02 | **1,004** (médianes) | tenu |
-| Passe des buffers contre TR 101 290, durée par octet, `mpts_long.ts` | < 2 | **0,155** (1 193 contre 185 Mio/s) | tenu |
-| Graphes redessinés dans la nouvelle fenêtre, p95 | < 100 ms | **61 ms** (max 69, 44 changements) | tenu |
-| Détail de la fenêtre relu, p95 | publié | 161 ms (max 215, 40 changements) | sans seuil |
+| Indexation de `mpts_long.ts` contre 4ccc8386 (avant M8f) | 1,02 | **1,002** (médianes) | tenu |
+| Passe des buffers contre TR 101 290, durée par octet, `mpts_long.ts` | < 2 | **0,147** (1 245 contre 183 Mio/s) | tenu |
+| Graphes redessinés dans la nouvelle fenêtre, p95 | < 100 ms | **61 ms** (max 70, 44 changements) | tenu |
+| Détail de la fenêtre relu, p95 | publié | 160 ms (max 241, 40 changements) | sans seuil |
 
-- **Indexation.** `index_bench --syntax index` (release), 1,6 Go, 14 tours alternés, une série sans reprise, charge 3,9 à 1,8. Avant : médiane 4 062 ms, minimum 3 914. M8f : 4 080 et 3 917. Écart des médianes +0,45 %, médiane des tours appariés -0,12 %, minimums +0,06 % ; écart interquartile de 3 % : la série ne tranche pas sous 1 %.
+- **Indexation.** `index_bench --syntax index` (release), 1,6 Go, 14 tours alternés, une série sans reprise, charge 4,3 à 1,7 : médianes 4 040 ms avant, 4 049 ms après. **C'est maintenant un critère de la porte de mesures** : il lui faut l'`index_bench` d'avant M8f (`MA_MEASURE_INDEX_REF`, construction dans `xtask/src/measure/timing_bench.rs`). Sans lui, il est « manquant » et l'exigence n'est pas tenue ; les deux campagnes du §1 ne l'avaient pas.
 - **Passe des buffers.** Trois tours, médianes ; TR 101 290 seul, sans les débits. `mpts_long` est fait d'images très petites, favorables aux buffers. **Sur `uhd_big` (4K), le rapport est de 2** : 12,1 s de buffers contre 5,9 s pour TR 101 290 et les débits ensemble (médianes de trois ouvertures, §3). Le critère ne porte que sur le TS long.
 - **Redessin.** Application réelle sous Xvfb, analyses finies : du clic de zoom à l'animation qui suit le graphe redessiné avec les valeurs déjà lues. Le détail exact arrive ensuite ; il attend 80 ms que la fenêtre ne bouge plus, puis lit (dessin non compris dans le chiffre). C'est la première lecture du critère, « redessine les graphes » ; compter le détail le ferait dépasser 100 ms.
 - **Réponse du moteur seul**, 40 fenêtres d'une seconde : dérive 0,3 ms au plus ; buffers, 8 ms en médiane sur `mpts_long`, 72 ms (124 au plus) sur `ts_cbr25_loop`, qui dépasse le débit de son niveau.
@@ -137,6 +147,8 @@ Trois derniers critères : passe ciblée du matin ; les deux campagnes (§1) don
 - **Délai dans EB** : la réponse vient en 0,1 s, mais reste **vide** à 80 s, et c'est juste : l'image est encore dans MB à l'instant de son décodage, EB est vide. Ces images ont leur défaut `buf-eb-underflow` ; l'infobulle le dit maintenant.
 
 ## 5. Corpus sain, preuves
+
+Un fichier où rien n'est jugé, ou un gros fichier absent, fait échouer l'essai : « aucun constat » n'y suffit pas. Le contenu d'un VBV sans `vbv_delay` (0xFFFF), pris en route, est inconnu tant qu'il n'est pas plein à coup sûr : les images qu'il ne porte peut-être pas ne sont pas jugées, et la vidéo n'est alors jamais « conforme ».
 
 `crates/ma-engine/tests/timing_clean.rs` : toutes les entrées `clean` (gros fichiers compris), douze dossiers HLS et DASH, et les flux de l'UIT-T présents en local. Aucun constat hors de ceux-ci, qui sont de vrais défauts : l'entrée quitte la liste saine de cette seule règle (`timing_except`), et l'essai tient l'image, la pire valeur et le nombre d'épisodes.
 
