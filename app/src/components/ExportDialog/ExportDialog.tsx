@@ -25,7 +25,7 @@ import { useAnalyses } from "../../hooks/useAnalyses";
 import { timeText, waitText } from "../TimingView/format";
 import { useTimingView } from "../TimingView/useTiming";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { localFolder, proposeDiagnostic } from "./diagnosticName";
+import { localFolder, proposeDiagnostic, type DiagnosticName } from "./diagnosticName";
 import "./ExportDialog.css";
 
 const EXTENSION: Record<ExportFormat, string> = { csv: "csv", text: "txt" };
@@ -93,6 +93,18 @@ const DONE_IDS: Record<ExportSource["kind"], string> = {
   frame: "export-dlg-view-done",
   diagnostic: "export-dlg-diag-done",
 };
+
+/** Textes d'un diagnostic selon ce que le moteur peut décrire de la source. */
+const DIAG_IDS = {
+  ts: { frame: "export-dlg-diag-frame-ts", start: "export-dlg-diag-start-ts", content: "export-dlg-diag-content-ts" },
+  index: { frame: "export-dlg-diag-frame-index", start: "export-dlg-diag-start-index", content: "export-dlg-diag-content-index" },
+  unopened: { frame: "export-dlg-diag-unopened", start: "export-dlg-diag-unopened", content: "export-dlg-diag-content-unopened" },
+} as const;
+
+const NAME_NOTES = {
+  home: { led: "info", id: "export-dlg-diag-name-home" },
+  unchecked: { led: "warn", id: "export-dlg-diag-name-unchecked" },
+} as const;
 
 type Phase =
   | { kind: "idle" }
@@ -187,6 +199,7 @@ export function ExportDialog({
   /** Diagnostic : le premier nom libre se cherche encore (rien n'est lancé sans lui, ou sans saisie). */
   const [naming, setNaming] = useState(diagnostic);
   const typed = useRef(false);
+  const [proposed, setProposed] = useState<DiagnosticName | null>(null);
   const blocked = empty || frameWait !== null || naming;
   const [path, setPath] = useState(() => {
     if (diagnostic) return `${diagFolder ?? "/"}diagnostic.txt`;
@@ -201,6 +214,8 @@ export function ExportDialog({
   const completion = useRef(0);
   /** Annulation demandée pendant le lancement : la tâche est annulée dès que le moteur la nomme. */
   const cancelAsked = useRef(false);
+  /** Annulation demandée : le dialogue peut se fermer, même si la tâche tarde à s'arrêter (partage muet). */
+  const [cancelling, setCancelling] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [invalid, setInvalid] = useState<string | null>(null);
   // Sélecteur sans état local (revue finale V-I1) : un sélecteur qui lirait `phase` pourrait manquer
@@ -221,7 +236,10 @@ export function ExportDialog({
     let gone = false;
     void proposeDiagnostic(host, diagFolder).then((free) => {
       if (gone) return;
-      if (!typed.current) setPath(free);
+      if (!typed.current) {
+        setPath(free.path);
+        setProposed(free);
+      }
       setNaming(false);
     });
     return () => {
@@ -306,6 +324,7 @@ export function ExportDialog({
     }
     setInvalid(null);
     cancelAsked.current = false;
+    setCancelling(false);
     setPhase({ kind: "starting" });
     if (source.kind === "frame") return;
     const asked =
@@ -332,20 +351,33 @@ export function ExportDialog({
     );
   };
   const cancel = (): void => {
+    setCancelling(true);
     if (phase.kind === "starting") cancelAsked.current = true;
     if (phase.kind !== "running") return;
     client.call("cancel_job", { session, job: phase.job }).catch(() => undefined);
   };
 
-  /** Échap : annule l'export en cours, sinon ferme ; la tabulation reste dans le dialogue. */
+  const stopping = busy && cancelling;
+
+  /** Échap : annule l'export en cours, sinon (ou annulation déjà demandée) ferme ; la tabulation reste dans le dialogue. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (busy) cancel();
+      if (busy && !stopping) cancel();
       else onClose();
       return;
     }
     trapTab(e, dialog.current);
+  };
+
+  // Ce que le moteur peut décrire : les paquets d'un TS seulement ; ni piste ni index sans source ouverte.
+  const root = current ? (file?.root.type ?? null) : null;
+  const diagIds = DIAG_IDS[root === null ? "unopened" : root === "transport_stream" ? "ts" : "index"];
+  /** Portée d'un diagnostic, selon l'image choisie (`undefined` : aucune) et la source. */
+  const diagnosticScope = (pres: number | undefined): string => {
+    if (pres !== undefined) return t(diagIds.frame, { pres: formatInt(pres, lang) });
+    // Autre source (manifeste seul) : rien ne dit qu'elle a des images.
+    return t(root === "other" ? "export-dlg-diag-none" : diagIds.start);
   };
 
   /** Ce que la vue exporte, dit dans le dialogue (l'image d'une vue d'image par ses deux rangs). */
@@ -383,6 +415,7 @@ export function ExportDialog({
   if (state === "done" && phase.kind === "running") {
     message = t(DONE_IDS[source.kind], { path: phase.path });
   }
+  else if (stopping) message = t("export-dlg-cancelling");
   else if (state === "cancelled") message = t("export-dlg-cancelled");
   else if (frameProblem !== null && phase.kind === "idle") {
     const pres = formatInt(frameWait?.presIdx ?? 0, lang);
@@ -414,9 +447,7 @@ export function ExportDialog({
                 pres: formatInt(frameWait.presIdx, lang),
               })
             : source.kind === "diagnostic"
-            ? source.presIdx === undefined
-              ? t("export-dlg-diag-start")
-              : t("export-dlg-diag-picture", { pres: formatInt(source.presIdx, lang) })
+            ? diagnosticScope(source.presIdx)
             : count === null
             ? viewScope(source.kind === "view" ? source : null)
             : count === 0
@@ -432,7 +463,7 @@ export function ExportDialog({
         {source.kind === "view" && source.view.type === "timing" && format === "csv" && <TimingNote session={session} video={source.view.video} />}
         {diagnostic && (
           <ul className="export-diagnostic" data-testid="export-diagnostic">
-            <li>{t("export-dlg-diag-content")}</li>
+            <li>{t(diagIds.content)}</li>
             <li>{t("export-dlg-diag-absent")}</li>
             <li>{t("export-dlg-diag-sent")}</li>
           </ul>
@@ -466,6 +497,12 @@ export function ExportDialog({
             }}
           />
         </Tooltip>
+        {proposed !== null && proposed.note !== null && path === proposed.path && (
+          <span className="export-partial" role="status" data-testid="export-name-note">
+            <Led state={NAME_NOTES[proposed.note].led} size={12} label={t(LED_LABEL_IDS[NAME_NOTES[proposed.note].led])} />
+            {t(NAME_NOTES[proposed.note].id)}
+          </span>
+        )}
         <datalist id={`${id}-paths`}>
           {suggestions.map((s) => (
             <option key={s} value={s} />
@@ -513,7 +550,7 @@ export function ExportDialog({
           </div>
         )}
         <div className="export-actions">
-          {busy ? (
+          {busy && !stopping ? (
             <Tooltip content={t("export-dlg-cancel-tip")}>
               <button type="button" className="button button-secondary" data-testid="export-cancel" onClick={cancel}>
                 {t("action-cancel")}

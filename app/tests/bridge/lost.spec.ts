@@ -169,7 +169,7 @@ test("the lost picture is exported as a diagnostic, without the name of the file
   for (const [n, name] of ["diagnostic.txt", "diagnostic-2.txt"].entries()) {
     await page.getByRole("button", { name: n === 0 ? "Fichier" : "Aide", exact: true }).click();
     await page.getByRole("menuitem", { name: "Exporter un diagnostic…" }).click();
-    await expect(dialog.getByTestId("export-scope")).toContainText("Image 50");
+    await expect(dialog.getByTestId("export-scope")).toContainText("Image 50 : les paquets TS autour de sa position");
     await expect(dialog.getByTestId("export-path")).toHaveValue(join(dir, name));
     await fits(page, dialog);
     await dialog.getByTestId("export-start").click();
@@ -202,12 +202,17 @@ test("a file that fails to open is exported from its error dialog", async ({ app
     await page.getByTestId("open-path").press("Enter");
     await expect(failure).toContainText(lang === "fr" ? "Format non pris en charge" : "Format not supported");
     await fits(page, failure);
-    if (lang === "en") await failure.getByRole("button", { name: "Close" }).click();
+    if (lang === "en") {
+      await failure.getByRole("button", { name: "Export a diagnostic…" }).click();
+      await fits(page, page.getByTestId("export-dialog"));
+      await page.getByTestId("export-close").click();
+      await failure.getByRole("button", { name: "Close" }).click();
+    }
   }
   await failure.getByRole("button", { name: "Exporter un diagnostic…" }).click();
   const dialog = page.getByTestId("export-dialog");
   await expect(failure).toHaveCount(0);
-  await expect(dialog.getByTestId("export-scope")).toContainText("Aucune image choisie");
+  await expect(dialog.getByTestId("export-scope")).toContainText("Source non ouverte");
   await expect(dialog.getByTestId("export-path")).toHaveValue(join(bad, "diagnostic.txt"));
   await dialog.getByTestId("export-start").click();
   await expect(dialog).toHaveAttribute("data-state", "done");

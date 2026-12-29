@@ -766,7 +766,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
           onClose={() => setDownload(null)}
         />
       )}
-      {dialog === null && failure === null && needsFormat !== null && mine !== null && (
+      {dialog === null && diagnostic === null && failure === null && needsFormat !== null && mine !== null && (
         <FormatChoiceDialog
           key={needsFormat.id}
           path={needsFormat.path}

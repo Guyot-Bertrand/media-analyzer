@@ -865,11 +865,16 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - `decode-failed` couvre aussi une panne du GPU ou du décodeur : « non décodable » accuse alors l'image à tort.
   - « PTS − PTS0 » reste vide si plus de 32 images de tête ont un PTS inconnu. Contraste de « non décodable » sur les hachures non vérifié (thème clair).
 - **Export de diagnostic** :
-  - Partage qui ne répond pas : chaque export annulé laisse un fil bloqué jusqu'au retour de l'appel, sans plafond ; le fichier de destination est encore créé sur le fil de la tâche ; après 3 s, `diagnostic.txt` est proposé sans vérifier qu'il est libre.
+  - Partage qui ne répond pas : chaque export annulé laisse un fil bloqué jusqu'au retour de l'appel, sans plafond ; le fichier de destination est encore créé sur le fil de la tâche ; une annulation demandée laisse fermer le dialogue, mais la tâche reste en cours jusqu'au retour de l'appel.
   - Plus de 16 paquets d'octets parasites au début du fichier peuvent faire manquer les paquets d'une image proche (dit par `missing-lines`). Un octet de charge isolé peut sortir comme type d'unité après un paquet perdu. L'image choisie compte deux fois dans la borne de 400 entrées. Une lecture qui échoue avant le paquet connu est d'abord dite `out-of-grid`. Session en échec : types d'unités vidéo absents sans le dire.
   - Masquage : une adresse IP ou un nombre de 10 chiffres au plus dans la version d'un FFmpeg de construction maison passe ; `Code` et `From<&'static str>` ne sont fermés que par convention. Les noms fabriqués sont en français dans un export anglais (dit par le dialogue).
-  - `on_settings` : l'échec de construction du décodeur manque au journal de décodage. Source MP4 : le dialogue annonce des paquets TS, que le fichier exporté dit absents.
+  - `on_settings` : l'échec de construction du décodeur manque au journal de décodage.
   - Sans essai : paquets de 192 et 204 octets, disque plein en route, destination en lien symbolique.
+  - Nom proposé : aucun dossier lisible en 3 s, `diagnostic.txt` est proposé sans vérification (dit par le dialogue) ; un nom libre à l'ouverture du dialogue peut être pris avant l'export. L'attente du nom (6 s au plus) n'est dite que par l'infobulle du bouton.
+  - Après un export fini, « Exporter » reste actif et remplace le fichier qu'il vient d'écrire (seule l'infobulle du bouton le dit, pour tous les exports).
+  - Choix du format (`needs_format`) : pas d'export pendant ce dialogue, que le moteur saurait pourtant faire ; contournement : imposer un format.
+  - Dialogue d'export lui-même focalisé (export lancé) : Maj+Tab n'est pas retenu et peut sortir vers le navigateur.
+  - En anglais, le dialogue dit « frame » comme les autres exports, le fichier exporté dit « picture ».
   - Dialogue d'erreur : corps et boutons en 16 px, contre 12 à 13 ailleurs (antérieur).
 - **Essais** :
   - Sensibles à la charge : `open_goes_opening_then_ready_and_reports_the_file` (seuil de 100 ms), `progress_is_reported_at_least_once_per_second`, `many_tracks_backlog_memory_bounded`, `cancel_under_500ms` (une demande d'annulation de plus que prévu, une fois).

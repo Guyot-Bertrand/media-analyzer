@@ -380,7 +380,7 @@ test("a failed variant session can be described: the export takes the place of i
   expect(screen.queryByRole("alertdialog")).toBeNull();
   await waitFor(() => expect(screen.getByTestId("export-start")).toHaveAttribute("aria-disabled", "false"));
   fireEvent.click(screen.getByTestId("export-start"));
-  await waitFor(() => expect(e.calls("export_diagnostic")).toEqual([{ session: 2, export: expect.objectContaining({ lang: "fr" }) as unknown }]));
+  await waitFor(() => expect(e.calls("export_diagnostic")).toEqual([{ session: 2, export: { path: expect.stringMatching(/\/diagnostic\.txt$/) as unknown, lang: "fr" } }]));
   await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
   act(() =>
     e.transport.emit({
