@@ -262,6 +262,24 @@ struct TrackPass<'a> {
     resumed_at: Option<u64>,
 }
 
+impl<'a> TrackPass<'a> {
+    fn new(target: &Target, track: &'a Track, conform: Option<Conform>) -> TrackPass<'a> {
+        TrackPass {
+            track,
+            check: TrackCheck::new(track, track.codec),
+            conform,
+            before: None,
+            bases: target.bases(track),
+            skipped: Skipped::default(),
+            unreachable: Unreachable::default(),
+            bmff: target.bmff_feed(track),
+            stale: false,
+            unread: false,
+            resumed_at: None,
+        }
+    }
+}
+
 /// Cause de l'échec d'un contrôle (`RunStatus::Failed`, [`SyntaxAnalysis::failure`]).
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -813,12 +831,17 @@ fn feed_ts(
         fed.start_lost = Some(lost.why);
         // Rien ne précède une image coupée par le début de la capture : elle n'emporte rien.
         if lost.why != LostWhy::CaptureStart {
+            // Avant la PMT, rien n'est perdu, seulement pas lu : une perte entre cette image et la suivante a
+            // sa propre entrée.
+            let damaged = lost.why != LostWhy::BeforePmt;
             p.stale = true;
-            (p.unread, p.resumed_at) = (true, None);
+            if damaged {
+                (p.unread, p.resumed_at) = (true, None);
+            }
             p.before = Some(Before {
                 start,
                 end: fed.end,
-                damaged: true,
+                damaged,
             });
         }
         return Ok(fed);
@@ -1726,19 +1749,7 @@ impl Walk<'_> {
                 .transpose()?,
             None => None,
         };
-        let mut p = TrackPass {
-            track: t,
-            check: TrackCheck::new(t, t.codec),
-            conform,
-            before: None,
-            bases: self.target.bases(t),
-            skipped: Skipped::default(),
-            unreachable: Unreachable::default(),
-            bmff: self.target.bmff_feed(t),
-            stale: false,
-            unread: false,
-            resumed_at: None,
-        };
+        let mut p = TrackPass::new(self.target, t, conform);
         let r = self.entries(k, rank, &mut p, sink);
         if r.is_err()
             && let Some(c) = &mut p.conform
@@ -2127,6 +2138,46 @@ mod tests {
                 assert!(accused.is_empty(), "entrée {bad} : {accused:#?}");
             }
         }
+    }
+
+    /// Début d'image arrivé avant la PMT : ses jeux de paramètres n'ont pas été lus, mais rien ne manque avant
+    /// l'image suivante, dont les jeux suffisent.
+    #[ma_trace::covers("LOST.ANA.01")]
+    #[test]
+    fn a_head_before_the_pmt_is_not_a_loss() {
+        const PID: u16 = ma_testkit::tstd_mux::VIDEO_PID;
+        let ts = std::fs::read(ma_testkit::corpus_file("h264_720p_closed")).unwrap();
+        let map = ma_testkit::cut::picture_map(&ts, PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        let late = ma_testkit::cut::first_pmt_after(&ts, map[second - 1].packets[0]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.ts");
+        std::fs::write(&path, late).unwrap();
+        let (source, format, start) = ma_ts::probe(&path).unwrap();
+        let mut file = ma_ts::TsFile::start(source, format, start, store());
+        file.join().unwrap();
+        let target = Target::Ts {
+            sources: file.sources(),
+            reader: Arc::new(FileSource::open(&path).unwrap()),
+            table: None,
+        };
+        let tracks = target.tracks();
+        let t = tracks.iter().find(|t| t.id == u32::from(PID)).unwrap();
+        let reader = target.pass_reader(&Arc::new(AtomicBool::new(false)));
+        let mut p = TrackPass::new(&target, t, None);
+        let mut buf = Vec::new();
+        let mut feed = |i| {
+            let fed = target.feed(&reader, &mut p, i, &mut buf, &|| Ok(()));
+            (fed.unwrap_or_else(|_| panic!("entrée {i}")), p.stale)
+        };
+        let (head, stale) = feed(0);
+        assert_eq!(head.start_lost, Some(LostWhy::BeforePmt));
+        assert!(stale, "ses jeux ne sont pas lus");
+        let (idr, stale) = feed(1);
+        assert!(!idr.read.unwrap().lost);
+        assert!(!stale, "l'IDR porte ses jeux");
+        let last = p.check.pushed.back().unwrap();
+        assert!(last.entry.cause.is_none() && !last.entry.suspect);
     }
 
     /// Fichier réécrit sur place depuis l'indexation : ses entrées ne sont pas « illisibles », le

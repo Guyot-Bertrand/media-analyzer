@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ma_bits::{BitWriter, escape};
 use ma_core::facts::{FactId, MAX_SEQUENCES};
-use ma_core::{Family, Param, Severity};
+use ma_core::{Family, Integrity, LostWhy, Param, Severity};
 use ma_open::{
     CheckOptions, CheckState, Enabled, FactsQuality, FsResolver, Launch, Location, MediaFile,
     OpenError, OpenOptions, Registry, SubFamily, SyntaxAnalysis,
@@ -16,6 +16,8 @@ use ma_open::{
 use ma_store::{
     MessageFilter, PageFrom, RunStatus, Store, StoreOptions, StoredMessage, VerdictRow, Workspace,
 };
+use ma_testkit::cut::{first_pmt_after, picture_map};
+use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_testkit::{all, corpus_file, corpus_file_if_present, ffmpeg_es};
 use ma_trace::covers;
 
@@ -661,6 +663,49 @@ fn syntax_fault_from_a_loss_has_no_verdict() {
     let pid = |n: usize| (ts[n * 188 + 1] & 0x1F, ts[n * 188 + 2]);
     let next = (sps + 1..sps + 100).find(|n| pid(*n) == pid(sps)).unwrap();
     assert_eq!(verdicts("lost.ts", &without(&ts, &[next])), 0);
+}
+
+/// Image dont le début est arrivé avant la PMT, puis une IDR intacte au SPS fautif : rien n'est perdu, la
+/// faute est celle du flux et le fait l'a pour verdict.
+#[covers("SHEET.VERDICT.01", "LOST.ANA.01")]
+#[test]
+fn syntax_fault_after_a_head_before_the_pmt_is_the_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ts = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let map = picture_map(&ts, VIDEO_PID);
+    let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+    let head = &map[second - 1].packets;
+    assert!(head.len() > 1);
+    let sps = packets_with(&ts, &[0, 0, 1, 0x67])[1];
+    assert!(map[second].packets.contains(&(sps as u64)));
+    let packet = &mut ts[sps * 188..][..188];
+    let set = packet
+        .windows(4)
+        .position(|w| w == [0, 0, 1, 0x67])
+        .unwrap();
+    // `reserved_zero_2bits` à 1.
+    packet[set + 5] |= 1;
+    let late = first_pmt_after(&ts, head[0]);
+    let media = open(&write_temp(&dir, "late.ts", &late));
+    let video = first_video(media.as_ref());
+    let first = media.frame_info(video, 0).unwrap().unwrap();
+    assert!(
+        matches!(first.integrity, Integrity::StartLost(l) if l.why == LostWhy::BeforePmt),
+        "{first:#?}"
+    );
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let said: Vec<_> = messages(media.store(), Family::Syntax)
+        .into_iter()
+        .filter(|m| m.id == "syn-h264-sps-reserved-zero")
+        .map(|m| (m.decode_idx, m.cause))
+        .collect();
+    assert_eq!(said, [(Some(1), None)]);
+    let rows = media.store().verdicts(run, video).unwrap();
+    let row = rows.iter().find(|r| r.rule == "syn-h264-sps-reserved-zero");
+    assert_eq!(row.and_then(|r| r.fact), Some(FactId::Profile), "{rows:#?}");
+    // Le vert, lui, reste empêché.
+    let gaps = media.syntax_analysis().unwrap().gaps(run, video).unwrap();
+    assert!(gaps.iter().any(|g| g.why == "before_pmt"), "{gaps:?}");
 }
 
 /// PQ dont chaque point d'accès a perdu le paquet de ses métadonnées : leur absence n'est pas

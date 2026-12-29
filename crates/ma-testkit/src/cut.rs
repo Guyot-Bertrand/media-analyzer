@@ -583,6 +583,31 @@ pub fn pmt_after(ts: &[u8], packet: u64) -> Vec<u8> {
     retain(ts, |n, p| n >= packet || !pmts.contains(&pid_of(p)))
 }
 
+/// Première PMT juste après le paquet `packet` : la dernière reçue avant lui y est déplacée, les autres
+/// sont retirées. La PAT reste.
+///
+/// # Panics
+/// Si `ts` n'est pas fait de paquets de 188 octets synchronisés, ou si aucune PMT ne précède `packet`.
+#[must_use]
+pub fn first_pmt_after(ts: &[u8], packet: u64) -> Vec<u8> {
+    let pmts: BTreeSet<u16> = sections(ts, 0, u64::MAX)
+        .iter()
+        .flat_map(pmt_pids)
+        .collect();
+    let (mut out, mut table) = (Vec::new(), None);
+    for (n, p) in packets(ts) {
+        if n < packet && pmts.contains(&pid_of(p)) {
+            table = Some(p);
+            continue;
+        }
+        out.extend_from_slice(p);
+        if n == packet {
+            out.extend_from_slice(table.expect("aucune PMT avant ce paquet"));
+        }
+    }
+    out
+}
+
 /// Octets de `body` (début d'un PES) que prend un délimiteur d'access unit ; 0 s'il n'y en a pas.
 fn delimiter_len(codec: Codec, body: &[u8]) -> usize {
     let zeros = body.iter().take_while(|&&b| b == 0).count();

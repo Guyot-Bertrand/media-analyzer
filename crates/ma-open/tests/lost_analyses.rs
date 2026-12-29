@@ -13,8 +13,10 @@ use ma_open::{
 };
 use ma_store::{MessageFilter, PageFrom, RuleUnjudgedRow, RunStatus};
 use ma_testkit::corpus_file;
-use ma_testkit::cut::{SourcePicture, cut_before, drop_packets, picture_map, split_heads};
-use ma_testkit::tstd_mux::{PMT_PID, TestAu, VIDEO_PID};
+use ma_testkit::cut::{
+    SourcePicture, cut_before, drop_packets, first_pmt_after, picture_map, split_heads,
+};
+use ma_testkit::tstd_mux::{TestAu, VIDEO_PID};
 use ma_trace::covers;
 
 #[path = "common/made.rs"]
@@ -255,23 +257,12 @@ fn a_lost_picture_is_neither_accused_nor_cleared() {
 fn a_head_that_is_not_the_capture_start_prevents_green() {
     let (ts, map) = load("h264_720p_closed");
     // La première PMT arrive au milieu d'une image : la dernière d'avant y est déplacée.
-    let is_pmt = |p: &[u8]| (u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])) == PMT_PID;
     let at = map[map.len() / 4..]
         .iter()
         .find(|p| p.packets.len() > 6)
         .unwrap()
         .packets[2];
-    let (mut late, mut table) = (Vec::new(), None);
-    for (n, p) in (0..).zip(ts.as_chunks::<188>().0) {
-        if is_pmt(p) && n < at {
-            table = Some(p);
-            continue;
-        }
-        late.extend_from_slice(p);
-        if n == at {
-            late.extend_from_slice(table.unwrap());
-        }
-    }
+    let late = first_pmt_after(&ts, at);
     let media = open("late.ts", &late);
     let media = media.media.as_ref();
     let found = lost(media);
