@@ -606,8 +606,8 @@ pub struct PictureTiming {
     pub at: Option<i64>,
     /// Temps passé dans EB, de l'entrée de son premier octet à son retrait, d'après la passe des buffers ;
     /// `None` : pas demandé (`TimingPictureRequest::eb_delay`), passe pas finie, pas d'EB,
-    /// `at` inconnu (famille `timing` coupée, DTS qui recule), séjour plus long que ce qui se relit, ou média
-    /// illisible.
+    /// `at` inconnu (famille `timing` coupée, DTS qui recule), séjour plus long que ce qui se relit, image
+    /// pas encore dans EB à l'instant de son décodage (`buf-eb-underflow`), ou média illisible.
     #[ts(type = "number | null")]
     pub eb_delay: Option<i64>,
 }
