@@ -17,6 +17,7 @@
 
 mod conf_bench;
 mod dash_bench;
+mod timing_bench;
 
 use crate::requirements::{self, Level, Status};
 use serde::{Deserialize, Serialize};
@@ -317,6 +318,7 @@ fn bench_grep(wanted: &[String]) -> &'static str {
     match wanted {
         [one] if one == "RPT.SCALE.01" => "@scale",
         [one] if one == "PERF.NET.01" => "@nfs",
+        [one] if one == "PERF.TIMING.01" => "@timing",
         [one] if one.starts_with("PERF.OTT.") => "@ott",
         [one] if one == "PERF.DASH.OPEN.01" => "@dash-open",
         [one] if one == "PERF.DASH.NAV.01" => "@dash-nav",
@@ -556,12 +558,12 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     };
     // Séries du banc du moteur jointes à celles de la fenêtre (mêmes noms de critères).
     let joined = join_series(window.as_ref(), engine.as_ref());
-    let conf = if wanted.iter().any(|r| needs_conf(r)) {
-        Some(conf_bench::run(root)?)
-    } else {
-        None
-    };
+    let conf = wanted.iter().any(|r| needs_conf(r));
+    let conf = conf.then(|| conf_bench::run(root)).transpose()?;
     let joined = join_series(joined.as_ref(), conf.as_ref());
+    let timing = wanted.iter().any(|r| needs_timing(r));
+    let timing = timing.then(|| timing_bench::run(root)).transpose()?;
+    let joined = join_series(joined.as_ref(), timing.as_ref());
     let after = git_state(root)?;
     let (commit, dirty, why) = final_state(&before, &after);
     if let Some(why) = why {
@@ -769,6 +771,11 @@ fn needs_window(req: &str) -> bool {
 /// L'exigence a des critères du banc du moteur ([`run_engine`]).
 fn needs_engine(req: &str) -> bool {
     !mp4_values(req).is_empty()
+}
+
+/// L'exigence a des critères du banc des passes de timing ([`timing_bench::run`]).
+fn needs_timing(req: &str) -> bool {
+    !timing_bench::engine_values(req).is_empty()
 }
 
 /// L'exigence a des critères du banc de la conformité ([`conf_bench::run`]).
@@ -1341,7 +1348,7 @@ struct Value {
     /// Critère de la passe en décodage logiciel : lu dans `window-software.json`, manquant si
     /// cette passe n'a pas décodé en logiciel.
     software: bool,
-    /// Critère du banc du moteur ([`run_engine`], [`conf_bench`]) : ses séries sont jointes à
+    /// Critère du banc du moteur ([`run_engine`], [`conf_bench`], [`timing_bench`]) : ses séries sont jointes à
     /// celles de la fenêtre ; il ne fait pas lancer le banc de la fenêtre.
     engine: bool,
 }
@@ -1849,6 +1856,7 @@ fn probes(req: &str) -> Vec<Probe> {
             .chain(dash_bench::values(req))
             .chain(mp4_values(req))
             .chain(conf_bench::values(req))
+            .chain(timing_bench::values(req))
             .map(Probe::Value)
             .collect(),
     };
@@ -3613,7 +3621,7 @@ mod tests {
     }
 
     #[test]
-    fn measured_requirements_are_the_sixteen() {
+    fn measured_requirements_are_the_seventeen() {
         let reqs = measured_reqs(&crate::repo_root()).unwrap();
         assert_eq!(
             reqs.iter()
@@ -3640,6 +3648,8 @@ mod tests {
                 "PERF.MP4.NAV.01",
                 // M8e, Tâche 17 : `syntax_bench` et `session_bench`.
                 "PERF.CONF.01",
+                // M8f, Tâche 17 : `session_bench --timing` et `@timing`.
+                "PERF.TIMING.01",
             ]
             .into_iter()
             .collect()

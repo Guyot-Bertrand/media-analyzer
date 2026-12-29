@@ -1,5 +1,5 @@
 # Timing et buffers vidéo (lot M8, étape M8f)
-# Validées par le porteur le 2026-12-25 ; PERF.TIMING.01 reste draft jusqu'à sa mesure. Conception validée le 2026-12-25 :
+# Validées par le porteur le 2026-12-25 ; PERF.TIMING.01 validée avec son banc le 2026-12-29, seuils à confirmer. Conception validée le 2026-12-25 :
 # docs/superpowers/specs/2026-12-25-m8f-timing-buffers-design.md ; maquettes : docs/design/HANDOFF.md, section M8f.
 #
 # Règles communes :
@@ -434,4 +434,4 @@
     - "Un changement de fenêtre redessine les graphes en moins de 100 ms (seuil proposé)."
   levels: [measure]
   source: "conception M8f §5.5"
-  status: draft
+  status: validated
