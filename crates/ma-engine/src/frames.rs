@@ -30,7 +30,7 @@
 
 use std::cell::Cell;
 
-use ma_core::{AuSource, FrameEntry, Leading, PictureType, RapKind};
+use ma_core::{AuSource, FrameEntry, PictureType, RapKind};
 use ma_decode::{Exhausted, first_decodable_within, first_rap_within, last_decodable_within};
 use ma_open::MediaFile;
 
@@ -317,6 +317,9 @@ struct Raps<'a> {
     /// environ `2 × MAX_NAV_SCAN` entrées sur un flux tout en points de reprise (environ
     /// [`RAPS_BOUND_BYTES`]), lâchées à la fin de la requête.
     known: Vec<FrameEntry>,
+    /// Pour chaque RAP relevé suivi d'une perte avant le RAP suivant, la première image au début perdu
+    /// (`decode_idx` croissants) : au plus une par RAP de `known`.
+    lost: Vec<u32>,
     /// Plus petite entrée relevée par la marche arrière.
     low: u32,
     /// Première entrée pas encore relevée en avant.
@@ -326,21 +329,28 @@ struct Raps<'a> {
 impl<'a> Raps<'a> {
     fn new(src: &'a dyn AuSource, d0: u32) -> Raps<'a> {
         let mut known = Vec::new();
+        let mut lost = Vec::new();
+        let mut lost_after = None;
         let mut low = d0.saturating_add(1);
         for d in (0..=d0).rev().take(MAX_NAV_SCAN as usize) {
             low = d;
             let Some(e) = src.entry(d) else { continue };
             if e.is_start() {
                 known.push(e);
+                lost.extend(lost_after.take());
                 if known.len() >= 2 && stops_walk(&e, &known[known.len() - 2]) {
                     break;
                 }
+            } else if e.start_lost {
+                lost_after = Some(d);
             }
         }
         known.reverse();
+        lost.reverse();
         Raps {
             src,
             known,
+            lost,
             low,
             frontier: d0.saturating_add(1),
         }
@@ -349,13 +359,25 @@ impl<'a> Raps<'a> {
     /// Relève en avant les RAP jusqu'à l'entrée `d` comprise.
     fn extend_to(&mut self, d: u32) {
         while self.frontier <= d {
-            if let Some(e) = self.src.entry(self.frontier)
-                && e.is_start()
-            {
-                self.known.push(e);
+            if let Some(e) = self.src.entry(self.frontier) {
+                if e.is_start() {
+                    self.known.push(e);
+                } else if e.start_lost
+                    && let Some(rap) = self.known.last()
+                    && self.lost.last().is_none_or(|&l| l < rap.decode_idx)
+                {
+                    self.lost.push(e.decode_idx);
+                }
             }
             self.frontier += 1;
         }
+    }
+
+    /// Le début d'une image est perdu entre le RAP `rap` et l'image `d` (celui-là étant le dernier RAP
+    /// avant celle-ci).
+    fn lost_between(&self, rap: u32, d: u32) -> bool {
+        let next = self.lost.partition_point(|&l| l < rap);
+        self.lost.get(next).is_some_and(|&l| l < d)
     }
 
     /// Même réponse que `start_for(src, e.decode_idx).is_ok()`, sur les RAP relevés : faux
@@ -381,7 +403,7 @@ impl<'a> Raps<'a> {
             if self.src.codec_at(r.decode_idx) != codec {
                 return false;
             }
-            let skipped = nearest && e.leading == Leading::Skippable;
+            let skipped = nearest && e.leads(r, self.lost_between(r.decode_idx, d));
             if skipped && r.rap == RapKind::Bla {
                 return false;
             }
@@ -547,7 +569,7 @@ mod tests {
             pts: 0,
             picture: PictureType::I,
             rap,
-            leading: Leading::None,
+            leading: ma_core::Leading::None,
             start_lost: false,
         };
         let open = e(RapKind::Intra { closed_gop: false });
@@ -636,6 +658,16 @@ mod tests {
         let reads = s.reads.load(std::sync::atomic::Ordering::Relaxed);
         assert!(reads < 100, "{reads} entrées lues");
         assert!(r.known.len() >= 2);
+    }
+
+    /// `s` sans horodatage : les rangs de présentation suivent le décodage.
+    fn decode_order(s: &FakeSource) -> FakeSource {
+        let entries = (0..s.len()).filter_map(|d| s.entry(d)).map(|mut e| {
+            e.pres_idx = e.decode_idx;
+            e.pts = i64::from(e.decode_idx);
+            e
+        });
+        FakeSource::from_entries(Codec::Hevc, entries.collect())
     }
 
     #[ma_trace::covers("NAV.ORACLE.03")]
@@ -766,6 +798,15 @@ mod tests {
                 .with_start_lost(0)
                 .with_start_lost(9)
                 .with_start_lost(16),
+            // CRA perdues : après l'IDR ou la CRA d'avant, puis après un raccordement.
+            FakeSource::open_gops(4, 8, 2).with_start_lost(8),
+            FakeSource::open_gops(5, 8, 2)
+                .with_start_lost(16)
+                .with_start_lost(20)
+                .with_start_lost(24),
+            FakeSource::broken_link_gops(4, 8, 2).with_start_lost(16),
+            decode_order(&FakeSource::open_gops(4, 8, 2)),
+            decode_order(&FakeSource::open_gops(4, 8, 2).with_start_lost(8)),
         ];
         for s in &sources {
             for from in 0..s.len() {

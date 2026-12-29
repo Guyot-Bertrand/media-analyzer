@@ -39,6 +39,9 @@ pub(crate) struct Picture {
 struct Access {
     /// Premier rang de présentation correct quand le décodage en part ; 0 : tous.
     clean_from: u32,
+    pres_idx: u32,
+    /// Le début d'une image est perdu depuis.
+    lost: bool,
     first: Option<u32>,
     /// Première cause parmi ses images de tête sautables : ce qui le suit en présentation n'en dépend
     /// pas.
@@ -74,7 +77,13 @@ impl Taint {
                 self.enter(p);
             }
         }
-        let skippable = self.leads && p.leading == Leading::Skippable;
+        // Même règle que `FrameEntry::leads` : la tête d'une CRA perdue n'est pas celle du point d'avant.
+        let skippable = self.leads
+            && p.leading == Leading::Skippable
+            && self
+                .accesses
+                .back()
+                .is_none_or(|a| !a.lost || p.pres_idx < a.pres_idx);
         let cause = if self.any {
             self.cause_of(p, skippable)
         } else {
@@ -102,6 +111,7 @@ impl Taint {
                 RapKind::Recovery { pres_span, .. } => p.pres_idx.saturating_add(pres_span),
                 _ => 0,
             },
+            pres_idx: p.pres_idx,
             ..Access::default()
         });
         self.any = self.before.is_some()
@@ -128,6 +138,11 @@ impl Taint {
     /// L'image `p` devient une cause.
     fn mark(&mut self, p: &Picture, skippable: bool) {
         let mut spare = None;
+        if p.harm == Harm::StartLost
+            && let Some(a) = self.accesses.back_mut()
+        {
+            a.lost = true;
+        }
         let (first, leading) = match self.accesses.back_mut() {
             Some(a) => (&mut a.first, &mut a.leading),
             None => (&mut self.before, &mut spare),
@@ -298,6 +313,42 @@ mod tests {
         // Têtes d'un point approché : aucun nouveau départ, la perte reste la leur et la suivante.
         let weak = open_gop(recovery(0, false), &[(3, Harm::Damaged)]);
         assert_eq!(weak, only(7, 4..7, 3));
+    }
+
+    /// CRA perdue : ses images de tête, sautables d'après leur type de NAL, sont présentées après le point
+    /// d'accès précédent. Elles ne sont pas les siennes : c'est la CRA qui leur manque.
+    #[test]
+    fn heads_of_a_lost_access_name_it() {
+        for with_loss in [false, true] {
+            let mut t = Taint::default();
+            let mut got = Vec::new();
+            for i in 0..26 {
+                // CRA en 10 et 20 (décodage), chacune suivie de 2 têtes ; celle de 20 est perdue.
+                let (pres_idx, leading) = match i {
+                    10 | 20 => (i + 2, Leading::None),
+                    11 | 12 | 21 | 22 => (i - 1, Leading::Skippable),
+                    _ => (i, Leading::None),
+                };
+                got.push(t.follow(&Picture {
+                    decode_idx: i,
+                    pres_idx,
+                    rap: match i {
+                        0 => IDR,
+                        10 => RapKind::Cra,
+                        _ => RapKind::None,
+                    },
+                    leading,
+                    harm: match i {
+                        20 => Harm::StartLost,
+                        3 if with_loss => Harm::StartLost,
+                        _ => Harm::None,
+                    },
+                }));
+            }
+            assert_eq!(got[21..], [Some(20); 5], "{with_loss}");
+            let heads = with_loss.then_some(3);
+            assert_eq!(got[10..14], [None, heads, heads, None], "{with_loss}");
+        }
     }
 
     /// Points de reprise jamais résolus sans fin : état borné, cause gardée.

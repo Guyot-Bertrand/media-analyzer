@@ -644,17 +644,31 @@ impl FakeDecoder {
         Ok(())
     }
 
+    /// Une image au début perdu sépare `e` du RAP `rap`.
+    fn lost_since(&self, rap: &FrameEntry, e: &FrameEntry) -> bool {
+        (rap.decode_idx..e.decode_idx).any(|d| self.src.entry(d).is_some_and(|e| e.start_lost))
+    }
+
+    /// `e` est une image de tête sautable du dernier RAP reçu ([`FrameEntry::leads`]).
+    fn leads(&self, e: &FrameEntry) -> bool {
+        self.gop
+            .is_some_and(|gop| e.leads(&gop.rap, self.lost_since(&gop.rap, e)))
+    }
+
     /// Une image au début perdu sépare `e` du RAP d'où viennent ses références.
     fn misses_reference(&self, e: &FrameEntry) -> bool {
-        let from = match (e.leading, self.prev_gop) {
-            _ if e.rap != RapKind::None => return false,
-            (Leading::Skippable, Some(prev)) => Some(prev),
+        if e.rap != RapKind::None {
+            return false;
+        }
+        let window = self.gop.is_some_and(|gop| {
+            matches!(gop.rap.rap, RapKind::Recovery { pres_span, .. }
+                if e.pres_idx < gop.rap.pres_idx.saturating_add(pres_span))
+        });
+        let from = match self.prev_gop {
+            Some(prev) if window || self.leads(e) => Some(prev),
             _ => self.gop,
         };
-        from.is_some_and(|gop| {
-            (gop.rap.decode_idx..e.decode_idx)
-                .any(|d| self.src.entry(d).is_some_and(|e| e.start_lost))
-        })
+        from.is_some_and(|gop| self.lost_since(&gop.rap, e))
     }
 
     /// Image `e` reçue intacte : la garde en tampon si ses références sont décodées.
@@ -667,11 +681,12 @@ impl FakeDecoder {
             });
         }
         let Some(gop) = self.gop else { return };
+        let leads = self.leads(&e);
         // Lien rompu : les images en tête d'un BLA ne sont jamais produites.
-        if e.leading == Leading::Skippable && gop.rap.rap == RapKind::Bla {
+        if leads && gop.rap.rap == RapKind::Bla {
             return;
         }
-        let needs_prev = e.leading == Leading::Skippable
+        let needs_prev = leads
             || matches!(gop.rap.rap, RapKind::Recovery { pres_span, .. }
                 if e.rap == RapKind::None
                     && e.pres_idx < gop.rap.pres_idx.saturating_add(pres_span));

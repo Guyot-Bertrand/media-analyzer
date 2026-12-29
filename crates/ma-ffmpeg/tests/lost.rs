@@ -132,3 +132,65 @@ fn neighbours_decode_as_before() {
         assert!(tried >= 4, "{name}");
     }
 }
+
+/// CRA perdue : ses RASL dépendent d'elle, pas d'une perte antérieure au point d'accès d'avant, et ne
+/// sont jamais dites « avant le premier point d'accès ».
+#[ma_trace::covers("LOST.UI.02")]
+#[test]
+fn heads_of_a_lost_cra_miss_it() {
+    quiet_ffmpeg();
+    let name = "hevc_720p_open_gop";
+    let ts = split_heads(&std::fs::read(corpus_file(name)).unwrap(), VIDEO_PID);
+    let map = picture_map(&ts, VIDEO_PID);
+    // Un multiple de 16 paquets perdus ne se voit pas au compteur de continuité.
+    let seen = |p: &&SourcePicture| !gone(p, true).len().is_multiple_of(16);
+    let cras: Vec<_> = map
+        .iter()
+        .skip(1)
+        .filter(|p| p.kind == 'I')
+        .filter(seen)
+        .collect();
+    let first_p = map.iter().filter(|p| p.kind == 'P').find(seen).unwrap();
+    assert!(first_p.decode < cras[0].decode && cras.len() >= 2);
+    let mut prefs = vec![ModePref::SoftwareOnly];
+    if require_vaapi() {
+        prefs.push(ModePref::Auto);
+    }
+    // Juste après le premier point d'accès ; puis plus loin, une P perdue dans le premier GOP.
+    for (cra, before) in [(cras[0], None), (cras[1], Some(first_p))] {
+        let mut cut = gone(cra, true);
+        cut.extend(before.iter().flat_map(|p| gone(p, true)));
+        cut.sort_unstable();
+        let (_dir, src) = source_of(&drop_packets(&ts, &cut));
+        let lost: Vec<u32> = (0..src.len())
+            .filter(|&d| src.entry(d).unwrap().start_lost)
+            .collect();
+        let expected: Vec<u32> = before
+            .iter()
+            .map(|p| p.decode)
+            .chain([cra.decode])
+            .collect();
+        assert_eq!(lost, expected);
+        let heads: Vec<_> = map
+            .iter()
+            .filter(|p| p.decode > cra.decode && p.pres < cra.pres)
+            .collect();
+        assert_ne!(heads.len(), 0);
+        for &pref in &prefs {
+            let mut nav = navigator(src.clone(), pref);
+            let m = manifest(name);
+            for head in &heads {
+                let what = format!("CRA {}, image {}, {pref:?}", cra.decode, head.decode);
+                let au = src.au_info(head.decode).unwrap().unwrap();
+                assert_eq!(au.depends_on, Some(cra.decode), "{what}");
+                match nav.frame(head.pres, band(m.dims()), None, &never) {
+                    Ok(f) => assert_eq!(f.pres_idx, head.pres, "{what}"),
+                    Err(FrameError::Decoder(e)) => {
+                        assert_eq!(e.kind, DecodeErrorKind::InvalidData, "{what}");
+                    }
+                    Err(e) => panic!("{what} : {e:?}"),
+                }
+            }
+        }
+    }
+}

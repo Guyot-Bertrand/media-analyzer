@@ -244,9 +244,11 @@ struct Session {
     /// depuis : une erreur `Gpu` d'envoi est alors une AU corrompue (R18).
     after_corrupt: bool,
     /// Une image au début perdu a été sautée : RAP à envoyer avant que plus aucune image ne puisse en
-    /// dépendre (deux : le suivant a des images de tête). D'ici là, une erreur `Gpu` d'envoi hors
-    /// d'un RAP est celle d'une référence absente, même après des images sorties.
+    /// dépendre (deux : le suivant a des images de tête). D'ici là, une erreur `Gpu` d'envoi peut être
+    /// celle d'une référence absente, même après des images sorties ([`Session::may_miss`]).
     missing: u8,
+    /// Dernier RAP envoyé.
+    access: Option<FrameEntry>,
     /// Une image au début perdu a été sautée dans la session : l'ordre de sortie n'est plus sûr. Un
     /// décodeur MPEG-2 garde une image de référence jusqu'à la suivante ; si celle-ci est perdue, il
     /// la rend après les B présentées après elle.
@@ -277,10 +279,29 @@ impl Session {
             corrupt: HashMap::new(),
             after_corrupt: false,
             missing: 0,
+            access: None,
             unordered: false,
             in_flight: BTreeSet::new(),
             ambiguous: BTreeSet::new(),
             colors: HashMap::new(),
+        }
+    }
+
+    /// L'image `e` peut manquer d'une référence perdue : aucun RAP n'est envoyé depuis la perte, ou `e`
+    /// est une image de tête ou de la fenêtre de reprise du premier qui la suit.
+    fn may_miss(&self, e: &FrameEntry) -> bool {
+        if e.is_start() {
+            return false;
+        }
+        match (self.missing, &self.access) {
+            (0, _) => false,
+            (1, Some(rap)) => {
+                // Aucune perte depuis ce RAP : elle aurait remis `missing` à 2.
+                e.leads(rap, false)
+                    || matches!(rap.rap, ma_core::RapKind::Recovery { pres_span, .. }
+                        if e.pres_idx < rap.pres_idx.saturating_add(pres_span))
+            }
+            _ => true,
         }
     }
 
@@ -747,8 +768,9 @@ impl Navigator {
     /// d'envoi d'une AU qui n'est pas un RAP compte comme une AU corrompue, jusqu'à la prochaine
     /// image sortie, au prochain `reset` ou au premier RAP envoyé (pilote iHD : `EIO` jusqu'au
     /// RAP suivant). Une vraie panne du GPU est ainsi détectée au plus tard au premier envoi de la
-    /// session suivante. De même après une image au début perdu, jamais envoyée : tant que des images
-    /// peuvent en dépendre, une erreur `Gpu` hors d'un RAP est celle de la référence absente.
+    /// session suivante. De même après une image au début perdu, jamais envoyée : jusqu'au
+    /// RAP suivant, puis pour ses images de tête et celles de sa fenêtre de reprise, une erreur `Gpu`
+    /// est celle de la référence absente. Les autres images n'en dépendent plus : repli.
     fn fetch(
         &mut self,
         pres_idx: u32,
@@ -1008,8 +1030,9 @@ impl Navigator {
         if entry.is_start() {
             s.after_corrupt = false;
             s.missing = s.missing.saturating_sub(1);
+            s.access = Some(entry);
         }
-        let missing = s.missing > 0 && !entry.is_start();
+        let missing = s.may_miss(&entry);
         s.sent(entry.pts);
         match self.decoder.send(entry.pts, &self.buf) {
             Ok(()) => {}
@@ -2112,6 +2135,48 @@ mod tests {
             matches!(events[..], [DecodeEvent::FellBackToSoftware { .. }]),
             "{events:?}"
         );
+    }
+
+    /// Panne du GPU dans le GOP sain qui suit une perte : ses images ne dépendent de rien de perdu. Le
+    /// repli est immédiat, et aucune n'est refusée ni dite corrompue.
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn gpu_failure_in_a_healthy_gop_after_a_loss_falls_back() {
+        for src in [
+            FakeSource::closed_gops(3, 24, 0).with_start_lost(5),
+            FakeSource::recovery(3, 24, 4).with_start_lost(5),
+        ] {
+            let mut nav = nav_with(FakeFactory {
+                hw_fail_on_send: Some(30),
+                ..FakeFactory::new(&src)
+            });
+            for p in (0..5).chain(6..40) {
+                get(&mut nav, p);
+            }
+            let events = nav.take_events();
+            assert!(
+                matches!(events[..], [DecodeEvent::FellBackToSoftware { .. }]),
+                "{events:?}"
+            );
+        }
+    }
+
+    /// Images de la fenêtre d'une reprise : comme les images de tête, elles dépendent encore de la
+    /// perte d'avant ; leur échec matériel est toléré, jusqu'à la fin de la fenêtre.
+    #[test]
+    fn gpu_error_in_a_recovery_window_is_tolerated() {
+        let src = FakeSource::recovery(3, 24, 6).with_start_lost(5);
+        let mut nav = nav_with(FakeFactory {
+            eio_after_corrupt: true,
+            ..FakeFactory::new(&src)
+        });
+        for p in 0..src.len() {
+            let refused = (5..24).contains(&p) || (25..30).contains(&p);
+            let got = nav.frame(p, small(), None, &never);
+            // Le point de reprise lui-même se décode, avec ce qui lui manque.
+            assert_eq!(got.is_err(), refused, "image {p} : {got:?}");
+        }
+        assert_eq!(nav.mode(), DecodeMode::Hardware);
     }
 
     /// Même cas, mais le RAP suivant échoue aussi (vraie panne du GPU) : l'erreur `Gpu` sur un RAP

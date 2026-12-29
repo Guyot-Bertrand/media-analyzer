@@ -1,6 +1,6 @@
 //! Plan d'accès aléatoire : choix de l'image de départ du décodage pour atteindre une image cible.
 
-use crate::{AuSource, Codec, FrameEntry, Leading, RapKind};
+use crate::{AuSource, Codec, FrameEntry, RapKind};
 
 /// Raison pour laquelle une image ne peut pas être décodée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -19,14 +19,17 @@ pub enum NotDecodable {
 
 /// Dernier RAP d'index de décodage au plus égal à `from` (recherche arrière linéaire : elle
 /// s'arrête au premier RAP rencontré, donc au plus un GOP en arrière ; sans RAP avant `from`,
-/// elle parcourt tout jusqu'à l'entrée 0). Elle ne sort pas des images de codec `codec` : un
+/// elle parcourt tout jusqu'à l'entrée 0), et si le début d'une image est perdu après lui. Elle ne sort pas des images de codec `codec` : un
 /// décodeur ne franchit pas un changement de codec.
-fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<FrameEntry> {
+fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<(FrameEntry, bool)> {
+    let mut lost = false;
     (0..=from)
         .rev()
         .take_while(|&i| src.codec_at(i) == codec)
         .filter_map(|i| src.entry(i))
+        .inspect(|e| lost |= e.start_lost)
         .find(FrameEntry::is_start)
+        .map(|e| (e, lost))
 }
 
 /// `decode_idx` à partir duquel décoder pour obtenir l'image `decode_idx`.
@@ -35,7 +38,8 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<Frame
 /// (RASL, B précédant un I de GOP ouvert), ou si elle précède la fin de l'intervalle de reprise
 /// d'un `Recovery { pres_span }`, on part du RAP précédent. Exception : une cible `Skippable` dont le
 /// RAP le plus proche est un `Bla` (lien rompu) n'est pas décodable : le RAP précédent a été
-/// remplacé par un raccordement. Un point de reprise HEVC approché ([`RapKind::is_start`] faux)
+/// remplacé par un raccordement. Une RASL dont la CRA est perdue n'est pas une image de tête du RAP
+/// d'avant ([`FrameEntry::leads`]) : on part de lui. Un point de reprise HEVC approché ([`RapKind::is_start`] faux)
 /// n'est pas un RAP ici, comme dans tout ce module. Un changement de codec
 /// ([`AuSource::codec_at`]) vaut un début de source : aucun départ avant lui. Une image au début
 /// perdu n'est jamais un départ ([`FrameEntry::is_start`]) ; celles qui en dépendent restent
@@ -57,14 +61,14 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
     let mut from = decode_idx;
     let mut nearest = true;
     loop {
-        let Some(rap) = rap_at_or_before(src, from, codec) else {
+        let Some((rap, lost)) = rap_at_or_before(src, from, codec) else {
             return Err(if nearest {
                 NotDecodable::BeforeFirstRap
             } else {
                 NotDecodable::LeadingOfFirstRap
             });
         };
-        let skipped = nearest && target.leading == Leading::Skippable;
+        let skipped = nearest && target.leads(&rap, lost);
         if skipped && rap.rap == RapKind::Bla {
             return Err(NotDecodable::BrokenLink);
         }
@@ -145,15 +149,17 @@ fn rap_at_or_before_within(
     from: u32,
     codec: Codec,
     budget: &mut u32,
-) -> Result<Option<FrameEntry>, Exhausted> {
+) -> Result<Option<(FrameEntry, bool)>, Exhausted> {
+    let mut lost = false;
     for i in (0..=from).rev() {
         if src.codec_at(i) != codec {
             break;
         }
-        if let Some(e) = entry_within(src, i, budget)?
-            && e.is_start()
-        {
-            return Ok(Some(e));
+        if let Some(e) = entry_within(src, i, budget)? {
+            if e.is_start() {
+                return Ok(Some((e, lost)));
+            }
+            lost |= e.start_lost;
         }
     }
     Ok(None)
@@ -174,14 +180,14 @@ fn start_for_bounded(
     let mut from = decode_idx;
     let mut nearest = true;
     loop {
-        let Some(rap) = rap_at_or_before_within(src, from, codec, budget)? else {
+        let Some((rap, lost)) = rap_at_or_before_within(src, from, codec, budget)? else {
             return Ok(Err(if nearest {
                 NotDecodable::BeforeFirstRap
             } else {
                 NotDecodable::LeadingOfFirstRap
             }));
         };
-        let skipped = nearest && target.leading == Leading::Skippable;
+        let skipped = nearest && target.leads(&rap, lost);
         if skipped && rap.rap == RapKind::Bla {
             return Ok(Err(NotDecodable::BrokenLink));
         }
@@ -292,8 +298,8 @@ pub fn last_decodable_within(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PictureType;
     use crate::fake::FakeSource;
+    use crate::{Leading, PictureType};
 
     #[ma_trace::covers("NAV.ORACLE.02")]
     #[test]
@@ -686,6 +692,42 @@ mod tests {
         assert_eq!(first_decodable(&s), Some(10));
         let s = lost_access(&FakeSource::closed_gops(3, 10, 2), 10);
         assert_eq!(both(&s, 15), Ok(0));
+    }
+
+    /// CRA perdue : ses RASL ne sont pas celles du point d'accès d'avant. Elles restent essayées depuis
+    /// lui, au lieu d'être dites « avant le premier point d'accès » ou « lien rompu ».
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn heads_of_a_lost_access_are_tried() {
+        let both = |s: &FakeSource, d| {
+            let r = start_for(s, d);
+            assert_eq!(start_for_within(s, d, &mut 1_000), Some(r), "image {d}");
+            r
+        };
+        let s = FakeSource::open_gops(4, 8, 2).with_start_lost(8);
+        assert_eq!((both(&s, 9), both(&s, 10)), (Ok(0), Ok(0)));
+        assert_eq!(both(&s, 1), Err(NotDecodable::LeadingOfFirstRap));
+        assert_eq!((both(&s, 17), both(&s, 18)), (Ok(0), Ok(0)));
+        let s = FakeSource::broken_link_gops(4, 8, 2).with_start_lost(16);
+        assert_eq!(both(&s, 9), Err(NotDecodable::BrokenLink));
+        assert_eq!((both(&s, 17), both(&s, 18)), (Ok(8), Ok(8)));
+    }
+
+    /// ES brut : les rangs suivent le décodage, et une RASL y a un rang au-delà de sa CRA. Elle reste la
+    /// sienne.
+    #[test]
+    fn heads_in_decode_order_stay_heads() {
+        let open = FakeSource::open_gops(3, 8, 2);
+        let entries = (0..open.len()).filter_map(|d| open.entry(d)).map(|mut e| {
+            e.pres_idx = e.decode_idx;
+            e.pts = i64::from(e.decode_idx);
+            e
+        });
+        let s = FakeSource::from_entries(Codec::Hevc, entries.collect())
+            .with_pts_order(crate::PtsOrder::Decode);
+        assert_eq!(start_for(&s, 1), Err(NotDecodable::LeadingOfFirstRap));
+        assert_eq!(start_for(&s, 9), Ok(0));
+        assert_eq!(start_for_within(&s, 9, &mut 1_000), Some(Ok(0)));
     }
 
     /// `s` dont le point d'accès `d` a son début perdu et reste marqué point d'accès.

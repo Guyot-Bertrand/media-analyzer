@@ -93,6 +93,15 @@ impl FrameEntry {
     pub fn is_start(&self) -> bool {
         self.rap.is_start() && !self.start_lost
     }
+
+    /// Image de tête sautable de `access`, le dernier point d'accès lu avant elle ; `lost` : le début
+    /// d'une image est perdu entre les deux. Le type de NAL d'une RASL dit qu'elle est de tête, pas de
+    /// qui : si elle est présentée après `access`, c'est la tête d'une CRA perdue. Sans perte, le rang ne
+    /// dit rien : il suit le décodage quand le flux n'a pas d'horodatage.
+    #[must_use]
+    pub fn leads(&self, access: &FrameEntry, lost: bool) -> bool {
+        self.leading == Leading::Skippable && (!lost || self.pres_idx < access.pres_idx)
+    }
 }
 
 impl std::fmt::Debug for FrameEntry {
