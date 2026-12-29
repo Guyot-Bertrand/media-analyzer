@@ -820,7 +820,10 @@ fn picture_rows(d: &FrameData) -> impl Iterator<Item = Row> {
             key("entry.pres_idx", msg::EXPORT_VIEW_KEY_PRES_IDX),
             num(e.pres_idx),
         ),
-        (key("entry.time", msg::EXPORT_VIEW_KEY_TIME), num(e.time)),
+        (
+            key("entry.time", msg::EXPORT_VIEW_KEY_TIME),
+            opt((!e.pts_unknown).then_some(e.time)),
+        ),
         (
             key("entry.picture", msg::EXPORT_VIEW_KEY_ENTRY_PICTURE),
             picture_kind(e.picture),

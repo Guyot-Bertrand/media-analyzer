@@ -54,7 +54,7 @@
 use ma_core::facts::{HdrNature, MAX_SEQUENCES, Sequence, Sequences, VideoFacts};
 use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, Integrity, LostWhy, PTS_HZ, ParamKind, PicInfo,
-    PtsOrder, RapKind, Ratio, SeqInfo, SliceGrid, StampSource, TileGrid,
+    PictureType, PtsOrder, RapKind, Ratio, SeqInfo, SliceGrid, StampSource, TileGrid,
 };
 use ma_es::{
     ActiveIds, AuData, AuSyntax, ContainerHdr, PocWalker, StoredParam, active_ids, au_data,
@@ -80,6 +80,9 @@ pub enum SyntaxError {
     /// Lignes de l'entrée pas encore validées par l'écrivain.
     #[error("jeux de paramètres de l'image pas encore validés")]
     NotCommitted,
+    /// Image perdue dont aucun octet n'est reçu : ni syntaxe, ni données.
+    #[error("image perdue : aucun octet reçu")]
+    StartLost,
     /// Jeton d'annulation levé.
     #[error("requête annulée")]
     Cancelled,
@@ -124,6 +127,8 @@ pub struct SeqStats {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameData {
     pub entry: FrameEntry,
+    /// Le PTS de l'entrée est inconnu : `entry.pts` n'est qu'une clé interne.
+    pub undated: bool,
     /// Octets de l'entrée.
     pub size: u32,
     /// `PicOrderCntVal` (D8) ; `None` en MPEG-2, pour une image non interprétable, ou à plus de
@@ -502,6 +507,11 @@ impl Placed {
         }
     }
 
+    /// Image perdue dont aucun octet n'est reçu (TS seulement).
+    fn empty(&self) -> bool {
+        matches!(self, Placed::Ts(a) if a.integrity.is_start_lost() && a.size == 0)
+    }
+
     /// Pourquoi le début de l'entrée est perdu (TS seulement).
     fn start_lost(&self) -> Option<LostWhy> {
         match self {
@@ -829,7 +839,7 @@ impl SyntaxAccess {
     ///
     /// # Errors
     /// `UnknownFrame` (image non publiée), `NotCommitted` (lignes pas encore validées),
-    /// `Cancelled`, `Read` (lecture de l'AU), `Store`.
+    /// `StartLost` (image perdue sans octet), `Cancelled`, `Read` (lecture de l'AU), `Store`.
     pub fn frame(
         &self,
         decode_idx: u32,
@@ -855,7 +865,11 @@ impl SyntaxAccess {
             return Err(SyntaxError::Cancelled);
         }
         let mut at = Place::new(decode_idx);
-        let damaged = self.place(&mut at)?.damaged();
+        let placed = self.place(&mut at)?;
+        if placed.empty() {
+            return Err(SyntaxError::StartLost);
+        }
+        let damaged = placed.damaged();
         let mut au = Vec::new();
         let inserted = self.read_entry(&mut at, &mut au)?;
         let sets = self.sets(lane, &mut at, cancel)?.sets;
@@ -1020,13 +1034,18 @@ impl SyntaxAccess {
     ) -> Result<FrameData, SyntaxError> {
         let entry = self.committed_entry(decode_idx)?;
         let mut at = Place::new(decode_idx);
+        let placed = self.place(&mut at)?;
+        if placed.empty() {
+            return Err(SyntaxError::StartLost);
+        }
+        let undated = matches!(placed, Placed::Ts(a) if a.pts_source == StampSource::Unknown);
         let mut au = Vec::new();
         self.read_entry(&mut at, &mut au)?;
         let own = self.sets(lane, &mut at, cancel)?;
         let sets = &own.sets;
         let AuData {
             mut seq,
-            pic,
+            mut pic,
             mut grids,
             mut tiles,
             ..
@@ -1036,6 +1055,10 @@ impl SyntaxAccess {
             &stored(&sets.before),
             &stored(&sets.own),
         );
+        if entry.start_lost {
+            // Aucun début de tranche lu : le type rendu n'est que la valeur par défaut.
+            pic.picture = PictureType::Unknown;
+        }
         let poc = if own.before_known {
             self.poc(lane, decode_idx, &au, &own, cancel)?
         } else {
@@ -1047,6 +1070,7 @@ impl SyntaxAccess {
         };
         Ok(FrameData {
             entry,
+            undated,
             size: u32::try_from(au.len()).unwrap_or(u32::MAX),
             poc,
             pic,

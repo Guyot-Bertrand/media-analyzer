@@ -30,11 +30,14 @@
 
 use std::cell::Cell;
 
-use ma_core::{AuSource, FrameEntry, PictureType, RapKind};
+use ma_core::{AuSource, FrameEntry, PictureType, RapKind, StampSource};
 use ma_decode::{Exhausted, first_decodable_within, first_rap_within, last_decodable_within};
-use ma_open::MediaFile;
+use ma_open::{FrameInfo, MediaFile};
 
-use crate::api::{ApiError, FrameItem, FramesWindow, NavMode, NavTarget, NavTargets};
+use crate::api::{
+    ApiError, DegradedBy, FrameItem, FramesWindow, NavMode, NavTarget, NavTargets,
+    NotDecodableReason,
+};
 use crate::convert;
 use crate::sched::CancelToken;
 
@@ -432,6 +435,32 @@ impl<'a> Raps<'a> {
     }
 }
 
+/// Image perdue ou abîmée dont dépend l'image `info`.
+fn degraded_by(src: &dyn AuSource, info: &FrameInfo) -> Option<DegradedBy> {
+    let cause = src.entry(info.depends_on?)?;
+    Some(DegradedBy {
+        pres_idx: cause.pres_idx,
+        decode_idx: cause.decode_idx,
+        lost: cause.start_lost,
+    })
+}
+
+/// Raison d'une image que le décodeur ne rend pas, si une image perdue ou abîmée l'explique ; `None` : cause
+/// inconnue, ou illisible.
+pub(crate) fn missing_reference(
+    media: &dyn MediaFile,
+    src: &dyn AuSource,
+    video: u32,
+    decode_idx: u32,
+) -> Option<ApiError> {
+    let info = media.frame_info(video, decode_idx).ok().flatten()?;
+    let cause = degraded_by(src, &info)?;
+    Some(ApiError::NotDecodable {
+        reason: NotDecodableReason::MissingReference,
+        missing: Some(cause.pres_idx),
+    })
+}
+
 /// Au plus `count` images du mode à partir de `from` (incluse), en ordre de présentation ;
 /// s'arrête à la première image non publiée ou après [`MAX_NAV_SCAN`] images parcourues. Lit le
 /// détail de chaque image retenue (`frame_info`, en base pour une image validée).
@@ -483,6 +512,10 @@ pub(crate) fn window(
                 damaged: info.damaged,
                 fields: info.fields,
                 decodable: raps.decodable(&e),
+                lost: convert::lost_picture(info.integrity),
+                pts_unknown: info.pts_source == StampSource::Unknown,
+                dts_estimated: info.dts_estimated,
+                degraded_by: degraded_by(src, &info),
             });
         }
         let Some(next) = pres_idx.checked_add(1) else {

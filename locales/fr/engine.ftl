@@ -410,6 +410,10 @@ api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'
 api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
 api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
 api-not-decodable-start-lost = Image non décodable : son début est perdu, il ne reste pas de quoi la décoder.
+api-not-decodable-missing-reference = { $missing ->
+    [unknown] Image non décodable : elle dépend d'une image perdue ou abîmée.
+   *[other] Image non décodable : elle dépend de l'image { $missing }, perdue ou abîmée.
+}
 
 # Décodage des images (ma-engine)
 decode-failed = Le décodeur n'a pas pu rendre l'image.

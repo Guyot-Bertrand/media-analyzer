@@ -379,7 +379,8 @@ impl From<SyntaxError> for Stop {
             SyntaxError::Read(AuReadError::Other { kind, detail }) => {
                 CheckError::Io(other(kind, detail))
             }
-            e @ (SyntaxError::UnknownFrame | SyntaxError::NotCommitted) => {
+            e
+            @ (SyntaxError::UnknownFrame | SyntaxError::NotCommitted | SyntaxError::StartLost) => {
                 CheckError::Io(other(std::io::ErrorKind::InvalidInput, e.to_string()))
             }
         })

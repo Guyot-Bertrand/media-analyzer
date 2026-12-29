@@ -1,0 +1,4868 @@
+{
+  "api_version": 1,
+  "calls": [
+    {
+      "method": "session",
+      "request": {},
+      "response": {"error": null, "file": null, "session": null, "state": "idle", "suggested": null}
+    },
+    {
+      "method": "set_settings",
+      "request": {
+        "expected": null,
+        "settings": {
+          "analysis": {"launch": "always"},
+          "conformance": null,
+          "formats": {
+            "extensions": {}
+          },
+          "logs": null,
+          "mp4": null,
+          "network": null,
+          "ott": null,
+          "report": {"mute_after": 1000},
+          "timing": null,
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 1},
+          "workspace": null
+        }
+      },
+      "response": {
+        "analysis": {"launch": "always"},
+        "conformance": null,
+        "formats": {
+          "extensions": {}
+        },
+        "logs": null,
+        "mp4": null,
+        "network": null,
+        "ott": null,
+        "report": {"mute_after": 1000},
+        "timing": null,
+        "tr101290": {
+          "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+          "ignore_tei": false,
+          "mean_rate_window_s": 60,
+          "pat_interval_ms": 500,
+          "pcr_accuracy_ns": 500,
+          "pcr_discontinuity_ms": 100,
+          "pcr_interval_ms": 40,
+          "pid_missing_all_streams": false,
+          "pid_missing_ms": 5000,
+          "pmt_interval_ms": 500,
+          "pts_interval_ms": 700
+        },
+        "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+        "version": 1,
+        "video": {"hw_decode": "off", "jump_gops": 1},
+        "workspace": null
+      }
+    },
+    {
+      "method": "open",
+      "request": {"format": null, "path": "ts_lost.ts", "remember": null},
+      "response": 1
+    },
+    {
+      "method": "session",
+      "request": {},
+      "response": {
+        "error": null,
+        "file": {
+          "index": {"bytes_done": 2033220, "bytes_total": 2033220, "cancelled": false, "complete": true},
+          "name": "ts_lost.ts",
+          "path": "ts_lost.ts",
+          "root": {"arrival": "estimated", "packet_size": 188, "type": "transport_stream"},
+          "size": 2033220,
+          "video": 256,
+          "videos": [
+            {"codec": "h264", "program": 1, "published": 95, "video": 256}
+          ]
+        },
+        "session": 1,
+        "state": "ready",
+        "suggested": null
+      }
+    },
+    {
+      "method": "settings",
+      "request": {},
+      "response": {
+        "analysis": {"launch": "always"},
+        "conformance": null,
+        "formats": {
+          "extensions": {}
+        },
+        "logs": null,
+        "mp4": null,
+        "network": null,
+        "ott": null,
+        "report": {"mute_after": 1000},
+        "timing": null,
+        "tr101290": {
+          "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+          "ignore_tei": false,
+          "mean_rate_window_s": 60,
+          "pat_interval_ms": 500,
+          "pcr_accuracy_ns": 500,
+          "pcr_discontinuity_ms": 100,
+          "pcr_interval_ms": 40,
+          "pid_missing_all_streams": false,
+          "pid_missing_ms": 5000,
+          "pmt_interval_ms": 500,
+          "pts_interval_ms": 700
+        },
+        "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+        "version": 1,
+        "video": {"hw_decode": "off", "jump_gops": 1},
+        "workspace": null
+      }
+    },
+    {
+      "method": "jobs",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "value": {
+          "jobs": [
+            {
+              "error": null,
+              "job": 1,
+              "kind": "index",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [],
+              "session": 1,
+              "state": "done",
+              "step": null
+            },
+            {
+              "error": null,
+              "job": 2,
+              "kind": "timing",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "timing", "run": 1}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
+            },
+            {
+              "error": null,
+              "job": 3,
+              "kind": "transport",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "tr101290", "run": 2},
+                {"kind": "bitrate", "run": 3}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
+            },
+            {
+              "error": null,
+              "job": 4,
+              "kind": "syntax_check",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "syntax", "run": 4}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "analyses",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "value": {
+          "analyses": [
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 2033220, "bytes_total": 2033220, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
+              "kind": "tr101290"
+            },
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 2033220, "bytes_total": 2033220, "job": 3, "kind": "bitrate", "run": 3, "state": "complete"},
+              "kind": "bitrate"
+            },
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 2033220, "bytes_total": 2033220, "job": 4, "kind": "syntax", "run": 4, "state": "complete"},
+              "kind": "syntax"
+            },
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 2033220, "bytes_total": 2033220, "job": 2, "kind": "timing", "run": 1, "state": "complete"},
+              "kind": "timing"
+            },
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "on_demand"}
+          ],
+          "timings": [
+            {"job": 2, "video": 256}
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [
+                {"partial": false, "rule": null, "why": "capture_start"},
+                {"partial": true, "rule": "vid-level-measured-rate", "why": "start_lost"},
+                {"partial": true, "rule": "vid-level-rate", "why": "start_lost"},
+                {"partial": true, "rule": "vid-order-aud", "why": "start_lost"},
+                {"partial": false, "rule": "vid-output-duplicate-poc", "why": "sets_lost"},
+                {"partial": true, "rule": "vid-output-duplicate-poc", "why": "start_lost"},
+                {"partial": false, "rule": "vid-output-idr-poc", "why": "sets_lost"},
+                {"partial": true, "rule": "vid-output-idr-poc", "why": "start_lost"},
+                {"partial": false, "rule": "vid-output-pts-order", "why": "sets_lost"},
+                {"partial": true, "rule": "vid-output-pts-order", "why": "start_lost"},
+                {"partial": false, "rule": "vid-output-reorder", "why": "sets_lost"},
+                {"partial": true, "rule": "vid-output-reorder", "why": "start_lost"},
+                {"partial": true, "rule": "vid-profile-constraint", "why": "start_lost"},
+                {"partial": true, "rule": "vid-profile-tool", "why": "start_lost"},
+                {"partial": true, "rule": "vid-sys-aud", "why": "start_lost"}
+              ],
+              "video": 256
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "structure",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "generation": 3,
+          "root": {
+            "children": [
+              {
+                "children": [],
+                "errors": 0,
+                "id": "pat",
+                "kind": {"type": "pat"},
+                "state": "ok",
+                "warnings": 0
+              },
+              {
+                "children": [],
+                "errors": 0,
+                "id": "sdt",
+                "kind": {"type": "sdt"},
+                "state": "ok",
+                "warnings": 0
+              },
+              {
+                "children": [
+                  {
+                    "children": [],
+                    "errors": 2,
+                    "id": "pid:256",
+                    "kind": {
+                      "analysis": "indexed",
+                      "analyzed": true,
+                      "carries_pcr": true,
+                      "codec": "h264",
+                      "kind": {"type": "video"},
+                      "pid": 256,
+                      "stream_type": 27,
+                      "type": "stream",
+                      "video": 256
+                    },
+                    "state": "error",
+                    "warnings": 48
+                  }
+                ],
+                "errors": 2,
+                "id": "prog:1",
+                "kind": {"pcr_pid": 256, "pmt_pid": 4096, "program": 1, "provider": "FFmpeg", "service_name": "Service01", "type": "program"},
+                "state": "error",
+                "warnings": 48
+              }
+            ],
+            "errors": 2,
+            "id": "ts",
+            "kind": {"packet_size": 188, "ts_id": 1, "type": "transport_stream"},
+            "state": "error",
+            "warnings": 48
+          }
+        }
+      }
+    },
+    {
+      "method": "frames_window",
+      "request": {"count": 128, "mode": "all", "pres_idx": 0, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "items": [
+            {
+              "damaged": true,
+              "decodable": false,
+              "decode_idx": 0,
+              "dts": null,
+              "dts_estimated": 144000,
+              "fields": 1,
+              "leading": "none",
+              "lost": {
+                "count": {"type": "one"},
+                "why": "capture_start"
+              },
+              "offset": 376,
+              "packet": 2,
+              "param_sets": [],
+              "picture": "UNKNOWN",
+              "pres_idx": 0,
+              "pts": null,
+              "pts_estimated": true,
+              "pts_unknown": true,
+              "rap": {"type": "none"},
+              "size": 11167
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 1,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 147600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 12220,
+              "packet": 65,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 1,
+              "pts": 147600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 21598
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 2,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 151200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 34592,
+              "packet": 184,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 2,
+              "pts": 151200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22277
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 3,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 154800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 57716,
+              "packet": 307,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 3,
+              "pts": 154800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22038
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 4,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 158400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 80840,
+              "packet": 430,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 4,
+              "pts": 158400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 21838
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 5,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 162000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 103400,
+              "packet": 550,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 5,
+              "pts": 162000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22253
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 6,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 165600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 126524,
+              "packet": 673,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 6,
+              "pts": 165600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22108
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 7,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 169200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 149836,
+              "packet": 797,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 7,
+              "pts": 169200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22379
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 8,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 172800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 173148,
+              "packet": 921,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 8,
+              "pts": 172800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22441
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 9,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 176400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 196460,
+              "packet": 1045,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 9,
+              "pts": 176400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22654
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 10,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 180000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 220336,
+              "packet": 1172,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 10,
+              "pts": 180000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22926
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 11,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 183600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 244024,
+              "packet": 1298,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 11,
+              "pts": 183600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 22967
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 12,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 187200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 267712,
+              "packet": 1424,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 12,
+              "pts": 187200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 23262
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 13,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 190800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 292152,
+              "packet": 1554,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 13,
+              "pts": 190800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19991
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 14,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 194400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 312832,
+              "packet": 1664,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 14,
+              "pts": 194400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20781
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 15,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 198000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 334452,
+              "packet": 1779,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 15,
+              "pts": 198000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20768
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 16,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 201600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 356260,
+              "packet": 1895,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 16,
+              "pts": 201600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 21295
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 17,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 205200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 378256,
+              "packet": 2012,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 17,
+              "pts": 205200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 21042
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 18,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 208800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 400064,
+              "packet": 2128,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 18,
+              "pts": 208800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20958
+            },
+            {
+              "damaged": false,
+              "decodable": false,
+              "decode_idx": 19,
+              "degraded_by": {"decode_idx": 0, "lost": true, "pres_idx": 0},
+              "dts": 212400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 422060,
+              "packet": 2245,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 19,
+              "pts": 212400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 21416
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 20,
+              "dts": 216000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 444620,
+              "packet": 2365,
+              "param_sets": ["sps", "pps", "aud"],
+              "picture": "I",
+              "pres_idx": 20,
+              "pts": 216000,
+              "pts_estimated": false,
+              "rap": {"type": "idr"},
+              "size": 36178
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 21,
+              "dts": 219600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 482032,
+              "packet": 2564,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 21,
+              "pts": 219600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20899
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 22,
+              "dts": 223200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 503652,
+              "packet": 2679,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 22,
+              "pts": 223200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 21139
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 23,
+              "dts": 226800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 525836,
+              "packet": 2797,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 23,
+              "pts": 226800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20807
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 24,
+              "dts": 230400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 547456,
+              "packet": 2912,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 24,
+              "pts": 230400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20569
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 25,
+              "dts": 234000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 568700,
+              "packet": 3025,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 25,
+              "pts": 234000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20563
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 26,
+              "dts": 237600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 590320,
+              "packet": 3140,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 26,
+              "pts": 237600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20381
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 27,
+              "dts": 241200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 611376,
+              "packet": 3252,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 27,
+              "pts": 241200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20788
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 28,
+              "dts": 244800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 632996,
+              "packet": 3367,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 28,
+              "pts": 244800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20314
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 29,
+              "dts": 248400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 654428,
+              "packet": 3481,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 29,
+              "pts": 248400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20509
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 30,
+              "dts": 252000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 675672,
+              "packet": 3594,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 30,
+              "pts": 252000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20366
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 31,
+              "dts": 255600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 696728,
+              "packet": 3706,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 31,
+              "pts": 255600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20175
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 32,
+              "dts": 259200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 717972,
+              "packet": 3819,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 32,
+              "pts": 259200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20281
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 33,
+              "dts": 262800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 739028,
+              "packet": 3931,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 33,
+              "pts": 262800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20614
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 34,
+              "dts": 266400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 760648,
+              "packet": 4046,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 34,
+              "pts": 266400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20633
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 35,
+              "dts": 270000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 782456,
+              "packet": 4162,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 35,
+              "pts": 270000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20534
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 36,
+              "dts": 273600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 803700,
+              "packet": 4275,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 36,
+              "pts": 273600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20611
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 37,
+              "dts": 277200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 825132,
+              "packet": 4389,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 37,
+              "pts": 277200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20889
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 38,
+              "dts": 280800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 847128,
+              "packet": 4506,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 38,
+              "pts": 280800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20878
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 39,
+              "dts": 284400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 868748,
+              "packet": 4621,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 39,
+              "pts": 284400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20959
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 40,
+              "dts": 288000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 890556,
+              "packet": 4737,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 40,
+              "pts": 288000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20697
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 41,
+              "dts": 291600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 912364,
+              "packet": 4853,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 41,
+              "pts": 291600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20720
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 42,
+              "dts": 295200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 933796,
+              "packet": 4967,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 42,
+              "pts": 295200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20962
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 43,
+              "dts": 298800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 955416,
+              "packet": 5082,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 43,
+              "pts": 298800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20976
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 44,
+              "dts": 302400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 977600,
+              "packet": 5200,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 44,
+              "pts": 302400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20860
+            },
+            {
+              "damaged": true,
+              "decodable": false,
+              "decode_idx": 45,
+              "dts": 306000,
+              "fields": 1,
+              "leading": "none",
+              "lost": {
+                "count": {"type": "one"},
+                "packets_min": 1,
+                "why": "slice_start"
+              },
+              "offset": 999596,
+              "packet": 5317,
+              "param_sets": ["aud"],
+              "picture": "UNKNOWN",
+              "pres_idx": 45,
+              "pts": 306000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 36642
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 46,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 309600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1037384,
+              "packet": 5518,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 46,
+              "pts": 309600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20363
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 47,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 313200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1058628,
+              "packet": 5631,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 47,
+              "pts": 313200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20230
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 48,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 316800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1080060,
+              "packet": 5745,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 48,
+              "pts": 316800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19849
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 49,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 320400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1100552,
+              "packet": 5854,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 49,
+              "pts": 320400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19869
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 50,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 324000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1121232,
+              "packet": 5964,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 50,
+              "pts": 324000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19884
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 51,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 327600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1142288,
+              "packet": 6076,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 51,
+              "pts": 327600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20275
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 52,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 331200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1163344,
+              "packet": 6188,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 52,
+              "pts": 331200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20458
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 53,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 334800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1184588,
+              "packet": 6301,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 53,
+              "pts": 334800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20555
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 54,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 338400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1206208,
+              "packet": 6416,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 54,
+              "pts": 338400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20394
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 55,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 342000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1227264,
+              "packet": 6528,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 55,
+              "pts": 342000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20524
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 56,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 345600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1248508,
+              "packet": 6641,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 56,
+              "pts": 345600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19633
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 57,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 349200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1269188,
+              "packet": 6751,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 57,
+              "pts": 349200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19694
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 58,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 352800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1289680,
+              "packet": 6860,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 58,
+              "pts": 352800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19607
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 59,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 356400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1309984,
+              "packet": 6968,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 59,
+              "pts": 356400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19827
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 60,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 360000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1331040,
+              "packet": 7080,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 60,
+              "pts": 360000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19789
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 61,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 363600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1351532,
+              "packet": 7189,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 61,
+              "pts": 363600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19980
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 62,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 367200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1372212,
+              "packet": 7299,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 62,
+              "pts": 367200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19886
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 63,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 370800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1393268,
+              "packet": 7411,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 63,
+              "pts": 370800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19821
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 64,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 374400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1413760,
+              "packet": 7520,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 64,
+              "pts": 374400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20099
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 65,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 378000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1434628,
+              "packet": 7631,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 65,
+              "pts": 378000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19967
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 66,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 381600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1455684,
+              "packet": 7743,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 66,
+              "pts": 381600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20206
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 67,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 385200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1476552,
+              "packet": 7854,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 67,
+              "pts": 385200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20467
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 68,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 388800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1497796,
+              "packet": 7967,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 68,
+              "pts": 388800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20494
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 69,
+              "degraded_by": {"decode_idx": 45, "lost": true, "pres_idx": 45},
+              "dts": 392400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1519416,
+              "packet": 8082,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 69,
+              "pts": 392400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20275
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 70,
+              "dts": 396000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1540848,
+              "packet": 8196,
+              "param_sets": ["sps", "pps", "aud"],
+              "picture": "I",
+              "pres_idx": 70,
+              "pts": 396000,
+              "pts_estimated": false,
+              "rap": {"type": "idr"},
+              "size": 35098
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 71,
+              "dts": 399600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1576944,
+              "packet": 8388,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 71,
+              "pts": 399600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19858
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 72,
+              "dts": 403200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1597624,
+              "packet": 8498,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 72,
+              "pts": 403200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19395
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 73,
+              "dts": 406800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1618304,
+              "packet": 8608,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 73,
+              "pts": 406800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19252
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 74,
+              "dts": 410400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1638232,
+              "packet": 8714,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 74,
+              "pts": 410400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19630
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 75,
+              "dts": 414000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1658536,
+              "packet": 8822,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 75,
+              "pts": 414000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19525
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 76,
+              "dts": 417600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1679216,
+              "packet": 8932,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 76,
+              "pts": 417600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19876
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 77,
+              "dts": 421200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1699896,
+              "packet": 9042,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 77,
+              "pts": 421200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20656
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 78,
+              "dts": 424800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1721328,
+              "packet": 9156,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 78,
+              "pts": 424800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20327
+            },
+            {
+              "damaged": true,
+              "decodable": true,
+              "decode_idx": 79,
+              "dts": 428400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1742760,
+              "packet": 9270,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 79,
+              "pts": 428400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19926
+            },
+            {
+              "damaged": true,
+              "decodable": false,
+              "decode_idx": 80,
+              "dts": null,
+              "dts_estimated": 432000,
+              "fields": 1,
+              "leading": "none",
+              "lost": {
+                "count": {"type": "one"},
+                "packets_min": 15,
+                "why": "nothing"
+              },
+              "offset": 1763816,
+              "packet": 9382,
+              "param_sets": [],
+              "picture": "UNKNOWN",
+              "pres_idx": 80,
+              "pts": 432000,
+              "pts_estimated": true,
+              "rap": {"type": "none"},
+              "size": 0
+            },
+            {
+              "damaged": true,
+              "decodable": false,
+              "decode_idx": 81,
+              "dts": null,
+              "dts_estimated": 435600,
+              "fields": 1,
+              "leading": "none",
+              "lost": {
+                "count": {"type": "one"},
+                "packets_min": 15,
+                "why": "nothing"
+              },
+              "offset": 1763816,
+              "packet": 9382,
+              "param_sets": [],
+              "picture": "UNKNOWN",
+              "pres_idx": 81,
+              "pts": 435600,
+              "pts_estimated": true,
+              "rap": {"type": "none"},
+              "size": 0
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 82,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 439200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1763816,
+              "packet": 9382,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 82,
+              "pts": 439200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20279
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 83,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 442800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1784872,
+              "packet": 9494,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 83,
+              "pts": 442800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20294
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 84,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 446400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1805928,
+              "packet": 9606,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 84,
+              "pts": 446400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20409
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 85,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 450000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1827360,
+              "packet": 9720,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 85,
+              "pts": 450000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20487
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 86,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 453600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1848792,
+              "packet": 9834,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 86,
+              "pts": 453600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19995
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 87,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 457200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1869472,
+              "packet": 9944,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 87,
+              "pts": 457200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20598
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 88,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 460800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1891280,
+              "packet": 10060,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 88,
+              "pts": 460800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20922
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 89,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 464400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1912900,
+              "packet": 10175,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 89,
+              "pts": 464400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 20622
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 90,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 468000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1934332,
+              "packet": 10289,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 90,
+              "pts": 468000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19964
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 91,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 471600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1955388,
+              "packet": 10401,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 91,
+              "pts": 471600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19720
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 92,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 475200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1975880,
+              "packet": 10510,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 92,
+              "pts": 475200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 19093
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 93,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 478800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 1995620,
+              "packet": 10615,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 93,
+              "pts": 478800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 18576
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 94,
+              "degraded_by": {"decode_idx": 80, "lost": true, "pres_idx": 80},
+              "dts": 482400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 2015360,
+              "packet": 10720,
+              "param_sets": ["aud"],
+              "picture": "P",
+              "pres_idx": 94,
+              "pts": 482400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 17205
+            }
+          ],
+          "mode": "all",
+          "published": 95,
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "nav_targets",
+      "request": {"mode": "all", "pres_idx": 0, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "value": {
+          "first": {"pres_idx": 20, "type": "frame"},
+          "last": {"pres_idx": 94, "type": "frame"},
+          "mode": "all",
+          "next": {"pres_idx": 20, "type": "frame"},
+          "next_intra": {"pres_idx": 20, "type": "frame"},
+          "pres_idx": 0,
+          "prev": {"type": "none"},
+          "prev_intra": {"type": "none"},
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "syntax_frame",
+      "request": {"decode_idx": 0, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "active": [],
+          "damaged": true,
+          "decode_idx": 0,
+          "interpretable": false,
+          "omitted": 0,
+          "pres_idx": 0,
+          "size": 11167,
+          "units": [],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "frame_data",
+      "request": {"decode_idx": 0, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "entry": {
+            "decode_idx": 0,
+            "leading": "none",
+            "picture": "UNKNOWN",
+            "pres_idx": 0,
+            "pts_unknown": true,
+            "rap": {"type": "none"},
+            "time": 0
+          },
+          "grids": [],
+          "pic": {
+            "afd": null,
+            "nal_unit_name": null,
+            "nal_unit_type": null,
+            "param_sets": [],
+            "picture": "UNKNOWN",
+            "scan": "unknown",
+            "slices": 0,
+            "structure": "frame",
+            "temporal_reference": null,
+            "tiles": null,
+            "timecode": null
+          },
+          "poc": null,
+          "sequence": null,
+          "size": 11167,
+          "tiles": null,
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "alignment",
+      "request": {"pres_idx": 0, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "captions": false,
+          "duration": 0,
+          "order": "presentation",
+          "pres_idx": 0,
+          "pts_unknown": true,
+          "start_lost": "capture_start",
+          "time": 0,
+          "tracks": [],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "nav_targets",
+      "request": {"mode": "all", "pres_idx": 45, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "value": {
+          "first": {"pres_idx": 20, "type": "frame"},
+          "last": {"pres_idx": 94, "type": "frame"},
+          "mode": "all",
+          "next": {"pres_idx": 46, "type": "frame"},
+          "next_intra": {"pres_idx": 70, "type": "frame"},
+          "pres_idx": 45,
+          "prev": {"pres_idx": 44, "type": "frame"},
+          "prev_intra": {"pres_idx": 20, "type": "frame"},
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "syntax_frame",
+      "request": {"decode_idx": 45, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "active": [],
+          "damaged": true,
+          "decode_idx": 45,
+          "interpretable": false,
+          "omitted": 0,
+          "pres_idx": 45,
+          "size": 36642,
+          "units": [
+            {
+              "offset": 4,
+              "tree": {
+                "capped": false,
+                "emulation": [],
+                "end": "complete",
+                "nodes": [
+                  {
+                    "bit_len": 293104,
+                    "bit_offset": 0,
+                    "children": [1, 13],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "nal_unit",
+                    "severity": null,
+                    "value": null
+                  },
+                  {
+                    "bit_len": 1,
+                    "bit_offset": 0,
+                    "children": [2, 2],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "forbidden_zero_bit",
+                    "severity": null,
+                    "value": {"type": "u", "value": 0}
+                  },
+                  {
+                    "bit_len": 2,
+                    "bit_offset": 1,
+                    "children": [3, 3],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "nal_ref_idc",
+                    "severity": null,
+                    "value": {"type": "u", "value": 0}
+                  },
+                  {
+                    "bit_len": 5,
+                    "bit_offset": 3,
+                    "children": [4, 4],
+                    "fault": null,
+                    "idx": [],
+                    "interp": {"name": "AUD", "type": "name"},
+                    "more_faults": [],
+                    "name": "nal_unit_type",
+                    "severity": null,
+                    "value": {"type": "u", "value": 9}
+                  },
+                  {
+                    "bit_len": 3,
+                    "bit_offset": 8,
+                    "children": [5, 6],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "access_unit_delimiter_rbsp",
+                    "severity": null,
+                    "value": null
+                  },
+                  {
+                    "bit_len": 3,
+                    "bit_offset": 8,
+                    "children": [6, 6],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "primary_pic_type",
+                    "severity": null,
+                    "value": {"type": "u", "value": 7}
+                  },
+                  {
+                    "bit_len": 293093,
+                    "bit_offset": 11,
+                    "children": [7, 13],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "rbsp_trailing_bits",
+                    "severity": null,
+                    "value": null
+                  },
+                  {
+                    "bit_len": 1,
+                    "bit_offset": 11,
+                    "children": [8, 8],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "rbsp_stop_one_bit",
+                    "severity": null,
+                    "value": {"type": "flag", "value": true}
+                  },
+                  {
+                    "bit_len": 1,
+                    "bit_offset": 12,
+                    "children": [9, 9],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
+                    "value": {"type": "flag", "value": false}
+                  },
+                  {
+                    "bit_len": 1,
+                    "bit_offset": 13,
+                    "children": [10, 10],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
+                    "value": {"type": "flag", "value": false}
+                  },
+                  {
+                    "bit_len": 1,
+                    "bit_offset": 14,
+                    "children": [11, 11],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
+                    "value": {"type": "flag", "value": false}
+                  },
+                  {
+                    "bit_len": 1,
+                    "bit_offset": 15,
+                    "children": [12, 12],
+                    "fault": {
+                      "id": "syn-trailing-bits",
+                      "params": [
+                        [
+                          "clause",
+                          {"type": "text", "value": "H.264 §7.3.2.11, H.265 §7.3.2.11"}
+                        ],
+                        [
+                          "value",
+                          {"type": "int", "value": 36636}
+                        ]
+                      ]
+                    },
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "rbsp_alignment_zero_bit",
+                    "severity": "error",
+                    "value": {"type": "flag", "value": false}
+                  },
+                  {
+                    "bit_len": 293088,
+                    "bit_offset": 16,
+                    "children": [13, 13],
+                    "fault": null,
+                    "idx": [],
+                    "interp": null,
+                    "more_faults": [],
+                    "name": "rbsp_data",
+                    "severity": null,
+                    "value": {"type": "opaque"}
+                  }
+                ],
+                "stream_len": 36638
+              },
+              "unit_type": 9
+            }
+          ],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "frame_data",
+      "request": {"decode_idx": 45, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "entry": {
+            "decode_idx": 45,
+            "leading": "none",
+            "picture": "UNKNOWN",
+            "pres_idx": 45,
+            "rap": {"type": "none"},
+            "time": 306000
+          },
+          "grids": [],
+          "pic": {
+            "afd": null,
+            "nal_unit_name": null,
+            "nal_unit_type": null,
+            "param_sets": [],
+            "picture": "UNKNOWN",
+            "scan": "unknown",
+            "slices": 0,
+            "structure": "frame",
+            "temporal_reference": null,
+            "tiles": null,
+            "timecode": null
+          },
+          "poc": null,
+          "sequence": null,
+          "size": 36642,
+          "tiles": null,
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "alignment",
+      "request": {"pres_idx": 45, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "captions": false,
+          "duration": 3600,
+          "order": "presentation",
+          "pres_idx": 45,
+          "time": 306000,
+          "tracks": [],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "nav_targets",
+      "request": {"mode": "all", "pres_idx": 80, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "value": {
+          "first": {"pres_idx": 20, "type": "frame"},
+          "last": {"pres_idx": 94, "type": "frame"},
+          "mode": "all",
+          "next": {"pres_idx": 81, "type": "frame"},
+          "next_intra": {"type": "none"},
+          "pres_idx": 80,
+          "prev": {"pres_idx": 79, "type": "frame"},
+          "prev_intra": {"pres_idx": 70, "type": "frame"},
+          "video": 256
+        }
+      }
+    },
+    {
+      "error": {"reason": "start_lost", "type": "not_decodable"},
+      "method": "syntax_frame",
+      "request": {"decode_idx": 80, "session": 1, "video": 256}
+    },
+    {
+      "error": {"reason": "start_lost", "type": "not_decodable"},
+      "method": "frame_data",
+      "request": {"decode_idx": 80, "session": 1, "video": 256}
+    },
+    {
+      "method": "alignment",
+      "request": {"pres_idx": 80, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "captions": false,
+          "duration": 3600,
+          "order": "presentation",
+          "pres_idx": 80,
+          "start_lost": "nothing",
+          "time": 432000,
+          "tracks": [],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "nav_targets",
+      "request": {"mode": "all", "pres_idx": 81, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "value": {
+          "first": {"pres_idx": 20, "type": "frame"},
+          "last": {"pres_idx": 94, "type": "frame"},
+          "mode": "all",
+          "next": {"pres_idx": 82, "type": "frame"},
+          "next_intra": {"type": "none"},
+          "pres_idx": 81,
+          "prev": {"pres_idx": 80, "type": "frame"},
+          "prev_intra": {"pres_idx": 70, "type": "frame"},
+          "video": 256
+        }
+      }
+    },
+    {
+      "error": {"reason": "start_lost", "type": "not_decodable"},
+      "method": "syntax_frame",
+      "request": {"decode_idx": 81, "session": 1, "video": 256}
+    },
+    {
+      "error": {"reason": "start_lost", "type": "not_decodable"},
+      "method": "frame_data",
+      "request": {"decode_idx": 81, "session": 1, "video": 256}
+    },
+    {
+      "method": "alignment",
+      "request": {"pres_idx": 81, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "captions": false,
+          "duration": 3600,
+          "order": "presentation",
+          "pres_idx": 81,
+          "start_lost": "nothing",
+          "time": 435600,
+          "tracks": [],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "request_frame",
+      "request": {
+        "request": {"out_height": 360, "out_width": 640, "pres_idx": 44, "region": null, "video": 256},
+        "session": 1
+      },
+      "response": {"session": 1, "value": 1}
+    },
+    {
+      "method": "request_frame",
+      "request": {
+        "request": {"out_height": 360, "out_width": 640, "pres_idx": 45, "region": null, "video": 256},
+        "session": 1
+      },
+      "response": {"session": 1, "value": 2}
+    },
+    {
+      "method": "request_frame",
+      "request": {
+        "request": {"out_height": 360, "out_width": 640, "pres_idx": 46, "region": null, "video": 256},
+        "session": 1
+      },
+      "response": {"session": 1, "value": 3}
+    },
+    {
+      "method": "report_page",
+      "request": {
+        "filter": {
+          "families": [],
+          "ids": [],
+          "pids": [],
+          "severities": [],
+          "sub_families": [],
+          "text": null
+        },
+        "from": {"type": "start"},
+        "limit": 100,
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "first_row": 0,
+          "rows": [
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-capture-starts-mid-picture",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "bytes",
+                    {"type": "uint", "value": 11167}
+                  ],
+                  [
+                    "packets",
+                    {"type": "uint", "value": 61}
+                  ],
+                  [
+                    "why",
+                    {"type": "text", "value": "capture_start"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 0, "pres_idx": 0, "video": 256},
+              "indicator": null,
+              "offset": 376,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 0,
+              "severity": "info",
+              "sub_family": "index",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-cc-gap",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "expected",
+                    {"type": "uint", "value": 10}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 11}
+                  ]
+                ]
+              },
+              "family": "transport",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": null,
+              "offset": 999784,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 1,
+              "severity": "warning",
+              "sub_family": "continuity",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-picture-start-lost",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "bytes",
+                    {"type": "uint", "value": 36642}
+                  ],
+                  [
+                    "packets",
+                    {"type": "uint", "value": 1}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": null,
+              "offset": 999596,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 2,
+              "severity": "warning",
+              "sub_family": "index",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-cc-gap",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "expected",
+                    {"type": "uint", "value": 14}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 13}
+                  ]
+                ]
+              },
+              "family": "transport",
+              "frame": {"decode_idx": 82, "pres_idx": 82, "video": 256},
+              "indicator": null,
+              "offset": 1763816,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 3,
+              "severity": "warning",
+              "sub_family": "continuity",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-picture-missing",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "count",
+                    {"type": "uint", "value": 2}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 80, "pres_idx": 80, "video": 256},
+              "indicator": null,
+              "offset": 1763816,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 4,
+              "severity": "warning",
+              "sub_family": "index",
+              "tr_priority": null
+            },
+            {
+              "arrival": 4320000,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 307}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 5, "pres_idx": 5, "video": 256},
+              "indicator": "2.3a",
+              "offset": 103400,
+              "packet": 550,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 5,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 5406680,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 550}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 5, "pres_idx": 5, "video": 256},
+              "indicator": "2.3a",
+              "offset": 126336,
+              "packet": 672,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 6,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 7600000,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 797}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 8, "pres_idx": 8, "video": 256},
+              "indicator": "2.3a",
+              "offset": 173524,
+              "packet": 923,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 7,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 9759352,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 1045}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 10, "pres_idx": 10, "video": 256},
+              "indicator": "2.3a",
+              "offset": 220524,
+              "packet": 1173,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 8,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 11928097,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 1298}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 12, "pres_idx": 12, "video": 256},
+              "indicator": "2.3a",
+              "offset": 268276,
+              "packet": 1427,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 9,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 14118387,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 1554}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 14, "pres_idx": 14, "video": 256},
+              "indicator": "2.3a",
+              "offset": 317156,
+              "packet": 1687,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 10,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 16204372,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 1779}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 16, "pres_idx": 16, "video": 256},
+              "indicator": "2.3a",
+              "offset": 357764,
+              "packet": 1903,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 11,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 18364372,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 2012}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 18, "pres_idx": 18, "video": 256},
+              "indicator": "2.3a",
+              "offset": 401568,
+              "packet": 2136,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 12,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 23368889,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 2564}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 22, "pres_idx": 22, "video": 256},
+              "indicator": "2.3a",
+              "offset": 519444,
+              "packet": 2763,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 13,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 24844444,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 2797}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 24, "pres_idx": 24, "video": 256},
+              "indicator": "2.3a",
+              "offset": 548772,
+              "packet": 2919,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 14,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 27008926,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 3025}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 26, "pres_idx": 26, "video": 256},
+              "indicator": "2.3a",
+              "offset": 591636,
+              "packet": 3147,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 15,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 29168926,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 3252}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 28, "pres_idx": 28, "video": 256},
+              "indicator": "2.3a",
+              "offset": 634312,
+              "packet": 3374,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 16,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 31329000,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 3481}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 30, "pres_idx": 30, "video": 256},
+              "indicator": "2.3a",
+              "offset": 677176,
+              "packet": 3602,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 17,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 33484635,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 3706}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 32, "pres_idx": 32, "video": 256},
+              "indicator": "2.3a",
+              "offset": 718724,
+              "packet": 3823,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 18,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 35644635,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 3931}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 34, "pres_idx": 34, "video": 256},
+              "indicator": "2.3a",
+              "offset": 761024,
+              "packet": 4048,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 19,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 37804635,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 4162}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 36, "pres_idx": 36, "video": 256},
+              "indicator": "2.3a",
+              "offset": 804452,
+              "packet": 4279,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 20,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 39964675,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 4389}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 37, "pres_idx": 37, "video": 256},
+              "indicator": "2.3a",
+              "offset": 846940,
+              "packet": 4505,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 21,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 42124675,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 4621}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 40, "pres_idx": 40, "video": 256},
+              "indicator": "2.3a",
+              "offset": 890556,
+              "packet": 4737,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 22,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 44284675,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 4853}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 42, "pres_idx": 42, "video": 256},
+              "indicator": "2.3a",
+              "offset": 934172,
+              "packet": 4969,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 23,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 46444675,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 5082}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 43, "pres_idx": 43, "video": 256},
+              "indicator": "2.3a",
+              "offset": 977224,
+              "packet": 5198,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 24,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 47548052,
+              "cause": null,
+              "description": {
+                "id": "tr-cc-error",
+                "params": [
+                  [
+                    "expected",
+                    {"type": "uint", "value": 10}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 11}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": "1.4",
+              "offset": 999784,
+              "packet": 5318,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 25,
+              "severity": "error",
+              "sub_family": "p1",
+              "tr_priority": "p1"
+            },
+            {
+              "arrival": 48632727,
+              "arrival_source": "estimated",
+              "cause": {"indicator": "1.4", "packet": 5318, "type": "indicator"},
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 5317}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1021968,
+              "packet": 5436,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 26,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 51307013,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 5631}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 48, "pres_idx": 48, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1091340,
+              "packet": 5805,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 27,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 52924716,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 5854}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1122172,
+              "packet": 5969,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 28,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 55084716,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 6076}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 52, "pres_idx": 52, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1163908,
+              "packet": 6191,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 29,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 57249474,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 6301}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 54, "pres_idx": 54, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1206208,
+              "packet": 6416,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 30,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 59404758,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 6528}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 56, "pres_idx": 56, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1248696,
+              "packet": 6642,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 31,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 61564758,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 6751}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 58, "pres_idx": 58, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1290620,
+              "packet": 6865,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 32,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 63724758,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 6968}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 60, "pres_idx": 60, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1331416,
+              "packet": 7082,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 33,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 65884758,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 7189}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 62, "pres_idx": 62, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1372964,
+              "packet": 7303,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 34,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 68044758,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 7411}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 64, "pres_idx": 64, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1414700,
+              "packet": 7525,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 35,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 70204800,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 7631}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 66, "pres_idx": 66, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1455872,
+              "packet": 7744,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 36,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 72364843,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 7854}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 67, "pres_idx": 67, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1497608,
+              "packet": 7966,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 37,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 77459731,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 8388}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 72, "pres_idx": 72, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1613040,
+              "packet": 8580,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 38,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 78844843,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 8608}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 74, "pres_idx": 74, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1639360,
+              "packet": 8720,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 39,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 81004843,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 8822}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 76, "pres_idx": 76, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1679592,
+              "packet": 8934,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 40,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 83169730,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 9042}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 77, "pres_idx": 77, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1720952,
+              "packet": 9154,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 41,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 86409686,
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-discontinuity",
+                "params": [
+                  [
+                    "delta_ms",
+                    {"type": "int", "value": 160}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 83, "pres_idx": 83, "video": 256},
+              "indicator": "2.3b",
+              "offset": 1784872,
+              "packet": 9494,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 42,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 85373274,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 9270}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 82, "pres_idx": 82, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1764756,
+              "packet": 9387,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 43,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 87494529,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 9494}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 84, "pres_idx": 84, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1805928,
+              "packet": 9606,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 44,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 89673901,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 9720}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 86, "pres_idx": 86, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1848792,
+              "packet": 9834,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 45,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 91814529,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 9944}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 87, "pres_idx": 87, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1890528,
+              "packet": 10056,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 46,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 94042332,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 10175}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 90, "pres_idx": 90, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1935272,
+              "packet": 10294,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 47,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 96158615,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 10401}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 92, "pres_idx": 92, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1977008,
+              "packet": 10516,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 48,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 98299329,
+              "arrival_source": "estimated",
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 10615}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 94, "pres_idx": 94, "video": 256},
+              "indicator": "2.3a",
+              "offset": 2016864,
+              "packet": 10728,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 49,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            },
+            {
+              "arrival": 97209686,
+              "cause": null,
+              "description": {
+                "id": "tr-pcr-accuracy-vbr",
+                "params": []
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 93, "pres_idx": 93, "video": 256},
+              "indicator": null,
+              "offset": 1995620,
+              "packet": 10615,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 50,
+              "severity": "info",
+              "sub_family": "p1",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "syn-h264-slice-pps-missing",
+                "params": [
+                  [
+                    "clause",
+                    {"type": "text", "value": "H.264 §7.4.3"}
+                  ],
+                  [
+                    "value",
+                    {"type": "int", "value": 0}
+                  ]
+                ]
+              },
+              "family": "syntax",
+              "frame": {"decode_idx": 1, "pres_idx": 1, "video": 256},
+              "indicator": null,
+              "offset": 12408,
+              "packet": 66,
+              "pid": 256,
+              "program": null,
+              "run": 4,
+              "seq": 51,
+              "severity": "error",
+              "sub_family": "h264",
+              "tr_priority": null
+            }
+          ],
+          "runs": [0, 1, 2, 3, 4],
+          "total": 52
+        }
+      }
+    },
+    {
+      "method": "report_target",
+      "request": {"seq": 0, "session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"decode_idx": 0, "pres_idx": 0, "video": 256}
+      }
+    },
+    {
+      "method": "report_of_frame",
+      "request": {"decode_idx": 0, "limit": 10, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "decode_idx": 0,
+          "more": false,
+          "rows": [
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-capture-starts-mid-picture",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "bytes",
+                    {"type": "uint", "value": 11167}
+                  ],
+                  [
+                    "packets",
+                    {"type": "uint", "value": 61}
+                  ],
+                  [
+                    "why",
+                    {"type": "text", "value": "capture_start"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 0, "pres_idx": 0, "video": 256},
+              "indicator": null,
+              "offset": 376,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 0,
+              "severity": "info",
+              "sub_family": "index",
+              "tr_priority": null
+            }
+          ],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "report_target",
+      "request": {"seq": 2, "session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"decode_idx": 45, "pres_idx": 45, "video": 256}
+      }
+    },
+    {
+      "method": "report_of_frame",
+      "request": {"decode_idx": 45, "limit": 10, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "decode_idx": 45,
+          "more": false,
+          "rows": [
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-cc-gap",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "expected",
+                    {"type": "uint", "value": 10}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 11}
+                  ]
+                ]
+              },
+              "family": "transport",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": null,
+              "offset": 999784,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 1,
+              "severity": "warning",
+              "sub_family": "continuity",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-picture-start-lost",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "bytes",
+                    {"type": "uint", "value": 36642}
+                  ],
+                  [
+                    "packets",
+                    {"type": "uint", "value": 1}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": null,
+              "offset": 999596,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 2,
+              "severity": "warning",
+              "sub_family": "index",
+              "tr_priority": null
+            },
+            {
+              "arrival": 47548052,
+              "cause": null,
+              "description": {
+                "id": "tr-cc-error",
+                "params": [
+                  [
+                    "expected",
+                    {"type": "uint", "value": 10}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 11}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": "1.4",
+              "offset": 999784,
+              "packet": 5318,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 25,
+              "severity": "error",
+              "sub_family": "p1",
+              "tr_priority": "p1"
+            },
+            {
+              "arrival": 48632727,
+              "arrival_source": "estimated",
+              "cause": {"indicator": "1.4", "packet": 5318, "type": "indicator"},
+              "description": {
+                "id": "tr-pcr-repetition",
+                "params": [
+                  [
+                    "limit_ms",
+                    {"type": "uint", "value": 40}
+                  ],
+                  [
+                    "since_packet",
+                    {"type": "uint", "value": 5317}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+              "indicator": "2.3a",
+              "offset": 1021968,
+              "packet": 5436,
+              "pid": 256,
+              "program": 1,
+              "run": 2,
+              "seq": 26,
+              "severity": "warning",
+              "sub_family": "p2",
+              "tr_priority": "p2"
+            }
+          ],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "report_target",
+      "request": {"seq": 4, "session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"decode_idx": 80, "pres_idx": 80, "video": 256}
+      }
+    },
+    {
+      "method": "report_of_frame",
+      "request": {"decode_idx": 80, "limit": 10, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "decode_idx": 80,
+          "more": false,
+          "rows": [
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-picture-missing",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 256}
+                  ],
+                  [
+                    "count",
+                    {"type": "uint", "value": 2}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 80, "pres_idx": 80, "video": 256},
+              "indicator": null,
+              "offset": 1763816,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 0,
+              "seq": 4,
+              "severity": "warning",
+              "sub_family": "index",
+              "tr_priority": null
+            }
+          ],
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "report_counts",
+      "request": {
+        "filter": {
+          "families": [],
+          "ids": [],
+          "pids": [],
+          "severities": [],
+          "sub_families": [],
+          "text": null
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "errors": 2,
+          "infos": 2,
+          "muted": 0,
+          "runs": [0, 1, 2, 3, 4],
+          "warnings": 48
+        }
+      }
+    },
+    {
+      "method": "decode_mode",
+      "request": {"session": 1},
+      "response": {"session": 1, "value": "software"}
+    },
+    {
+      "method": "report_page",
+      "request": {
+        "filter": {
+          "families": [],
+          "ids": [],
+          "pids": [],
+          "severities": [],
+          "sub_families": [],
+          "text": null
+        },
+        "from": {"type": "start"},
+        "limit": 5,
+        "session": 1
+      },
+      "response": {"job": 5, "session": 1, "type": "deferred"}
+    },
+    {
+      "method": "job_result",
+      "request": {"job": 5, "session": 1},
+      "response": {
+        "session": 1,
+        "value": {
+          "type": "report_page",
+          "value": {
+            "first_row": 0,
+            "rows": [
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "ts-capture-starts-mid-picture",
+                  "params": [
+                    [
+                      "pid",
+                      {"type": "pid", "value": 256}
+                    ],
+                    [
+                      "bytes",
+                      {"type": "uint", "value": 11167}
+                    ],
+                    [
+                      "packets",
+                      {"type": "uint", "value": 61}
+                    ],
+                    [
+                      "why",
+                      {"type": "text", "value": "capture_start"}
+                    ]
+                  ]
+                },
+                "family": "video",
+                "frame": {"decode_idx": 0, "pres_idx": 0, "video": 256},
+                "indicator": null,
+                "offset": 376,
+                "packet": null,
+                "pid": 256,
+                "program": null,
+                "run": 0,
+                "seq": 0,
+                "severity": "info",
+                "sub_family": "index",
+                "tr_priority": null
+              },
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "ts-cc-gap",
+                  "params": [
+                    [
+                      "pid",
+                      {"type": "pid", "value": 256}
+                    ],
+                    [
+                      "expected",
+                      {"type": "uint", "value": 10}
+                    ],
+                    [
+                      "got",
+                      {"type": "uint", "value": 11}
+                    ]
+                  ]
+                },
+                "family": "transport",
+                "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+                "indicator": null,
+                "offset": 999784,
+                "packet": null,
+                "pid": 256,
+                "program": null,
+                "run": 0,
+                "seq": 1,
+                "severity": "warning",
+                "sub_family": "continuity",
+                "tr_priority": null
+              },
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "ts-picture-start-lost",
+                  "params": [
+                    [
+                      "pid",
+                      {"type": "pid", "value": 256}
+                    ],
+                    [
+                      "bytes",
+                      {"type": "uint", "value": 36642}
+                    ],
+                    [
+                      "packets",
+                      {"type": "uint", "value": 1}
+                    ]
+                  ]
+                },
+                "family": "video",
+                "frame": {"decode_idx": 45, "pres_idx": 45, "video": 256},
+                "indicator": null,
+                "offset": 999596,
+                "packet": null,
+                "pid": 256,
+                "program": null,
+                "run": 0,
+                "seq": 2,
+                "severity": "warning",
+                "sub_family": "index",
+                "tr_priority": null
+              },
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "ts-cc-gap",
+                  "params": [
+                    [
+                      "pid",
+                      {"type": "pid", "value": 256}
+                    ],
+                    [
+                      "expected",
+                      {"type": "uint", "value": 14}
+                    ],
+                    [
+                      "got",
+                      {"type": "uint", "value": 13}
+                    ]
+                  ]
+                },
+                "family": "transport",
+                "frame": {"decode_idx": 82, "pres_idx": 82, "video": 256},
+                "indicator": null,
+                "offset": 1763816,
+                "packet": null,
+                "pid": 256,
+                "program": null,
+                "run": 0,
+                "seq": 3,
+                "severity": "warning",
+                "sub_family": "continuity",
+                "tr_priority": null
+              },
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "ts-picture-missing",
+                  "params": [
+                    [
+                      "pid",
+                      {"type": "pid", "value": 256}
+                    ],
+                    [
+                      "count",
+                      {"type": "uint", "value": 2}
+                    ]
+                  ]
+                },
+                "family": "video",
+                "frame": {"decode_idx": 80, "pres_idx": 80, "video": 256},
+                "indicator": null,
+                "offset": 1763816,
+                "packet": null,
+                "pid": 256,
+                "program": null,
+                "run": 0,
+                "seq": 4,
+                "severity": "warning",
+                "sub_family": "index",
+                "tr_priority": null
+              }
+            ],
+            "runs": [0, 1, 2, 3, 4],
+            "total": 52
+          }
+        }
+      }
+    },
+    {
+      "method": "set_settings",
+      "request": {
+        "expected": {
+          "analysis": {"launch": "always"},
+          "conformance": null,
+          "formats": {
+            "extensions": {}
+          },
+          "logs": null,
+          "mp4": null,
+          "network": null,
+          "ott": null,
+          "report": {"mute_after": 1000},
+          "timing": null,
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 1},
+          "workspace": null
+        },
+        "settings": {
+          "analysis": {"launch": "always"},
+          "conformance": null,
+          "formats": {
+            "extensions": {}
+          },
+          "logs": null,
+          "mp4": null,
+          "network": null,
+          "ott": null,
+          "report": {"mute_after": 1000},
+          "timing": null,
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 9},
+          "workspace": null
+        }
+      },
+      "response": {
+        "analysis": {"launch": "always"},
+        "conformance": null,
+        "formats": {
+          "extensions": {}
+        },
+        "logs": null,
+        "mp4": null,
+        "network": null,
+        "ott": null,
+        "report": {"mute_after": 1000},
+        "timing": null,
+        "tr101290": {
+          "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+          "ignore_tei": false,
+          "mean_rate_window_s": 60,
+          "pat_interval_ms": 500,
+          "pcr_accuracy_ns": 500,
+          "pcr_discontinuity_ms": 100,
+          "pcr_interval_ms": 40,
+          "pid_missing_all_streams": false,
+          "pid_missing_ms": 5000,
+          "pmt_interval_ms": 500,
+          "pts_interval_ms": 700
+        },
+        "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+        "version": 1,
+        "video": {"hw_decode": "off", "jump_gops": 4},
+        "workspace": null
+      }
+    },
+    {
+      "method": "lifecycle",
+      "request": {},
+      "response": {
+        "messages": [
+          {
+            "message": {
+              "id": "settings-clamped",
+              "params": [
+                [
+                  "key",
+                  {"type": "text", "value": "video.jump_gops"}
+                ],
+                [
+                  "value",
+                  {"type": "int", "value": 9}
+                ]
+              ]
+            },
+            "seq": 1,
+            "severity": "warning"
+          }
+        ]
+      }
+    }
+  ],
+  "events": [
+    {"error": null, "session": 1, "state": "opening", "type": "session"},
+    {"error": null, "session": 1, "state": "ready", "type": "session"},
+    {
+      "frames": [
+        {"published": 95, "video": 256}
+      ],
+      "index": {"bytes_done": 2033220, "bytes_total": 2033220, "cancelled": false, "complete": true},
+      "session": 1,
+      "type": "index_progress"
+    },
+    {"generation": 3, "session": 1, "type": "structure_changed"},
+    {
+      "counts": {
+        "errors": 2,
+        "infos": 2,
+        "muted": 0,
+        "runs": [0, 1, 2, 3, 4],
+        "warnings": 48
+      },
+      "session": 1,
+      "type": "report_counts"
+    },
+    {"mode": "software", "session": 1, "type": "decode_mode", "video": 256},
+    {
+      "job": {
+        "error": null,
+        "job": 1,
+        "kind": "index",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 2,
+        "kind": "timing",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "timing", "run": 1}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 3,
+        "kind": "transport",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "tr101290", "run": 2},
+          {"kind": "bitrate", "run": 3}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 4,
+        "kind": "syntax_check",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "syntax", "run": 4}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "message": {
+        "message": {
+          "id": "settings-clamped",
+          "params": [
+            [
+              "key",
+              {"type": "text", "value": "video.jump_gops"}
+            ],
+            [
+              "value",
+              {"type": "int", "value": 9}
+            ]
+          ]
+        },
+        "seq": 1,
+        "severity": "warning"
+      },
+      "type": "lifecycle"
+    },
+    {
+      "outcome": {
+        "descriptor": {
+          "byte_len": 345600,
+          "corrupt": false,
+          "decode_idx": 44,
+          "full_height": 720,
+          "full_range": false,
+          "full_width": 1280,
+          "layout": "planar8",
+          "matrix": "bt709",
+          "mode": "software",
+          "out_height": 360,
+          "out_width": 640,
+          "planes": [
+            {"height": 360, "len": 230400, "offset": 0, "stride": 640, "width": 640},
+            {"height": 180, "len": 57600, "offset": 230400, "stride": 320, "width": 320},
+            {"height": 180, "len": 57600, "offset": 288000, "stride": 320, "width": 320}
+          ],
+          "pres_idx": 44,
+          "region": {"height": 720, "width": 1280, "x": 0, "y": 0},
+          "ticket": 1,
+          "video": 256
+        },
+        "type": "ready"
+      },
+      "session": 1,
+      "ticket": 1,
+      "type": "frame"
+    },
+    {
+      "outcome": {
+        "error": {"reason": "start_lost", "type": "not_decodable"},
+        "type": "failed"
+      },
+      "session": 1,
+      "ticket": 2,
+      "type": "frame"
+    },
+    {
+      "outcome": {
+        "error": {"missing": 45, "reason": "missing_reference", "type": "not_decodable"},
+        "type": "failed"
+      },
+      "session": 1,
+      "ticket": 3,
+      "type": "frame"
+    }
+  ],
+  "file": "ts_lost.ts"
+}

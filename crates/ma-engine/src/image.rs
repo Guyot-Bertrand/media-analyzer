@@ -69,8 +69,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Select, Sender};
 use ma_core::AuSource;
 use ma_decode::{
-    DecodedFrame, DecoderFactory, FrameError, FrameResult, FrameService, ModePref, NavConfig,
-    NavStats, PrefetchConfig, Readiness, Rect, Size, Viewport,
+    DecodeErrorKind, DecodedFrame, DecoderFactory, FrameError, FrameResult, FrameService, ModePref,
+    NavConfig, NavStats, PrefetchConfig, Readiness, Rect, Size, Viewport,
 };
 use ma_open::{MediaFile, SyntaxAccess};
 
@@ -80,6 +80,7 @@ use crate::api::{
 };
 use crate::convert;
 use crate::events::EventHub;
+use crate::frames;
 use crate::gate::NavGuard;
 use crate::messages;
 
@@ -1186,12 +1187,25 @@ impl Worker {
         })
     }
 
+    /// L'image `sent` n'est pas rendue (absente, ou son AU refusée) à cause d'une image perdue ou abîmée.
+    fn missing_reference(&self, sent: &Sent, e: &FrameError) -> Option<ApiError> {
+        if !matches!(e, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData) {
+            return None;
+        }
+        let src = self.media.source(sent.video)?;
+        let decode_idx = sent.decode_idx.or_else(|| src.decode_idx_of(sent.pres))?;
+        frames::missing_reference(self.media.as_ref(), src.as_ref(), sent.video, decode_idx)
+    }
+
     fn outcome(
         &self,
         sent: &Sent,
         r: FrameResult,
     ) -> Result<(FrameDescriptor, Arc<FramePixels>), ApiError> {
-        let frame = r.map_err(|e| convert::frame_error(&e, sent.video))?;
+        let frame = r.map_err(|e| {
+            self.missing_reference(sent, &e)
+                .unwrap_or_else(|| convert::frame_error(&e, sent.video))
+        })?;
         // Une image servie est publiée : son index de décodage est connu (sinon `OutOfRange`).
         let decode_idx = sent
             .decode_idx

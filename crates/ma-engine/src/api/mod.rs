@@ -69,8 +69,8 @@ pub use export::{
     EXPORT_PAGE, ExportFormat, ExportReport, ExportView, ExportedView, ReportExport, ViewExport,
 };
 pub use frames::{
-    FrameItem, FramesWindow, GotoFrame, LeadingName, NavAction, NavMode, NavTarget, NavTargets,
-    ParamSetName, PictureKind, RapName,
+    CountDoubtName, DegradedBy, FrameItem, FramesWindow, GotoFrame, LeadingName, LostCountView,
+    LostPicture, NavAction, NavMode, NavTarget, NavTargets, ParamSetName, PictureKind, RapName,
 };
 pub use ids::{JobId, SessionId};
 pub use image::{

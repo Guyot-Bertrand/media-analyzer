@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::LostWhyName;
+
 /// Images que montrent les vignettes et que parcourent « précédente » et « suivante ».
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -151,6 +153,7 @@ pub enum ParamSetName {
 
 /// Image d'une fenêtre (vignette).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[allow(clippy::struct_excessive_bools)] // marques indépendantes
 pub struct FrameItem {
     pub pres_idx: u32,
     pub decode_idx: u32,
@@ -164,7 +167,7 @@ pub struct FrameItem {
     /// Numéro du paquet à `offset` (TS) ; `None` sans paquets (ES brut).
     #[ts(type = "number | null")]
     pub packet: Option<u64>,
-    /// PTS du flux, 90 kHz.
+    /// PTS du flux, 90 kHz ; `None` sans horodatage, ou inconnu (`pts_unknown`).
     #[ts(type = "number | null")]
     pub pts: Option<i64>,
     /// DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
@@ -179,6 +182,73 @@ pub struct FrameItem {
     pub fields: u8,
     /// L'image peut être décodée (elle suit le premier RAP et n'en dépend pas d'un absent).
     pub decodable: bool,
+    /// Le début de l'image est perdu : ce qu'on en sait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lost: Option<LostPicture>,
+    /// Le PTS de l'image perdue n'a pas pu être déduit ; absent : faux.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub pts_unknown: bool,
+    /// DTS déduit (90 kHz) d'une image perdue ; `dts` est alors `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub dts_estimated: Option<i64>,
+    /// Image perdue ou abîmée dont celle-ci dépend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub degraded_by: Option<DegradedBy>,
+}
+
+/// Ce qu'on sait d'une image dont le début est perdu. Ses octets reçus et leur position sont ceux de
+/// [`FrameItem`] (`size`, `offset`, `packet`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LostPicture {
+    pub why: LostWhyName,
+    /// Images que l'entrée représente.
+    pub count: LostCountView,
+    /// Paquets perdus, au moins (le compteur de continuité revient à 0 tous les 16) ; absent : inconnu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub packets_min: Option<u8>,
+}
+
+/// Nombre d'images perdues que représente une entrée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LostCountView {
+    One,
+    /// Environ `pictures` images : les numéros suivants sont approchés.
+    About {
+        pictures: u32,
+    },
+    /// Nombre indéductible : les numéros suivants sont approchés.
+    Unknown {
+        why: CountDoubtName,
+    },
+}
+
+/// Pourquoi le nombre d'images perdues ne se déduit pas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CountDoubtName {
+    /// Saut d'horloge ou de PTS à l'endroit de la perte.
+    ClockBreak,
+    /// Cadence variable ou non établie.
+    VariableRate,
+    /// Durées d'image inégales : deux comptes restent possibles.
+    UnequalDurations,
+    /// Plusieurs pertes dans le même trou.
+    SeveralLosses,
+}
+
+/// Première image perdue ou abîmée dont une image dépend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DegradedBy {
+    pub pres_idx: u32,
+    pub decode_idx: u32,
+    /// Son début est perdu ; faux : elle est abîmée.
+    pub lost: bool,
 }
 
 /// Images du mode `mode` de la piste `video`, en ordre de présentation croissant.

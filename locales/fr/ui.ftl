@@ -64,6 +64,10 @@ err-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d�
 err-not-decodable-broken-link = Image non décodable : elle dépend d’images remplacées par un raccordement (lien rompu).
 err-not-decodable-out-of-range = Image non décodable : numéro d’image hors du fichier.
 err-not-decodable-start-lost = Image non décodable : son début est perdu, il ne reste pas de quoi la décoder.
+err-not-decodable-missing-reference = { $missing ->
+    [unknown] Image non décodable : elle dépend d’une image perdue ou abîmée.
+   *[other] Image non décodable : elle dépend de l’image { $missing }, perdue ou abîmée.
+}
 err-not-decodable-other = Image non décodable.
 err-decode = Le décodeur n’a pas pu rendre cette image.
 err-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.

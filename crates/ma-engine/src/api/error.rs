@@ -109,6 +109,9 @@ pub enum NotDecodableReason {
     OutOfRange,
     /// Le début de l'image est perdu : il n'y a rien à décoder.
     StartLost,
+    /// Le décodeur ne rend pas l'image, et une image perdue ou abîmée dont elle dépend l'explique
+    /// (`missing`).
+    MissingReference,
 }
 
 /// Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
@@ -248,6 +251,10 @@ pub enum ApiError {
     /// Image que le décodeur ne peut pas rendre, par construction du flux.
     NotDecodable {
         reason: NotDecodableReason,
+        /// `MissingReference` : `pres_idx` de l'image perdue ou abîmée.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        missing: Option<u32>,
     },
     /// Échec du décodeur (`decode-failed`) ou image non identifiable (`decode-ambiguous`).
     Decode {
@@ -368,7 +375,20 @@ impl ApiError {
                 IoKind::Other => messages::API_IO_OTHER,
                 IoKind::IsDirectory => messages::API_IO_IS_DIRECTORY,
             }),
-            Self::NotDecodable { reason } => MsgRef::plain(match reason {
+            Self::NotDecodable {
+                reason: NotDecodableReason::MissingReference,
+                missing,
+            } => MsgRef::with(
+                messages::API_NOT_DECODABLE_MISSING_REFERENCE,
+                vec![(
+                    "missing",
+                    missing.map_or_else(
+                        || ParamValue::Text("unknown".to_owned()),
+                        |p| ParamValue::UInt(u64::from(p)),
+                    ),
+                )],
+            ),
+            Self::NotDecodable { reason, .. } => MsgRef::plain(match reason {
                 NotDecodableReason::BeforeFirstRap => messages::API_NOT_DECODABLE_BEFORE_FIRST_RAP,
                 NotDecodableReason::LeadingOfFirstRap => {
                     messages::API_NOT_DECODABLE_LEADING_OF_FIRST_RAP
@@ -376,6 +396,9 @@ impl ApiError {
                 NotDecodableReason::BrokenLink => messages::API_NOT_DECODABLE_BROKEN_LINK,
                 NotDecodableReason::OutOfRange => messages::API_NOT_DECODABLE_OUT_OF_RANGE,
                 NotDecodableReason::StartLost => messages::API_NOT_DECODABLE_START_LOST,
+                NotDecodableReason::MissingReference => {
+                    messages::API_NOT_DECODABLE_MISSING_REFERENCE
+                }
             }),
             Self::Unsupported { reason } => MsgRef::plain(match reason {
                 UnsupportedReason::EmptyFile => messages::API_UNSUPPORTED_EMPTY_FILE,

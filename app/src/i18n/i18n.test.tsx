@@ -365,6 +365,13 @@ describe("errors", () => {
     }
   });
 
+  test("a missing reference names the lost picture", () => {
+    const { id, args } = errorMessage({ type: "not_decodable", reason: "missing_reference", missing: 45 });
+    for (const lang of ["fr", "en"] as const) {
+      expect(format(makeBundles(lang).slice(0, 1), id, args), lang).toContain("45");
+    }
+  });
+
   test("unknown transport kinds and engine details map to generic messages", () => {
     const odd = new TransportFailure("weird" as TransportFailureKind, "EPIPE");
     expect(errorMessage(odd).id).toBe("err-transport-other");

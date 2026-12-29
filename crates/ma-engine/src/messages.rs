@@ -183,6 +183,12 @@ pub(crate) const API_NOT_DECODABLE_START_LOST: MsgDef = MsgDef {
     id: "api-not-decodable-start-lost",
     params: &[],
 };
+/// Image que le décodeur ne rend pas, faute de l'image `missing` (ordre de présentation), perdue ou abîmée ;
+/// `unknown` : numéro absent.
+pub(crate) const API_NOT_DECODABLE_MISSING_REFERENCE: MsgDef = MsgDef {
+    id: "api-not-decodable-missing-reference",
+    params: &["missing"],
+};
 /// Écriture conditionnelle des réglages refusée : ils ont changé depuis leur lecture.
 pub(crate) const API_SETTINGS_CHANGED: MsgDef = MsgDef {
     id: "api-settings-changed",
@@ -1298,6 +1304,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_NOT_DECODABLE_BROKEN_LINK,
     API_NOT_DECODABLE_OUT_OF_RANGE,
     API_NOT_DECODABLE_START_LOST,
+    API_NOT_DECODABLE_MISSING_REFERENCE,
     DECODE_FAILED,
     DECODE_AMBIGUOUS,
     DECODE_FALLBACK,

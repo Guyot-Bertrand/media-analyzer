@@ -92,8 +92,16 @@ fn json_round_trip_of_each_base_type() {
     round_trip(
         &ApiError::NotDecodable {
             reason: NotDecodableReason::BeforeFirstRap,
+            missing: None,
         },
         r#"{"type":"not_decodable","reason":"before_first_rap"}"#,
+    );
+    round_trip(
+        &ApiError::NotDecodable {
+            reason: NotDecodableReason::MissingReference,
+            missing: Some(25),
+        },
+        r#"{"type":"not_decodable","reason":"missing_reference","missing":25}"#,
     );
     round_trip(
         &Reply::<u32>::Deferred {
@@ -358,8 +366,12 @@ fn each_reason_has_its_own_catalogued_message() {
             NotDecodableReason::BrokenLink,
             NotDecodableReason::OutOfRange,
             NotDecodableReason::StartLost,
+            NotDecodableReason::MissingReference,
         ]
-        .map(|reason| ApiError::NotDecodable { reason }),
+        .map(|reason| ApiError::NotDecodable {
+            reason,
+            missing: None,
+        }),
     )
     .collect();
     let distinct: BTreeSet<String> = errors.iter().map(|e| e.message().id).collect();

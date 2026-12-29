@@ -288,7 +288,7 @@ export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no
 /**
  * Raison d'un `ApiError::NotDecodable`.
  */
-export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range" | "start_lost";
+export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range" | "start_lost" | "missing_reference";
 
 /**
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
@@ -309,7 +309,11 @@ export type ApiError = { "type": "no_session" } | { "type": "session_closed", se
  * Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
  * playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
  */
-net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, } | { "type": "manifest", message: MsgRef, };
+net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason,
+/**
+ * `MissingReference` : `pres_idx` de l'image perdue ou abîmée.
+ */
+missing?: number, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, } | { "type": "manifest", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -913,6 +917,39 @@ export type LeadingName = "none" | "skippable" | "decodable";
 export type ParamSetName = "vps" | "sps" | "pps" | "sei" | "aud" | "seq_header" | "seq_ext" | "gop_header";
 
 /**
+ * Pourquoi le nombre d'images perdues ne se déduit pas.
+ */
+export type CountDoubtName = "clock_break" | "variable_rate" | "unequal_durations" | "several_losses";
+
+/**
+ * Nombre d'images perdues que représente une entrée.
+ */
+export type LostCountView = { "type": "one" } | { "type": "about", pictures: number, } | { "type": "unknown", why: CountDoubtName, };
+
+/**
+ * Ce qu'on sait d'une image dont le début est perdu. Ses octets reçus et leur position sont ceux de
+ * [`FrameItem`] (`size`, `offset`, `packet`).
+ */
+export type LostPicture = { why: LostWhyName,
+/**
+ * Images que l'entrée représente.
+ */
+count: LostCountView,
+/**
+ * Paquets perdus, au moins (le compteur de continuité revient à 0 tous les 16) ; absent : inconnu.
+ */
+packets_min?: number, };
+
+/**
+ * Première image perdue ou abîmée dont une image dépend.
+ */
+export type DegradedBy = { pres_idx: number, decode_idx: number,
+/**
+ * Son début est perdu ; faux : elle est abîmée.
+ */
+lost: boolean, };
+
+/**
  * Image d'une fenêtre (vignette).
  */
 export type FrameItem = { pres_idx: number, decode_idx: number, picture: PictureKind, rap: RapName, leading: LeadingName, param_sets: Array<ParamSetName>,
@@ -925,7 +962,7 @@ offset: number,
  */
 packet: number | null,
 /**
- * PTS du flux, 90 kHz.
+ * PTS du flux, 90 kHz ; `None` sans horodatage, ou inconnu (`pts_unknown`).
  */
 pts: number | null,
 /**
@@ -947,7 +984,23 @@ fields: number,
 /**
  * L'image peut être décodée (elle suit le premier RAP et n'en dépend pas d'un absent).
  */
-decodable: boolean, };
+decodable: boolean,
+/**
+ * Le début de l'image est perdu : ce qu'on en sait.
+ */
+lost?: LostPicture,
+/**
+ * Le PTS de l'image perdue n'a pas pu être déduit ; absent : faux.
+ */
+pts_unknown?: boolean,
+/**
+ * DTS déduit (90 kHz) d'une image perdue ; `dts` est alors `None`.
+ */
+dts_estimated?: number,
+/**
+ * Image perdue ou abîmée dont celle-ci dépend.
+ */
+degraded_by?: DegradedBy, };
 
 /**
  * Images du mode `mode` de la piste `video`, en ordre de présentation croissant.
@@ -1138,9 +1191,13 @@ size: number, };
 export type FrameEntryView = { decode_idx: number, pres_idx: number,
 /**
  * Instant de l'index (90 kHz, PTS), clé de l'image ; ES brut : clé interne, jamais un
- * horodatage (`PtsOrderName::Decode`).
+ * horodatage (`PtsOrderName::Decode`). 0, sans objet, si `pts_unknown`.
  */
-time: number, picture: PictureKind, rap: RapName, leading: LeadingName, };
+time: number,
+/**
+ * Image perdue dont le PTS n'a pas pu être déduit ; absent : faux.
+ */
+pts_unknown?: boolean, picture: PictureKind, rap: RapName, leading: LeadingName, };
 
 /**
  * Rapport `num:den` (rapport d'aspect, fréquence d'images).
@@ -2206,9 +2263,14 @@ export type Alignment = { video: number, pres_idx: number,
  */
 order: PtsOrderName,
 /**
- * Instant de l'image dans le repère de l'index (ticks de 90 kHz).
+ * Instant de l'image dans le repère de l'index (ticks de 90 kHz). 0, sans objet, comme `duration`, si
+ * `pts_unknown`.
  */
 time: number, duration: number,
+/**
+ * Image perdue dont le PTS n'a pas pu être déduit ; absent : faux.
+ */
+pts_unknown?: boolean,
 /**
  * L'image porte des sous-titres CEA-608/708.
  */
