@@ -2068,7 +2068,13 @@ fn csv_nal_cpb_of_an_mp4_is_estimated() {
     ] {
         let t = engine(|_| {});
         let (s, video) = open_path(&t, &corpus_file(name));
-        checked(&t, s, video);
+        let v = checked(&t, s, video);
+        for c in v.curves.iter().filter(|c| c.id == CurveName::Cpb) {
+            // La vue le dit comme la colonne, et ne tient pas le débit pour une hypothèse.
+            let nal = c.cpb.is_some_and(|c| !c.vcl);
+            let sizes = (name.ends_with("mp4") && nal && c.available).then_some(true);
+            assert_eq!((c.sizes_estimated, c.estimated), (sizes, false), "{c:?}");
+        }
         let text = exported(&t, s, whole(video), ExportFormat::Csv);
         let (header, rows) = table(&text);
         let cpb: Vec<_> = (0..header.len())

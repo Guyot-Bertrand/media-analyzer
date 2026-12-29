@@ -37,8 +37,8 @@ struct Raised {
     faults: BTreeMap<(u32, String), Sum>,
     /// Messages, tels que le rapport les montre.
     messages: BTreeMap<String, Severity>,
-    /// Règles jugées sur chaque vidéo, sans l'estimation, qui ne juge rien.
-    judged: BTreeMap<u32, BTreeSet<String>>,
+    /// Règles jugées sur chaque vidéo, par chaque analyse, sans l'estimation, qui ne juge rien.
+    judged: BTreeMap<(u32, &'static str), BTreeSet<String>>,
 }
 
 impl Raised {
@@ -65,8 +65,12 @@ fn raised(media: &dyn MediaFile) -> Raised {
             .expect("buffers");
         let failure = buffers.failure(v.id);
         assert!(failure.is_none(), "{failure:?}");
-        let judged = out.judged.entry(v.id).or_default();
-        for run in [first, second] {
+        let start = timing.picture_times(v.id, 0, &|| false).expect("index");
+        let stamped = start.is_some_and(|t| t.pts.is_some() || t.dts.is_some());
+        for (run, pass) in [(first, "timing"), (second, "buffers")] {
+            // Un flux élémentaire n'a aucun horodatage : rien à juger dans son timing.
+            let raw = pass == "timing" && !stamped;
+            let mut judged = BTreeSet::new();
             let (rules, _) = store.rule_results(run, v.id).expect("règles");
             let rules = rules.into_iter().filter(|r| r.judged);
             judged.extend(
@@ -74,6 +78,9 @@ fn raised(media: &dyn MediaFile) -> Raised {
                     .map(|r| r.rule)
                     .filter(|r| *r != "buf-estimated-underflow"),
             );
+            if !raw {
+                out.judged.insert((v.id, pass), judged);
+            }
             for e in store.episodes(run, v.id).expect("épisodes") {
                 if e.rule == "buf-unjudged" {
                     continue;
@@ -226,8 +233,12 @@ fn check(name: &str, found: &Raised) {
     assert_eq!(found.faults, known, "{name}");
     // « Aucun constat » ne vaut que si quelque chose a été jugé.
     assert!(!found.judged.is_empty(), "{name} : aucune vidéo");
-    for (video, rules) in &found.judged {
-        assert!(!rules.is_empty(), "{name} {video} : rien n'est jugé");
+    // Chaque analyse pour elle-même : les règles de l'une ne disent rien de l'autre.
+    for ((video, pass), rules) in &found.judged {
+        assert!(
+            !rules.is_empty(),
+            "{name} {video}, {pass} : rien n'est jugé"
+        );
     }
     let rules: BTreeSet<_> = known.keys().map(|k| k.1.as_str()).collect();
     for (id, severity) in &found.messages {
@@ -239,9 +250,10 @@ fn check(name: &str, found: &Raised) {
 #[covers("BUF.CLEAN.01")]
 #[test]
 #[should_panic(expected = "rien n'est jugé")]
-fn a_file_that_nothing_judges_is_not_clean() {
+fn a_file_whose_buffers_nothing_judges_is_not_clean() {
+    let timing = BTreeSet::from(["tim-dts-not-increasing".to_owned()]);
     let silent = Raised {
-        judged: BTreeMap::from([(1, BTreeSet::new())]),
+        judged: BTreeMap::from([((1, "timing"), timing), ((1, "buffers"), BTreeSet::new())]),
         ..Raised::default()
     };
     check("muet", &silent);

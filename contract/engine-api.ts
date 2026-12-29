@@ -1782,6 +1782,11 @@ cpb?: CpbTest | null,
  */
 faults?: number | null,
 /**
+ * La taille d'origine des images n'est connue qu'à peu près (MP4) : le remplissage de ce CPB est estimé, sans que
+ * ses limites le soient (`estimated`). Absent : elle est exacte.
+ */
+sizes_estimated?: boolean | null,
+/**
  * Hypothèses d'une courbe estimée.
  */
 assumptions?: Assumptions | null, };

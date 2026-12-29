@@ -194,8 +194,9 @@ impl Core {
         let Some(media) = session.media() else {
             return;
         };
-        let options = settings::timing(&self.settings.get());
         let mut d = session.lock();
+        // Lus sous le verrou : deux changements qui se croisent finissent sur les réglages du dernier.
+        let options = settings::timing(&self.settings.get());
         let changed = d.timings.iter().filter(|(_, l)| l.options != options);
         let changed: Vec<_> = changed.map(|(&video, l)| (video, l.audio)).collect();
         for of in changed {
@@ -625,6 +626,7 @@ impl Results {
             max_least: None,
             cpb: None,
             faults: None,
+            sizes_estimated: None,
             assumptions: None,
         }
     }
@@ -721,7 +723,10 @@ pub(crate) fn listed(
             None => asked.or(tracks.first().copied()),
         };
         let options = now.launched.map_or(next, |l| l.options);
-        let mut filled = buffers::Filled::read(store, lane, passed, video)?;
+        let sizes = media
+            .buffers_analysis()
+            .is_some_and(|b| b.sizes_estimated());
+        let mut filled = buffers::Filled::read(store, lane, passed, video, sizes)?;
         curves.append(&mut filled.curves);
         // Un flux élémentaire n'a que l'axe des buffers.
         duration = duration.max(filled.end);

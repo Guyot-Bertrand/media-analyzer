@@ -171,8 +171,8 @@ pub enum TimingReason {
     NoHrd,
     /// HRD déclaré, mais sans les SEI qui le pilotent.
     NoSei,
-    /// VBV sans `vbv_delay` (0xFFFF) pris en route ou après une perte : son contenu est inconnu tant qu'il n'est pas
-    /// plein à coup sûr, et une image qu'il ne porte peut-être pas n'est pas jugée. Jamais « conforme » alors.
+    /// VBV sans `vbv_delay` (0xFFFF), au début du fichier ou après une perte : son contenu est inconnu tant qu'il n'est
+    /// pas plein à coup sûr, et une image qu'il ne porte peut-être pas n'est pas jugée. Jamais « conforme » alors.
     UnknownFill,
     /// Raison que cette version du contrat ne nomme pas.
     Other,
@@ -278,6 +278,11 @@ pub struct CurveInfo {
     #[ts(optional = nullable, type = "number | null")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faults: Option<u64>,
+    /// La taille d'origine des images n'est connue qu'à peu près (MP4) : le remplissage de ce CPB est estimé, sans que
+    /// ses limites le soient (`estimated`). Absent : elle est exacte.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes_estimated: Option<bool>,
     /// Hypothèses d'une courbe estimée.
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

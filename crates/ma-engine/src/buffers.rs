@@ -50,6 +50,14 @@ pub(crate) struct Launched {
     stopped: bool,
 }
 
+impl Launched {
+    /// À refaire quand sa vidéo est choisie de nouveau. Finie juste avant l'arrêt qu'un changement de vidéo lui
+    /// destinait, son résultat reste bon.
+    fn again(&self) -> bool {
+        self.switched && self.r.state != RunState::Complete
+    }
+}
+
 /// Où en est la passe d'une vidéo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Now {
@@ -216,7 +224,7 @@ impl Core {
         media: &Arc<dyn MediaFile>,
         video: u32,
     ) {
-        if d.buffers.get(&video).is_none_or(|l| l.switched) {
+        if d.buffers.get(&video).is_none_or(Launched::again) {
             // Refusée : session fermée, index arrêté, ou format sans analyse ; la vue le dit.
             let _ = self.submit_buffers(session, d, media, video);
         }
@@ -344,7 +352,8 @@ fn rank(i: &CurveInfoRow) -> (u8, Reverse<u64>, Reverse<i128>, bool, u8) {
     )
 }
 
-fn info(i: &CurveInfoRow, done: bool) -> Option<CurveInfo> {
+/// `sizes_estimated` : voir [`ma_open::BuffersAnalysis::sizes_estimated`].
+fn info(i: &CurveInfoRow, done: bool, sizes_estimated: bool) -> Option<CurveInfo> {
     let (id, cpb) = name(i.curve)?;
     let limit = i.limit;
     Some(CurveInfo {
@@ -362,6 +371,8 @@ fn info(i: &CurveInfoRow, done: bool) -> Option<CurveInfo> {
         max_least: limit.filter(|l| l.least < l.most).map(|l| l.least),
         cpb,
         faults: cpb.filter(|_| done && i.stats.is_ok()).map(|_| i.faults),
+        sizes_estimated: (sizes_estimated && i.stats.is_ok() && cpb.is_some_and(|c| !c.vcl))
+            .then_some(true),
         assumptions: limit.and_then(|l| l.assumed).map(|a| Assumptions {
             rate: a.rate,
             size: a.size,
@@ -383,7 +394,14 @@ pub(crate) struct Filled {
 }
 
 impl Filled {
-    pub fn read(store: &Store, lane: ReadLane, now: &Now, video: u32) -> Result<Filled, ApiError> {
+    /// `sizes_estimated` : voir [`ma_open::BuffersAnalysis::sizes_estimated`].
+    pub fn read(
+        store: &Store,
+        lane: ReadLane,
+        now: &Now,
+        video: u32,
+        sizes_estimated: bool,
+    ) -> Result<Filled, ApiError> {
         let Some(run) = now.run() else {
             return Ok(Filled::default());
         };
@@ -394,7 +412,10 @@ impl Filled {
         };
         let (rows, end) = tables((store, lane), now, run, video)?;
         Ok(Filled {
-            curves: rows.iter().filter_map(|i| info(i, now.done())).collect(),
+            curves: rows
+                .iter()
+                .filter_map(|i| info(i, now.done(), sizes_estimated))
+                .collect(),
             results,
             end,
         })
@@ -840,6 +861,25 @@ mod tests {
         assert_eq!(of(&few[0]), (0, 0, 10, 7));
     }
 
+    #[test]
+    fn a_pass_done_before_its_cancel_is_kept() {
+        let of = |switched, state| {
+            let mut r = Reflected::requested(JobId(1), 0);
+            r.state = state;
+            Launched {
+                r,
+                families: Families::default(),
+                stale: false,
+                switched,
+                stopped: false,
+            }
+            .again()
+        };
+        assert!(!of(true, RunState::Complete));
+        assert!(of(true, RunState::Cancelled) && of(true, RunState::Running));
+        assert!(!of(false, RunState::Cancelled));
+    }
+
     /// Un CPB en défaut d'abord, puis le plus rempli.
     #[test]
     fn worst_cpb_test_first() {
@@ -867,7 +907,10 @@ mod tests {
         ];
         rows.sort_by_key(rank);
         // Chaque CPB dit ses propres défauts, une fois la passe finie.
-        let faults = |done| rows.each_ref().map(|r| info(r, done).unwrap().faults);
+        let faults = |done| {
+            rows.each_ref()
+                .map(|r| info(r, done, false).unwrap().faults)
+        };
         assert_eq!(faults(true), [Some(2), Some(0), Some(0), Some(0)]);
         assert_eq!(faults(false), [None; 4]);
         let order = rows.map(|r| name(r.curve).unwrap().1.unwrap());

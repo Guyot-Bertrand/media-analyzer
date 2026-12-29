@@ -3914,26 +3914,10 @@ impl Engine {
             .buffers_now(s, media.as_ref(), what.video)
             .launched
             .is_some();
-        let waits_for_index = {
-            let d = s.lock();
-            if d.index_cancelled || d.index_failed {
-                return Err(ApiError::NotReady {
-                    reason: NotReadyReason::IndexIncomplete,
-                });
-            }
-            !d.index_done
-        };
         let locale = req
             .lang
             .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
-        let spec = JobSpec {
-            session: s.id,
-            kind: JobKind::Export,
-            priority: Priority::Background,
-            file_pass: asked && req.format == ExportFormat::Csv,
-            replaces: None,
-            waits_for_index,
-        };
+        let file_pass = asked && req.format == ExportFormat::Csv;
         let job = export::timing::TimingJob {
             core: Arc::clone(&self.core),
             session: Arc::clone(s),
@@ -3945,6 +3929,22 @@ impl Engine {
             what,
         };
         let hook = self.core.export_point.clone();
+        // Verrou tenu jusqu'à la soumission : l'admission des tâches retenues par l'index ne passe pas entre
+        // les deux.
+        let d = s.lock();
+        if d.index_cancelled || d.index_failed {
+            return Err(ApiError::NotReady {
+                reason: NotReadyReason::IndexIncomplete,
+            });
+        }
+        let spec = JobSpec {
+            session: s.id,
+            kind: JobKind::Export,
+            priority: Priority::Background,
+            file_pass,
+            replaces: None,
+            waits_for_index: !d.index_done,
+        };
         Ok(self.core.sched.submit(spec, move |ctx| {
             export::timing::run(ctx, &job, hook.as_ref())
         }))
