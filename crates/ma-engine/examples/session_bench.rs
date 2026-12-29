@@ -9,7 +9,7 @@
 //!     [--jump-gops <1..4>] [--nav-cache-frames <n>] [--gate-free <Mio>:<ms>] [--no-declared] \
 //!     [--cancel index|transport|syntax|export:<ms>] [--export <n>] [--overhead] \
 //!     [--events 10hz|none] [--nav-worst] [--thumbs] [--index-only] [--passes nav|idle] \
-//!     [--timing <s>] [--auto-wait] [--poll-ms <n>] [--variant <n>] --json <out>
+//!     [--timing <s>] [--auto-wait first|late] [--poll-ms <n>] [--variant <n>] --json <out>
 //! ```
 //!
 //! Le moteur part d'un dossier de réglages temporaire (les réglages de l'utilisateur ne sont ni
@@ -92,8 +92,10 @@
 //!   buffers de la 1re vidéo, sans navigation ni autre passe (durée, débit) ; puis `timing_series`, réponse
 //!   différée comprise : tout le fichier, et 40 fenêtres d'une seconde ; enfin le temps dans EB de l'image qui
 //!   est à `<s>` secondes (`timing_picture`), et de 20 images réparties dans la piste.
-//! - `--auto-wait` (M8f) : ouverture comme dans l'application, onglet Timing ouvert (`timing_view`, `opened`) et
-//!   lancement `Auto` : pour chaque analyse, instants (de l'appel d'`open`) de ses premiers octets lus et de sa fin.
+//! - `--auto-wait first|late` (M8f) : ouverture comme dans l'application, onglet Timing ouvert (`timing_view`,
+//!   `opened`) et lancement `Auto` : pour chaque analyse, instants (de l'appel d'`open`) de ses premiers octets lus
+//!   et de sa fin. `late` : 1re image demandée 100 ms après la fin de l'index seulement ; le mode de décodage n'est
+//!   pas connu plus tôt, et le contrôle vidéo prend le créneau.
 //!
 //! **Accès hors de l'API publique** (crochets `#[doc(hidden)]` déjà présents, hors du chemin
 //! mesuré) : `test_frame_stats` (compteurs du cache, D14), `test_media` (messages écrits pour
@@ -193,7 +195,7 @@ enum Task {
     IndexOnly,
     Passes { nav: bool },
     Timing { at_s: u32 },
-    AutoWait,
+    AutoWait { late: bool },
 }
 
 struct Args {
@@ -344,7 +346,15 @@ fn parse_args() -> Result<Args, String> {
                     at_s: value()?.parse().map_err(|_| "--timing <s> invalide")?,
                 };
             }
-            "--auto-wait" => task = Task::AutoWait,
+            "--auto-wait" => {
+                task = Task::AutoWait {
+                    late: match value()?.as_str() {
+                        "first" => false,
+                        "late" => true,
+                        other => return Err(format!("--auto-wait first|late, pas {other}")),
+                    },
+                };
+            }
             "--passes" => task = parse_passes(&value()?)?,
             "--variant" => {
                 variant = Some(value()?.parse().map_err(|_| "--variant <n> invalide")?);
@@ -1973,11 +1983,22 @@ fn task_timing(args: &Args, at_s: u32) -> Result<Value, String> {
 /// Premiers octets lus d'une analyse, puis son état final et son instant (ms).
 type Progress = (Option<f64>, Option<(String, f64)>);
 
-fn task_auto_wait(args: &Args) -> Result<Value, String> {
+fn task_auto_wait(args: &Args, late: bool) -> Result<Value, String> {
     let bench = start(args, LaunchPolicy::Auto, None)?;
     let reader = Reader::start(Arc::clone(&bench.rx));
-    let o = open(&bench, args, true)?;
+    let o = open(&bench, args, !late)?;
     let e = &*bench.engine;
+    if late {
+        thread::sleep(Duration::from_millis(100));
+        let req = FrameRequest {
+            video: o.video,
+            pres_idx: 0,
+            region: None,
+            out_width: FIRST.w,
+            out_height: FIRST.h,
+        };
+        frame(e, o.sid, req)?;
+    }
     let mut asked = None;
     let mut seen: HashMap<String, Progress> = HashMap::new();
     while o.t0.elapsed() < LONG_WAIT {
@@ -2035,7 +2056,7 @@ fn main() -> ExitCode {
             Task::IndexOnly => task_index_only(&args),
             Task::Passes { nav } => task_passes(&args, nav),
             Task::Timing { at_s } => task_timing(&args, at_s),
-            Task::AutoWait => task_auto_wait(&args),
+            Task::AutoWait { late } => task_auto_wait(&args, late),
         }?;
         if let Some(dir) = args.json.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
