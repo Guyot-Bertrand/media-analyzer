@@ -30,7 +30,9 @@ use ma_conform::{
     TrackContext, Why, Wrapping, fact_of_syntax_rule, judges, knows_profile, rule,
 };
 use ma_core::facts::{FactId, HdrNature, MAX_SEQUENCES, Sequence, VideoFacts};
-use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, ParamKind, RapKind, Severity};
+use ma_core::{
+    Codec, Family, LostWhy, Message, MessageSink, MsgDef, Param, ParamKind, RapKind, Severity,
+};
 use ma_es::StoredParam;
 use ma_store::{MeasuredRow, StoreSink, Verdict};
 
@@ -57,6 +59,10 @@ const NO_FACTS: &str = "no_facts";
 const DAMAGED: &str = "damaged";
 /// des images de la séquence sont dans un segment qui n'est plus joignable ;
 const UNREACHABLE: &str = "segment_unreachable";
+/// des images de la séquence ont perdu leur début ;
+const START_LOST: &str = "start_lost";
+/// la première image commence avant la capture : aucune séquence n'en manque.
+const CAPTURE_START: &str = "capture_start";
 /// la piste est chiffrée : aucune de ses images n'est lue.
 const ENCRYPTED: &str = "encrypted";
 /// profil que les règles ne connaissent pas ([`rule::PROFILE_UNJUDGED`] le dit) : jamais écrite en base,
@@ -611,8 +617,8 @@ impl Conform {
         let opens = (self.next.checked_sub(1)).is_some_and(|n| self.sequences[n].first == idx);
         let resume = std::mem::take(&mut self.resume);
         let discontinuity = read.lost || resume;
-        if (read.lost || (resume && !opens)) && !self.is_said(SKIPPED) && !self.is_said(UNREACHABLE)
-        {
+        let said = [SKIPPED, UNREACHABLE, START_LOST];
+        if (read.lost || (resume && !opens)) && !said.iter().any(|w| self.is_said(w)) {
             self.missed(DAMAGED, sink);
         }
         let au = AuInput {
@@ -665,6 +671,32 @@ impl Conform {
             self.skipped.add(idx, place);
             self.missed(SKIPPED, sink);
         }
+        self.messages(from.place, sink)
+    }
+
+    /// Entrée `idx`, au début perdu pour la raison `why` : ni lue, ni jugée. Celle que coupe le début de la
+    /// capture n'est rien pour les suivantes.
+    pub fn start_lost(
+        &mut self,
+        idx: u32,
+        (place, why): (Place, LostWhy),
+        from: &Origin<'_>,
+        sink: &mut StoreSink,
+    ) -> Result<(), SyntaxError> {
+        if self.closed(idx, place, from, sink)? {
+            return Ok(());
+        }
+        if why == LostWhy::CaptureStart {
+            self.gaps.insert(Gap::whole(CAPTURE_START));
+            return Ok(());
+        }
+        self.turn(idx, from.place, sink)?;
+        self.advance(idx, from.descriptors, from.cancel, sink)?;
+        self.resume = true;
+        if self.next == 0 {
+            self.gaps.insert(Gap::whole(START_LOST));
+        }
+        self.missed(START_LOST, sink);
         self.messages(from.place, sink)
     }
 

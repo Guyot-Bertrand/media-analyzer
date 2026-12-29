@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use ma_bmff::to_90k;
 use ma_conform::Enabled;
-use ma_core::{AuReadError, Cause, Codec, Message, MessageSink, RapKind};
+use ma_core::{AuReadError, Cause, Codec, Integrity, LostWhy, Message, MessageSink, RapKind};
 use ma_es::{AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
@@ -189,6 +189,8 @@ struct Fed {
     read: Option<Read>,
     /// Octets illisibles parce que ce segment n'est plus joignable.
     lost: Option<LostSegment>,
+    /// Le début de l'image est perdu : l'entrée n'est pas lue.
+    start_lost: Option<LostWhy>,
     /// Jeux de paramètres hors de ses octets (MP4).
     sets: Sets,
 }
@@ -668,6 +670,7 @@ impl Target {
             },
             read: None,
             lost: None,
+            start_lost: None,
             sets: Sets::default(),
         };
         let before = state.before.replace((s.offset, s.period));
@@ -802,8 +805,23 @@ fn feed_ts(
         },
         read: None,
         lost: None,
+        start_lost: None,
         sets: Sets::default(),
     };
+    if let Integrity::StartLost(lost) = au.integrity {
+        fed.start_lost = Some(lost.why);
+        // Rien ne précède une image coupée par le début de la capture : elle n'emporte rien.
+        if lost.why != LostWhy::CaptureStart {
+            p.stale = true;
+            (p.unread, p.resumed_at) = (true, None);
+            p.before = Some(Before {
+                start,
+                end: fed.end,
+                damaged: true,
+            });
+        }
+        return Ok(fed);
+    }
     let mut map = EsMap::default();
     match index.read_entry(reader, pid, &au, buf, &mut map) {
         Ok(()) => {}
@@ -933,6 +951,7 @@ fn feed_es(
         place,
         read: keep.then_some(read),
         lost: None,
+        start_lost: None,
         sets: Sets::default(),
     })
 }
@@ -1755,14 +1774,20 @@ impl Walk<'_> {
                 p.check = TrackCheck::new(t, codec);
             }
             let fed = target.feed(&self.reader, p, i, &mut self.buf, stopped)?;
-            match (&mut p.conform, fed.read, fed.lost) {
-                (Some(c), Some(read), _) => {
-                    c.entry(i, &read, (&self.buf, &fed.sets), &from, sink)?;
+            if let Some(why) = fed.start_lost {
+                if let Some(c) = &mut p.conform {
+                    c.start_lost(i, (fed.place, why), &from, sink)?;
                 }
-                (Some(c), None, lost) => c.skip(i, (fed.place, lost), &from, sink)?,
-                (None, None, Some(lost)) => p.unreachable.add(i, fed.place, lost),
-                (None, None, None) if t.of != Carrier::Raw => p.skipped.add(i, fed.place),
-                (None, ..) => {}
+            } else {
+                match (&mut p.conform, fed.read, fed.lost) {
+                    (Some(c), Some(read), _) => {
+                        c.entry(i, &read, (&self.buf, &fed.sets), &from, sink)?;
+                    }
+                    (Some(c), None, lost) => c.skip(i, (fed.place, lost), &from, sink)?,
+                    (None, None, Some(lost)) => p.unreachable.add(i, fed.place, lost),
+                    (None, None, None) if t.of != Carrier::Raw => p.skipped.add(i, fed.place),
+                    (None, ..) => {}
+                }
             }
             p.check.drain(p.conform.as_ref(), sink);
             self.job

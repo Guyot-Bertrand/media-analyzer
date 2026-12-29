@@ -23,6 +23,7 @@ use ma_engine::api::{
 use ma_engine::{Engine, ExportPoint, TestHooks};
 use ma_open::FsResolver;
 use ma_testkit::corpus_file;
+use ma_testkit::cut::{SourcePicture, cut_before, drop_packets, picture_map, split_heads};
 use ma_testkit::http::TestServer;
 use ma_testkit::tstd_mux::{AUDIO_PID, PacketPlan, TestAu, TstdMux, VIDEO_PID, slot_tick};
 use ma_trace::covers;
@@ -992,6 +993,41 @@ fn only_normal_edges_leave_the_green() {
     assert!(v.breaks.iter().any(|b| b.cause == BreakCauseName::Loss));
     let lost = v.unjudged.iter().find(|u| u.why == TimingReason::Loss);
     assert!(lost.is_some_and(|u| !u.edge && u.count > 0), "{v:?}");
+}
+
+/// Une image au début perdu empêche « conforme » ; coupée par le début de la capture, elle est dite et comptée
+/// sans l'empêcher (décision R16 du porteur).
+#[covers("LOST.ANA.01")]
+#[test]
+fn not_green_with_a_lost_picture() {
+    let t = engine(|_| {});
+    let ts = split_heads(
+        &std::fs::read(corpus_file("h264_720p_nob")).unwrap(),
+        VIDEO_PID,
+    );
+    let map = picture_map(&ts, VIDEO_PID);
+    let long = |p: &&SourcePicture| p.packets.len() > 3;
+
+    let (s, video) = open(&t, &ts);
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+
+    let at = map[map.len() / 8..].iter().find(long).unwrap().packets[2];
+    let (s, video) = open(&t, &cut_before(&ts, at));
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+    let mut edge = (v.unjudged.iter()).filter(|u| u.why == TimingReason::CaptureStart);
+    assert!(edge.any(|u| u.edge && u.count == 1), "{:?}", v.unjudged);
+
+    let lost = map[map.len() / 2..].iter().find(long).unwrap();
+    let (s, video) = open(&t, &drop_packets(&ts, &lost.packets[1..=2]));
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::NotApplicable, "{:?}", v.episodes);
+    let lost: Vec<_> = (v.unjudged.iter())
+        .filter(|u| u.why == TimingReason::StartLost)
+        .collect();
+    assert!(!lost.is_empty(), "{:?}", v.unjudged);
+    assert!(lost.iter().all(|u| !u.edge && u.count > 0), "{lost:?}");
 }
 
 /// Mode « trick » : les règles d'arrivée sont sans objet, et ne passent pas pour conformes.

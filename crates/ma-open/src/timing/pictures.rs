@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use ma_core::{Codec, FrameEntry, ParamKind, PictureType, RapKind, Rational, StampFlags};
+use ma_core::{
+    Codec, FrameEntry, Integrity, ParamKind, PictureType, RapKind, Rational, StampFlags,
+    StampSource, UnjudgedWhy,
+};
 use ma_es::{TimingDecl, timing_decl};
 use ma_store::ReadLane;
 use ma_ts::{TsIndex, VideoIndex};
@@ -62,6 +65,10 @@ pub(crate) struct Pic {
     /// Champs codés dans deux access units.
     pub pair: bool,
     pub damaged: bool,
+    /// Son début est perdu, et la cause à dire : elle ne sert de référence à aucun calcul.
+    pub start_lost: Option<UnjudgedWhy>,
+    /// `Unknown` : `pts` n'est qu'une clé de rangement.
+    pub pts_source: StampSource,
     /// `None` hors d'un TS.
     pub stamps: Option<StampFlags>,
     pub period: u32,
@@ -75,9 +82,16 @@ pub(crate) struct Pic {
 }
 
 impl Pic {
+    /// DTS qui peut situer d'autres images.
+    pub(crate) fn sure_dts(&self) -> Option<i64> {
+        self.dts.filter(|_| self.start_lost.is_none())
+    }
+
     /// Le PTS est estimé par l'index, ou celui du second champ, dont le premier n'a rien à lui.
     pub(crate) fn doubt(&self) -> Doubt {
         match self.stamps {
+            // Rien ne se juge d'elle, ni des images proches ([`Cut::Hole`](super::order::Cut)).
+            _ if self.start_lost.is_some() => Doubt::None,
             Some(s) if !s.pts() => Doubt::Estimated,
             Some(s) if self.pair && !s.own_pes() => Doubt::SecondField,
             _ => Doubt::None,
@@ -160,6 +174,11 @@ impl Pictures<'_> {
                         as_fields: au.stamps.as_fields(),
                         pair: au.fields == 2,
                         damaged: au.damaged,
+                        start_lost: match au.integrity {
+                            Integrity::StartLost(l) => Some(UnjudgedWhy::of_lost(l.why)),
+                            Integrity::Whole | Integrity::Damaged => None,
+                        },
+                        pts_source: au.pts_source,
                         stamps: Some(au.stamps),
                         period: 0,
                         gap: false,
@@ -191,6 +210,8 @@ impl Pictures<'_> {
                         as_fields: s.flags & BmffSample::AS_FIELDS != 0,
                         pair: false,
                         damaged: false,
+                        start_lost: None,
+                        pts_source: StampSource::Read,
                         stamps: None,
                         period: s.period,
                         gap: s.after_gap(),
@@ -256,6 +277,18 @@ impl Pictures<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Première image dont le début est reçu ; 0 si aucune ne l'est.
+    pub(crate) fn first_received(&self) -> u32 {
+        let lost = |i: &u32| match *self {
+            Pictures::Ts { index, pid } => index
+                .with_video(pid, |v| v.entry(*i))
+                .flatten()
+                .is_some_and(|e| e.start_lost),
+            Pictures::Bmff { .. } => false,
+        };
+        (0..self.count()).find(|i| !lost(i)).unwrap_or(0)
     }
 
     /// Octet du fichier où commence l'image `idx`.
@@ -339,7 +372,9 @@ impl<'a> Reader<'a> {
             p.dts = p.dts.map(|t| t.saturating_add(self.shift));
             p.common = p.pts;
             p.joined = self.shift;
-            self.last = Some(p.pts);
+            if p.pts_source != StampSource::Unknown {
+                self.last = Some(p.pts);
+            }
         }
         Ok(pics)
     }

@@ -268,13 +268,19 @@ fn splice_never_aligns_a_unit_to_the_wrong_segment() {
         .collect();
     // Écart de multiplexage : 2 s au débit TS médian.
     let skew = idx.ts_rate_bps().unwrap() / 4;
-    let (mut complete, mut near) = (0, 0);
+    let (mut complete, mut near, mut lost) = (0, 0, 0);
     for pres in 0..published(&idx, 0x100) {
         let al = idx.aligned(0x100, pres).unwrap();
         let d = decode_idx(&idx, 0x100, pres);
         let s = segment_of(&segs, d);
         let au = idx.au(0x100, d).unwrap().unwrap();
         let o = au.start.packet_offset;
+        if al.start_lost.is_some() {
+            // Image perdue au raccord, au PTS inconnu : rien ne lui est rattaché.
+            assert!(al.tracks.iter().all(|t| t.units.is_empty()), "image {pres}");
+            lost += 1;
+            continue;
+        }
         for pid in AUDIO {
             let tr = track(&al, u32::from(pid));
             for u in &tr.units {
@@ -304,6 +310,7 @@ fn splice_never_aligns_a_unit_to_the_wrong_segment() {
         }
     }
     assert!(complete > 0 && near > 0, "{complete} {near}");
+    assert_eq!(lost, 1);
 }
 
 /// MPTS : l'image 10 de chaque vidéo n'a que les trames MPEG audio de son propre programme,
@@ -2119,7 +2126,11 @@ fn video_added_by_pmt_update_is_aligned() {
     assert!(published(&idx, TWO) > 100);
     assert!(idx.au(TWO, 0).unwrap().unwrap().start.packet_offset >= at);
     let want = two_videos_audio();
-    for pres in 0..50 {
+    // L'image en cours à l'arrivée de la PMT : son PTS est inconnu, rien ne lui est rattaché.
+    let head = idx.aligned(TWO, 0).unwrap();
+    assert_eq!(head.start_lost, Some(ma_core::LostWhy::BeforePmt));
+    assert!(head.tracks.iter().all(|t| t.units.is_empty()));
+    for pres in 1..50 {
         let al = idx.aligned(TWO, pres).unwrap();
         let d = frame_duration(&idx, TWO, pres);
         assert_eq!(

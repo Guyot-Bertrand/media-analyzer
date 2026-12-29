@@ -501,6 +501,11 @@ function SheetHead({
               <span>{gaps}</span>
             </span>
           )}
+          {latest.unjudged?.some((u) => u.why === "capture_start") === true && (
+            <span className="vsh-count">
+              <span>{t("sheet-capture-start")}</span>
+            </span>
+          )}
           {pending > 0 && (
             <span className="vsh-count">
               <VerdictMark verdict="pending" size={11} />

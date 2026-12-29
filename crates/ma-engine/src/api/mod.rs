@@ -146,11 +146,11 @@ pub use structure::{
 };
 pub use syntax::{
     ActiveParamView, AlignRuleName, AlignStatusName, Alignment, AuUnitView, AudioCodecName,
-    BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, NodeValue, ParamUnitView,
-    PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStats,
-    SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView,
-    TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView,
-    UnitView,
+    BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, LostWhyName, NodeValue,
+    ParamUnitView, PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView,
+    SeqStats, SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView,
+    TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName,
+    UnitTreeView, UnitView,
 };
 pub use timing::{
     Assumptions, AudioChoice, BreakCauseName, BreakView, BuffersRulesView, CadenceSourceName,

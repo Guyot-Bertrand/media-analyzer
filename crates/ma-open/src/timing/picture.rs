@@ -1,6 +1,6 @@
 //! Horodatages et arrivée d'une seule image, pour la montrer : les PCR ne sont lus qu'autour d'elle.
 
-use ma_core::{StampFlags, UnjudgedWhy};
+use ma_core::{StampFlags, StampSource, UnjudgedWhy};
 use ma_store::ReadLane;
 use ma_timing::{ArrivalMap, BreakCause, Reading, margin, to_ticks};
 use ma_ts::{MAX_PCR_PIDS, TsIndex};
@@ -85,11 +85,16 @@ pub(super) fn times(
             out.pts = out.pts.filter(|_| stamps.pts());
             out.dts_derived = out.dts.is_some() && !stamps.dts();
             let first_byte = au.start.skip.saturating_add(4).min(187);
-            arrival(&mut out, (index, pid), (p, first_byte), stopped)?;
+            // Sans PTS lu, une image au début perdu n'a pas d'instant où ramener son arrivée.
+            if p.start_lost.is_none() || p.pts_source == StampSource::Read {
+                arrival(&mut out, (index, pid), (p, first_byte), stopped)?;
+            }
             let low_delay =
                 out.margin.is_some() && Declared::read(pictures, stopped)?.low_delay(idx);
             let access = pictures.first_access(stopped)?.unwrap_or(0);
-            out.why = if low_delay {
+            out.why = if p.start_lost.is_some() {
+                p.start_lost
+            } else if low_delay {
                 Some(UnjudgedWhy::LowDelay)
             } else if stamps.trick() && out.margin.is_some() {
                 Some(UnjudgedWhy::TrickMode)
@@ -221,7 +226,10 @@ fn dts_from(
         stopped()?;
         let to = count.min(from.saturating_add(PAGE));
         let pics = pictures.read(from..to)?;
-        if let Some(p) = pics.iter().find(|p| p.place >= at && p.dts.is_some()) {
+        if let Some(p) = pics
+            .iter()
+            .find(|p| p.place >= at && p.sure_dts().is_some())
+        {
             return Ok(p.dts);
         }
         from = to;

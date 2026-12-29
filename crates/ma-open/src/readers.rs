@@ -856,6 +856,7 @@ impl MediaFile for EsMedia {
             time: entry.pts,
             duration: ES_PTS_STEP,
             captions: au.captions,
+            start_lost: None,
             tracks: Vec::new(),
         })
     }

@@ -53,8 +53,8 @@
 
 use ma_core::facts::{HdrNature, MAX_SEQUENCES, Sequence, Sequences, VideoFacts};
 use ma_core::{
-    AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
-    SeqInfo, SliceGrid, TileGrid,
+    AuReadError, AuSource, Codec, FrameEntry, Integrity, LostWhy, PTS_HZ, ParamKind, PicInfo,
+    PtsOrder, RapKind, Ratio, SeqInfo, SliceGrid, StampSource, TileGrid,
 };
 use ma_es::{
     ActiveIds, AuData, AuSyntax, ContainerHdr, PocWalker, StoredParam, active_ids, au_data,
@@ -115,6 +115,9 @@ pub struct SeqStats {
     pub duration: Option<i64>,
     /// Octets des entrées × 8 / durée, en bit/s.
     pub mean_bps: Option<u64>,
+    /// Entrées au début perdu, comprises dans `frames` et dont les octets reçus comptent dans
+    /// `mean_bps` ; `None` : aucune.
+    pub start_lost: Option<u32>,
 }
 
 /// Données d'une image (DATA.PIC.01).
@@ -405,16 +408,27 @@ impl Source {
         }
     }
 
-    /// Entrées publiées et leurs octets d'ES, lus sous le même verrou de l'index.
-    fn published_bytes(&self) -> (u32, u64) {
+    /// Entrées publiées, leurs octets d'ES, et combien ont leur début perdu, lus sous le même verrou
+    /// de l'index.
+    fn published_bytes(&self) -> (u32, u64, u32) {
+        let whole = |(frames, bytes)| (frames, bytes, 0);
         match self {
             Source::Ts(s) => s
                 .index()
-                .with_video(s.pid(), |v| (v.published(), v.es_bytes()))
-                .unwrap_or((0, 0)),
-            Source::Es(s) => s.index().published_bytes(),
-            Source::Bmff(s) => s.index().published_bytes(s.track()),
+                .with_video(s.pid(), |v| (v.published(), v.es_bytes(), v.start_lost()))
+                .unwrap_or_default(),
+            Source::Es(s) => whole(s.index().published_bytes()),
+            Source::Bmff(s) => whole(s.index().published_bytes(s.track())),
         }
+    }
+
+    /// Entrée dont le PTS n'est qu'une clé interne.
+    fn undated(&self, entry: &FrameEntry) -> Result<bool, StoreError> {
+        let Source::Ts(s) = self else {
+            return Ok(false);
+        };
+        let au = || s.index().au(s.pid(), entry.decode_idx);
+        Ok(entry.start_lost && au()?.is_some_and(|a| a.pts_source == StampSource::Unknown))
     }
 }
 
@@ -488,6 +502,23 @@ impl Placed {
         }
     }
 
+    /// Pourquoi le début de l'entrée est perdu (TS seulement).
+    fn start_lost(&self) -> Option<LostWhy> {
+        match self {
+            Placed::Ts(a) => match a.integrity {
+                Integrity::StartLost(l) => Some(l.why),
+                Integrity::Whole | Integrity::Damaged => None,
+            },
+            Placed::Es(_) | Placed::Bmff(_) => None,
+        }
+    }
+
+    /// La perte a pu emporter ce qui vaut pour les images suivantes : l'image coupée par le début de la
+    /// capture n'en est pas une.
+    fn torn(&self) -> bool {
+        self.damaged() && self.start_lost() != Some(LostWhy::CaptureStart)
+    }
+
     /// Des octets de l'entrée ont été perdus (TS seulement).
     fn damaged(&self) -> bool {
         match self {
@@ -530,6 +561,9 @@ pub struct RatedFacts {
     pub facts: VideoFacts,
     pub quality: FactsQuality,
     pub decode_idx: u32,
+    /// Une image de la séquence a perdu son début, sans que ce soit celui de la capture : `quality` n'est
+    /// jamais `Sure`.
+    pub start_lost: bool,
 }
 
 /// Faits d'une séquence, selon ce que les pertes ont laissé d'elle ([`SyntaxAccess::facts_of`]).
@@ -1199,14 +1233,14 @@ impl SyntaxAccess {
     /// nombre d'entrées et octets d'ES lus sous le même verrou de l'index, qui tient leur total.
     /// Seule la fréquence d'images est cherchée, dans au plus 16 entrées validées, jusqu'à ce
     /// qu'elle soit fixée (voir `frame_rate`) ; avant, la durée d'un ES brut est absente. Durée :
-    /// TS, dernier PTS de l'index − premier + une durée d'image (de la fréquence d'images, sinon
-    /// l'écart moyen) ; ES brut, `frames` / cadence des images codées.
+    /// TS, dernier PTS de l'index − premier (hors images au PTS inconnu) + une durée d'image (de la
+    /// fréquence d'images, sinon l'écart moyen) ; ES brut, `frames` / cadence des images codées.
     ///
     /// # Errors
     /// `Read` (lecture d'une AU), `Store`.
     pub fn stats(&self) -> Result<SeqStats, SyntaxError> {
         let src = self.source.au();
-        let (frames, bytes) = self.source.published_bytes();
+        let (frames, bytes, start_lost) = self.source.published_bytes();
         // Sonde hors du verrou (jusqu'à 16 AU et 16 lectures en base) : deux appels concurrents
         // peuvent sonder tous deux, aucun n'attend l'autre ; la 1re valeur fixée reste.
         let known = *lock(&self.rate);
@@ -1234,16 +1268,21 @@ impl SyntaxAccess {
         let duration = match src.pts_order() {
             _ if frames == 0 => None,
             PtsOrder::Presentation => {
-                let pts = |p: u32| {
-                    src.decode_idx_of(p)
-                        .and_then(|d| src.entry(d))
-                        .map(|e| e.pts)
+                let dated = |ranks: &mut dyn Iterator<Item = u32>| {
+                    for p in ranks.take(STATS_PROBE as usize) {
+                        let Some(e) = src.decode_idx_of(p).and_then(|d| src.entry(d)) else {
+                            break;
+                        };
+                        if !self.source.undated(&e)? {
+                            return Ok(Some((p, e.pts)));
+                        }
+                    }
+                    Ok::<_, SyntaxError>(None)
                 };
-                match (pts(0), pts(frames - 1)) {
-                    (Some(first), Some(last)) => {
+                match (dated(&mut (0..frames))?, dated(&mut (0..frames).rev())?) {
+                    (Some((i, first)), Some((j, last))) => {
                         let span = last - first;
-                        let one =
-                            tick(1).or_else(|| (frames > 1).then(|| span / i64::from(frames - 1)));
+                        let one = tick(1).or_else(|| (j > i).then(|| span / i64::from(j - i)));
                         one.map(|f| span + f)
                     }
                     _ => None,
@@ -1259,6 +1298,7 @@ impl SyntaxAccess {
             frames,
             duration,
             mean_bps,
+            start_lost: Some(start_lost).filter(|&n| n > 0),
         })
     }
 
@@ -1459,8 +1499,23 @@ impl SyntaxAccess {
     ) -> Result<Option<RatedFacts>, SyntaxError> {
         let sequences = self.sequences(cancel)?;
         let s = sequences.list.get(seq as usize).copied();
-        let (read, decode_idx) = self.read_facts(&s.ok_or(SyntaxError::UnknownFrame)?, cancel)?;
+        let s = s.ok_or(SyntaxError::UnknownFrame)?;
+        let (read, decode_idx) = self.read_facts(&s, cancel)?;
+        let mut start_lost = false;
+        // Un flux sans perte n'a rien à parcourir.
+        if self.source.published_bytes().2 > 0 {
+            for i in s.first..=s.last {
+                if cancel() {
+                    return Err(SyntaxError::Cancelled);
+                }
+                if self.lost_since(i)? {
+                    start_lost = true;
+                    break;
+                }
+            }
+        }
         let (facts, quality) = match read {
+            SequenceFacts::Sure(f) if start_lost => (f, FactsQuality::Partial),
             SequenceFacts::Sure(f) => (f, FactsQuality::Sure),
             SequenceFacts::Partial(f) => (f, FactsQuality::Partial),
             SequenceFacts::Doubtful(f) => (f, FactsQuality::Doubtful),
@@ -1470,7 +1525,14 @@ impl SyntaxAccess {
             facts,
             quality,
             decode_idx,
+            start_lost,
         }))
+    }
+
+    /// L'entrée `i` a perdu son début, et ce n'est pas celui de la capture.
+    fn lost_since(&self, i: u32) -> Result<bool, SyntaxError> {
+        let lost = self.entry(i).is_some_and(|e| e.start_lost);
+        Ok(lost && self.place(&mut Place::new(i))?.torn())
     }
 
     /// Faits de la séquence `s`, et ce qu'ils valent ([`SequenceFacts`]).
@@ -1510,7 +1572,10 @@ impl SyntaxAccess {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
-            let rap = self.entry(i).map_or(RapKind::None, |e| e.rap);
+            let entry = self.entry(i);
+            // Un point d'accès perdu n'est plus un point d'accès : il a pu porter les métadonnées.
+            whole = whole && !self.lost_since(i)?;
+            let rap = entry.map_or(RapKind::None, |e| e.rap);
             if rap == RapKind::None {
                 continue;
             }
@@ -1518,7 +1583,7 @@ impl SyntaxAccess {
                 if cancel() {
                     return Err(SyntaxError::Cancelled);
                 }
-                torn = self.place(&mut Place::new(unseen))?.damaged();
+                torn = self.place(&mut Place::new(unseen))?.torn();
                 unseen += 1;
             }
             unseen = i + 1;
@@ -1557,7 +1622,12 @@ impl SyntaxAccess {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
-            torn |= self.place(&mut Place::new(i))?.damaged();
+            let mut at = Place::new(i);
+            let placed = self.place(&mut at)?;
+            torn |= placed.torn();
+            if placed.start_lost().is_some() {
+                continue;
+            }
             if let Some(f) = self.facts_at(i, cancel)? {
                 let read = if torn {
                     SequenceFacts::Doubtful(f)

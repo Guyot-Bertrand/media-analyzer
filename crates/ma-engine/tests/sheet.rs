@@ -16,6 +16,8 @@ use ma_engine::api::{
     SheetFacts, SheetRow, SheetTheme, SheetValue, UnjudgedReason, Verdict, VideoSheet,
 };
 use ma_engine::{Engine, TestHooks};
+use ma_testkit::cut::{SourcePicture, cut_before, drop_packets, picture_map, split_heads};
+use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_testkit::{all, corpus_file, ffmpeg_es, ffmpeg_outputs};
 use ma_trace::covers;
 
@@ -115,6 +117,44 @@ fn wait_pass(t: &Engine, s: SessionId, video: u32, state: PassState) -> VideoShe
         assert!(Instant::now() < deadline, "{:?}", sheet.pass);
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Une image au début perdu rend la fiche moins sûre, et la fiche dit pourquoi ; coupée par le début de la
+/// capture, elle est dite et n'empêche rien (décision R16 du porteur).
+#[covers("LOST.ANA.01")]
+#[test]
+fn not_green_with_a_lost_picture() {
+    let t = on_demand();
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(corpus_file("h264_720p_nob")).unwrap();
+    let ts = split_heads(&bytes, VIDEO_PID);
+    let map = picture_map(&ts, VIDEO_PID);
+    let sheet = |name: &str, ts: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, ts).unwrap();
+        let (s, video) = open(&t, &path);
+        check(&t, s);
+        wait_pass(&t, s, video, PassState::Done)
+    };
+    let ok = |s: &VideoSheet| s.rows.iter().filter(|r| r.verdict == Verdict::Ok).count();
+    let has = |s: &VideoSheet, why| s.unjudged.iter().flatten().any(|u| u.why == why);
+    let long = |p: &&SourcePicture| p.packets.len() > 3;
+
+    let intact = sheet("intact.ts", &ts);
+    let at = map[map.len() / 8..].iter().find(long).unwrap().packets[2];
+    let started = sheet("started.ts", &cut_before(&ts, at));
+    assert!(has(&started, UnjudgedReason::CaptureStart), "{started:#?}");
+    assert!(!has(&started, UnjudgedReason::StartLost));
+    assert_eq!(ok(&started), ok(&intact), "{started:#?}");
+
+    let lost = map[map.len() / 2..].iter().find(long).unwrap();
+    let lost = sheet("lost.ts", &drop_packets(&ts, &lost.packets[1..=2]));
+    assert!(has(&lost, UnjudgedReason::StartLost), "{lost:#?}");
+    assert!(ok(&lost) < ok(&intact), "{lost:#?}");
+    let level = row(&lost, FactName::Level);
+    assert_eq!(level.verdict, Verdict::NotApplicable);
+    let said = |u: &ma_engine::api::UnjudgedRule| u.why == UnjudgedReason::StartLost && u.partial;
+    assert!(level.unjudged.iter().any(said), "{level:#?}");
 }
 
 /// Lignes attendues en faute, par fichier fautif.

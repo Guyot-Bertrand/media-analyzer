@@ -3175,6 +3175,10 @@ sheet-why-no-facts = no readable picture
 sheet-why-no-facts-long = No picture of the sequence could be interpreted.
 sheet-why-damaged = loss in the stream
 sheet-why-damaged-long = Packets were lost in the sequence: the affected pictures are not judged.
+sheet-why-start-lost = start of a picture lost
+sheet-why-start-lost-long = Pictures of the sequence have lost their start: they are neither read nor judged, and parameters may have been lost with them.
+sheet-why-capture-start = first picture cut by the start of the capture
+sheet-why-capture-start-long = The capture starts in the middle of the first picture, which is not judged. This is normal, and does not affect the verdict.
 sheet-why-segment-unreachable = unreachable segment
 sheet-why-segment-unreachable-long = A remote segment could not be read.
 sheet-why-encrypted = encrypted video
@@ -3319,6 +3323,7 @@ sheet-gaps = { $n ->
    *[other] { $n } rules not judged
 } ({ $why })
 sheet-gaps-some = video not judged in full ({ $why })
+sheet-capture-start = 1 picture not judged, no effect on the verdict: first picture, cut by the start of the capture
 sheet-raw-container = declared by the container
 sheet-reopen = Open the file again
 sheet-reopen-tip = Opens the file again and indexes it: its analyses start over
@@ -3475,6 +3480,8 @@ timing-why-maybe-still = a picture may be a still picture, allowed 60 s in the b
 timing-why-no-hrd = the stream declares no HRD, which is not an error
 timing-why-no-sei = the stream declares a HRD, but not the SEI that give its times
 timing-why-unknown-fill = the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full
+timing-why-start-lost = the start of the picture is lost: it is not judged, and is not used to judge the others
+timing-why-capture-start = first picture, cut by the start of the capture: nothing is missing from the stream
 timing-why-other = reason this version cannot name
 timing-break-tip = { $cause }, at { $at }. The curves stop and start again: nothing joins them.
 timing-cut = No curve at this zoom: every point holds a break, and drawing it would join two unrelated parts.

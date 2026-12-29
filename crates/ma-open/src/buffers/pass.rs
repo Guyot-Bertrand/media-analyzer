@@ -526,12 +526,12 @@ impl Job<'_> {
                     }
                     let dts = axis
                         .shift()
-                        .zip(p.dts.filter(|_| p.doubt() == Doubt::None))
+                        .zip(p.sure_dts().filter(|_| p.doubt() == Doubt::None))
                         .map(|(shift, dts)| (dts, to_ticks(dts, p.time_base) + shift));
                     let shot = Shot {
                         at,
                         bytes: match got {
-                            Got::Whole(bytes) => bytes,
+                            Got::Whole(bytes) if p.start_lost.is_none() => bytes,
                             _ => (0, 0),
                         },
                         dts,
@@ -554,7 +554,12 @@ impl Job<'_> {
                     });
                     let batch = std::mem::take(&mut packets.batch);
                     let unit = Unit {
-                        bytes: &packets.es,
+                        // D'une image au début perdu, ni octets ni taille.
+                        bytes: if p.start_lost.is_none() {
+                            &packets.es
+                        } else {
+                            &[]
+                        },
                         last: p.idx + 1 == count,
                         managed: shot.pmt,
                         joined,
@@ -791,6 +796,7 @@ impl Job<'_> {
                     at,
                     bytes: &buf,
                     slack: 0,
+                    start_lost: None,
                     damaged: big.then_some(UnjudgedWhy::Unreadable.into()),
                     broken: lost.then_some(UnjudgedWhy::Loss.into()),
                     rebased: false,
@@ -916,6 +922,7 @@ fn unit<'a>(
         at,
         bytes: &[],
         slack: 0,
+        start_lost: p.start_lost,
         damaged: damaged.map(Reason::from),
         broken: broken.map(Reason::from),
         rebased: step.entered && p.idx > 0,

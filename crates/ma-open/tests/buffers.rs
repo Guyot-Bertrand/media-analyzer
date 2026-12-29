@@ -21,6 +21,7 @@ use ma_store::{
     Workspace,
 };
 use ma_testkit::bmff::{Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples};
+use ma_testkit::cut::cut_before;
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use ma_testkit::tstd_mux::{PCR_PID, PMT_PID, TestAu, TstdMux, VIDEO_PID};
@@ -504,7 +505,16 @@ fn a_capture_cut_at_both_ends_stays_green() {
         let pid = |n: usize| u16::from_be_bytes([bytes[n * 188 + 1], bytes[n * 188 + 2]]) & 0x1FFF;
         let last = (0..count).rev().find(|&n| pid(n) == VIDEO_PID).unwrap();
         for from in [count / 7, count / 5] {
-            let media = open("t.ts", &bytes[from * 188..last * 188]);
+            // Sans table avant la première image, sa perte n'est plus un bord : elle empêche « conforme ».
+            let raw = open("raw.ts", &bytes[from * 188..last * 188]);
+            let s = analysed(raw.media.as_ref(), VIDEO);
+            assert_eq!(s.faults(), [""; 0], "{name} {from}");
+            let real = s.unjudged.iter().filter(|u| !u.edge);
+            let real: Vec<_> = real.map(|u| (u.why.as_str(), u.count)).collect();
+            assert!(real.iter().all(|&u| u == ("start-lost", 1)), "{real:?}");
+
+            let cut = cut_before(&bytes[..last * 188], from as u64);
+            let media = open("t.ts", &cut);
             let s = analysed(media.media.as_ref(), VIDEO);
             assert_eq!(s.faults(), [""; 0], "{name} {from}");
             for rule in rules.iter().chain(&["buf-tb-overflow", "buf-eb-underflow"]) {

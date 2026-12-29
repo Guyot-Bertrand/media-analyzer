@@ -75,6 +75,7 @@ pub(super) fn aligned(
         seg: s.period,
         offset: s.offset,
         captions: s.captions(),
+        start_lost: None,
     };
     let mut al = ma_align::align(
         index.store(),

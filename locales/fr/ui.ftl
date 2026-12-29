@@ -3175,6 +3175,10 @@ sheet-why-no-facts = aucune image lisible
 sheet-why-no-facts-long = Aucune image de la séquence n'a pu être interprétée.
 sheet-why-damaged = perte dans le flux
 sheet-why-damaged-long = Des paquets ont été perdus dans la séquence : les images touchées ne sont pas jugées.
+sheet-why-start-lost = début d'image perdu
+sheet-why-start-lost-long = Des images de la séquence ont perdu leur début : elles ne sont ni lues, ni jugées, et des paramètres ont pu être perdus avec elles.
+sheet-why-capture-start = première image coupée par le début de la capture
+sheet-why-capture-start-long = La capture commence au milieu de la première image : elle n'est pas jugée. C'est normal, et sans effet sur le verdict.
 sheet-why-segment-unreachable = segment injoignable
 sheet-why-segment-unreachable-long = Un segment distant n'a pas pu être lu.
 sheet-why-encrypted = vidéo chiffrée
@@ -3322,6 +3326,7 @@ sheet-gaps = { $n ->
    *[other] { $n } règles non jugées
 } ({ $why })
 sheet-gaps-some = vidéo non jugée en entier ({ $why })
+sheet-capture-start = 1 image non jugée, sans effet sur le verdict : première image, coupée par le début de la capture
 sheet-raw-container = déclaré par le conteneur
 sheet-reopen = Rouvrir le fichier
 sheet-reopen-tip = Ouvre de nouveau le fichier et l'indexe : ses analyses repartent de zéro
@@ -3478,6 +3483,8 @@ timing-why-maybe-still = une image est peut-être fixe, avec droit à 60 s dans 
 timing-why-no-hrd = le flux ne déclare pas de HRD, ce qui n'est pas une erreur
 timing-why-no-sei = le flux déclare un HRD, mais pas les SEI qui en donnent les instants
 timing-why-unknown-fill = le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr
+timing-why-start-lost = le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
+timing-why-capture-start = première image, coupée par le début de la capture : rien ne manque au flux
 timing-why-other = raison que cette version ne sait pas nommer
 timing-break-tip = { $cause }, à { $at }. Les courbes s'arrêtent et repartent : rien ne les relie.
 timing-cut = Aucune courbe à ce zoom : chaque point contient une rupture, et le tracer relierait deux parties sans rapport.

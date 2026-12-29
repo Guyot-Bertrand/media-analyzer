@@ -1668,6 +1668,8 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
     [mixed-delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres
     [removal-late] en faible délai, une image est retirée du VBV plus tard que prévu, et les instants suivants ne sont plus sûrs
     [unknown-fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr : l'image n'y est peut-être pas entière
+    [start-lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
+    [capture-start] première image, coupée par le début de la capture : rien ne manque au flux
     [before-access] le flux commence avant le premier point d'accès : ces images ne peuvent pas être décodées seules
     [access-late] le premier point d'accès vient plus de 10 s après le début du flux
     [before-pcr] le premier PCR n'est pas encore arrivé : l'heure d'arrivée des paquets est inconnue
@@ -1845,5 +1847,7 @@ export-timing-why = { $reason ->
     [no_hrd] le flux ne déclare pas de HRD, ce qui n'est pas une erreur
     [no_sei] le flux déclare un HRD, mais pas les SEI qui en donnent les instants
     [unknown_fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr
+    [start_lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
+    [capture_start] première image, coupée par le début de la capture : rien ne manque au flux
    *[other] raison que cette version ne sait pas nommer
 }

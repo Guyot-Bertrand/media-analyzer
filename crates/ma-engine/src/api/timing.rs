@@ -174,6 +174,10 @@ pub enum TimingReason {
     /// VBV sans `vbv_delay` (0xFFFF), au début du fichier ou après une perte : son contenu est inconnu tant qu'il n'est
     /// pas plein à coup sûr, et une image qu'il ne porte peut-être pas n'est pas jugée. Jamais « conforme » alors.
     UnknownFill,
+    /// Le début de l'image est perdu : elle n'est ni jugée, ni prise pour référence.
+    StartLost,
+    /// Première image, coupée par le début de la capture : bord normal.
+    CaptureStart,
     /// Raison que cette version du contrat ne nomme pas.
     Other,
 }

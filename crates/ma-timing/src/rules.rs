@@ -178,7 +178,16 @@ impl TimingRules {
             self.pts_missing(au, stamps, &at, out);
         }
         self.started = true;
-        if matches!(au.unjudged, Some(UnjudgedWhy::Loss | UnjudgedWhy::Damaged)) {
+        let lossy = matches!(
+            au.unjudged,
+            Some(
+                UnjudgedWhy::Loss
+                    | UnjudgedWhy::Damaged
+                    | UnjudgedWhy::StartLost
+                    | UnjudgedWhy::CaptureStart
+            )
+        );
+        if lossy {
             self.after_loss = true;
         } else if au.stamps.is_none_or(StampFlags::own_pes) {
             self.after_loss = false;

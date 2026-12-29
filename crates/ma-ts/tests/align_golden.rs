@@ -166,3 +166,41 @@ fn alignment_identical_after_core_extraction() {
     assert!(diff.is_empty(), "empreintes différentes : {diff:#?}");
     assert_eq!(want.len(), got.len(), "nombre d'images");
 }
+
+/// La même jonction que `ts_tracks_splice`, compteurs de la vidéo non recalés : l'index ajoute l'image
+/// perdue, sans unité et avec sa raison ; les autres gardent leur empreinte d'avant l'extraction.
+#[ma_trace::covers("LOST.ANA.01")]
+#[test]
+fn splice_with_a_loss_adds_only_the_lost_picture() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let idx = indexed(&[one.clone(), one].concat(), None);
+    let mut got: Vec<_> = (0..)
+        .map_while(|pres| idx.aligned(0x100, pres).ok())
+        .collect();
+    let lost: Vec<usize> = (0..got.len())
+        .filter(|&i| got[i].start_lost.is_some())
+        .collect();
+    let [at] = lost[..] else {
+        panic!("images perdues : {lost:?}");
+    };
+    let added = got.remove(at);
+    assert_ne!(added.tracks, []);
+    assert!(added.tracks.iter().all(|t| t.units.is_empty()));
+    let want = std::fs::read_to_string(fixture()).unwrap();
+    let want = want
+        .lines()
+        .filter_map(|l| l.strip_prefix("ts_tracks_splice\tcomplete\t0x100\t"))
+        .map(|l| l.split('\t').nth(1).unwrap());
+    // La fixture finit par l'image d'après la dernière, non publiée.
+    let mut compared = 0;
+    for ((i, al), want) in (0u32..).zip(&mut got).zip(want) {
+        al.pres_idx = i;
+        let print = format!(
+            "{:016x}",
+            fnv1a(&format!("{:?}", Ok::<_, ma_ts::AlignError>(&*al)))
+        );
+        assert_eq!(print, want, "image {i} : {al:?}");
+        compared += 1;
+    }
+    assert_eq!((compared, at), (got.len(), 100));
+}

@@ -6,9 +6,9 @@
 use ma_core::IndicatorState;
 use ma_core::{
     AlignRule, AlignStatus, Alignment as CoreAlignment, AuReadError, AudioCodec, BlockRun, Chroma,
-    Codec, FrameEntry, Interp, Label, Leading, Message, Param, ParamKind, PicInfo, PicStructure,
-    PictureType, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape,
-    TileGrid, TimeKind, Timecode, TrackKind, TrackUnits, Unit, UnitKind,
+    Codec, FrameEntry, Interp, Label, Leading, LostWhy, Message, Param, ParamKind, PicInfo,
+    PicStructure, PictureType, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceGrid,
+    SliceShape, TileGrid, TimeKind, Timecode, TrackKind, TrackUnits, Unit, UnitKind,
 };
 use ma_decode::{
     ColorMatrix, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, FrameError, NotDecodable,
@@ -27,13 +27,13 @@ use crate::api::{
     AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, ArrivalSource,
     AudioCodecName, BlockRunView, ChromaName, CodecName, ColorMatrixName, DecodeModeName,
     DecodeNotice, FormatChoice, FrameEntryView, FrameIndex, FrameRef, IndicatorRow,
-    IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef, NetErrorName, NetFailure,
-    NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView,
-    PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName,
-    PtsOrderName, RapName, RatioView, RequestField, RootInfo, RunState, ScanName, SeqInfoView,
-    SeqStats, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName, SummaryRow,
-    TileGridView, TimeKindName, TimecodeView, TrIndicatorCode, TrackKindName, TrackUnitsView,
-    UnitKindName, UnitView, UnsupportedReason,
+    IndicatorStateName, InterpView, IoKind, LeadingName, LostWhyName, MsgRef, NetErrorName,
+    NetFailure, NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue,
+    PcrInfoRowView, PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView,
+    PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField, RootInfo, RunState, ScanName,
+    SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName,
+    SummaryRow, TileGridView, TimeKindName, TimecodeView, TrIndicatorCode, TrackKindName,
+    TrackUnitsView, UnitKindName, UnitView, UnsupportedReason,
 };
 use crate::messages;
 
@@ -496,6 +496,7 @@ pub(crate) fn seq_stats(video: u32, s: ma_open::SeqStats) -> SeqStats {
         published: s.frames,
         duration: s.duration,
         mean_bps: s.mean_bps,
+        start_lost: s.start_lost,
     }
 }
 
@@ -611,6 +612,16 @@ fn track_units(t: &TrackUnits) -> TrackUnitsView {
     }
 }
 
+pub(crate) fn lost_why(why: LostWhy) -> LostWhyName {
+    match why {
+        LostWhy::SliceStart => LostWhyName::SliceStart,
+        LostWhy::PesStart => LostWhyName::PesStart,
+        LostWhy::Nothing => LostWhyName::Nothing,
+        LostWhy::CaptureStart => LostWhyName::CaptureStart,
+        LostWhy::BeforePmt => LostWhyName::BeforePmt,
+    }
+}
+
 /// Alignement de l'image `pres_idx` de la piste `video` (le PID de la vidéo n'est pas repris :
 /// la piste du moteur le désigne).
 pub(crate) fn alignment(a: &CoreAlignment, video: u32) -> Alignment {
@@ -621,6 +632,7 @@ pub(crate) fn alignment(a: &CoreAlignment, video: u32) -> Alignment {
         time: a.time,
         duration: a.duration,
         captions: a.captions,
+        start_lost: a.start_lost.map(lost_why),
         tracks: a.tracks.iter().map(track_units).collect(),
     }
 }
@@ -1460,6 +1472,7 @@ mod tests {
             time: 3_600,
             duration: 3_600,
             captions: true,
+            start_lost: Some(LostWhy::PesStart),
             tracks: vec![
                 track(
                     TrackKind::Audio(Some(AudioCodec::Eac3)),
@@ -1500,6 +1513,7 @@ mod tests {
             v.tracks[2].status,
             AlignStatusName::NearDiscontinuity { unaligned: 3 }
         );
+        assert_eq!(v.start_lost, Some(LostWhyName::PesStart));
         assert_eq!(v.tracks[1].status, AlignStatusName::Partial);
         assert!(v.tracks.iter().all(|t| t.unit == UnitKindName::Section));
         let u = v.tracks[0].units[0];

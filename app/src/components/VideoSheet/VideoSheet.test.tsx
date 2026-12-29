@@ -787,6 +787,17 @@ describe("final review of the milestone", () => {
     expect(summary()).toContain("10 règles non jugées (perte dans le flux)");
   });
 
+  test("the picture cut by the start of the capture is said, and is not a missed check; a lost start is one", async () => {
+    covers("LOST.ANA.01");
+    const of = (why: UnjudgedReason) => (): Sheet => ({ ...sheetHdr10(), errors: 0, warnings: 0, unjudged: [{ rule: null, why, partial: false }] });
+    const view = await show(engine(of("capture_start")));
+    expect(summary()).toContain("1 image non jugée, sans effet sur le verdict : première image, coupée par le début de la capture");
+    expect(summary()).not.toContain("en entier");
+    view.unmount();
+    await show(engine(of("start_lost")));
+    expect(summary()).toContain("vidéo non jugée en entier (début d'image perdu)");
+  });
+
   test("rules turned off by the user are not a missed check", async () => {
     covers("SHEET.VERDICT.01");
     await show(engine(() => {

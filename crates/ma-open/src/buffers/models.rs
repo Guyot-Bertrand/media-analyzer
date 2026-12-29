@@ -36,6 +36,8 @@ pub(super) struct Unit<'a> {
     pub bytes: &'a [u8],
     /// De combien `bytes` peut se tromper sur la taille d'origine, en octets.
     pub slack: u64,
+    /// Son début est perdu : `bytes` est vide, et rien ici ne vient d'elle.
+    pub start_lost: Option<UnjudgedWhy>,
     /// Ses octets ne sont pas là, ou pas tous.
     pub damaged: Option<Reason>,
     /// Des images manquent devant elle.
@@ -279,6 +281,14 @@ impl Models {
     pub(super) fn unit(&mut self, u: &Unit<'_>, out: &mut Out) -> Digest {
         let at = u.at;
         self.in_band |= !self.in_band && has_sets(self.codec, u.bytes);
+        if let Some(why) = u.start_lost {
+            // Avant le premier point d'accès, ou coupée par le début de la capture : rien n'a commencé.
+            if u.before.is_none() && why != UnjudgedWhy::CaptureStart {
+                self.lose(why.into(), at, out);
+            }
+            self.leave(why.into(), at, out);
+            return Err(why.into());
+        }
         if let Some(why) = u.before {
             self.absorb(u.bytes);
             self.leave(why.into(), at, out);

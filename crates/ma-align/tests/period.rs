@@ -81,6 +81,7 @@ fn image(seg: u32, time: i64) -> FrameSpan {
         seg,
         offset: 0,
         captions: false,
+        start_lost: None,
     }
 }
 

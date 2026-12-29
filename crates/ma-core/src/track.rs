@@ -1,7 +1,7 @@
 //! Pistes autres que la vidéo par défaut et leurs unités horodatées (spec M2b §3.2, §10.3,
 //! §10.5) : nature de la piste, unités, repère temporel, règle et résultat de l'alignement.
 
-use crate::PtsOrder;
+use crate::{LostWhy, PtsOrder};
 
 /// Codec audio reconnu par le découpeur de trames (`ma-es`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -272,7 +272,9 @@ pub struct TrackUnits {
 }
 
 /// « Une image et tout ce qui l'accompagne » : unités des autres pistes du programme.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` n'écrit `start_lost` que s'il est présent : des tests prennent l'empreinte des autres.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Alignment {
     /// Identifiant de la piste vidéo : PID d'un TS, `track_ID` d'un MP4.
     pub video_pid: u32,
@@ -287,5 +289,24 @@ pub struct Alignment {
     pub duration: i64,
     /// L'image porte des sous-titres CEA-608/708.
     pub captions: bool,
+    /// Le début de l'image est perdu, son instant n'est pas lu : aucune unité ne lui est rattachée
+    /// (pistes `Partial`, sans unité), et pourquoi le début manque.
+    pub start_lost: Option<LostWhy>,
     pub tracks: Vec<TrackUnits>,
+}
+
+impl std::fmt::Debug for Alignment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Alignment");
+        d.field("video_pid", &self.video_pid)
+            .field("pres_idx", &self.pres_idx)
+            .field("order", &self.order)
+            .field("time", &self.time)
+            .field("duration", &self.duration)
+            .field("captions", &self.captions);
+        if let Some(why) = &self.start_lost {
+            d.field("start_lost", why);
+        }
+        d.field("tracks", &self.tracks).finish()
+    }
 }

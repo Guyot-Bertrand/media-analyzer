@@ -554,6 +554,7 @@ fn events_never_cross_period() {
             seg: period,
             offset: 0,
             captions: false,
+            start_lost: None,
         };
         let a = ma_align::align(&s, &frame, &tracks, &PeriodPicker, &cache, true).unwrap();
         let units: Vec<Unit> = a.tracks.iter().flat_map(|t| t.units.clone()).collect();
