@@ -27,6 +27,7 @@ ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
 ts-capture-starts-mid-picture = La vidéo du PID { $pid } commence au milieu d'une image : { $why ->
         [before_pmt] le début de cette image est arrivé avant la table (PMT) qui déclare la vidéo
+        [pes_start] des paquets perdus ou illisibles la précèdent, et le début de cette image a pu en faire partie
        *[capture_start] le début de cette image est avant le début du fichier
     }. Il en reste { $bytes ->
         [one] { $bytes } octet
@@ -36,8 +37,8 @@ ts-capture-starts-mid-picture = La vidéo du PID { $pid } commence au milieu d'
        *[other] { $packets } paquets
     }.
 ts-pictures-before-pmt = { $pictures ->
-        [one] { $pictures } image reçue
-       *[other] { $pictures } images reçues
+        [one] { $pictures } début de PES reçu
+       *[other] { $pictures } débuts de PES reçus
     } sur le PID { $pid } ({ $packets ->
         [one] { $packets } paquet
        *[other] { $packets } paquets
@@ -49,7 +50,7 @@ ts-picture-missing = Paquets perdus sur le PID { $pid } : { $count ->
 ts-picture-missing-about = Longue perte sur le PID { $pid } : environ { $count } images manquent, montrées par une seule case. Les numéros des images suivantes sont approximatifs.
 ts-picture-missing-unknown = { $why ->
         [clock_break] Rupture sur le PID { $pid } : le compteur et l'horloge changent ici (perte, ou fichiers mis bout à bout), nombre d'images manquantes inconnu
-        [variable_rate] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : la cadence des images voisines n'est pas régulière
+        [variable_rate] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : la cadence des images voisines n'est pas régulière, ou pas établie
         [unequal_durations] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : les images n'ont pas toutes la même durée, plusieurs nombres sont possibles
        *[several_losses] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : plusieurs pertes se suivent entre deux images horodatées
     }. Les numéros des images suivantes sont approximatifs.

@@ -187,10 +187,15 @@ pub(crate) fn places(seen: &[i64], first_dts: i64, step: i64, n: u32) -> Option<
 /// Parité du 1er champ des images codées en deux champs, d'après des AU qui se suivent ; `None` : rien ne le
 /// dit.
 ///
+/// - Un IDR ouvre toujours une image : le 2e champ n'en est jamais un.
 /// - H.264 : deux champs de référence de même `frame_num` et de parités opposées font une image.
 /// - MPEG-2 : une image ne mêle pas les types, sauf un 1er champ I suivi d'un P (H.262 §6.1.1.4.1) ; tout
 ///   autre changement de type ouvre donc une image.
 fn first_parity(aus: &[&ResolvedAu]) -> Option<Field> {
+    let idr = |au: &&&ResolvedAu| is_field(au) && au.meta.rap == RapClass::Idr;
+    if let Some(au) = aus.iter().find(idr) {
+        return Some(au.meta.field);
+    }
     aus.windows(2).find_map(|w| {
         let (a, b) = (w[0], w[1]);
         if !is_field(a) || !is_field(b) || a.hole.is_some() || a.unreadable {
@@ -213,8 +218,22 @@ fn first_parity(aus: &[&ResolvedAu]) -> Option<Field> {
 pub(crate) struct CutHead {
     pub(crate) why: LostWhy,
     pub(crate) head: Head,
-    /// Une perte ou de l'embrouillage avant le premier PES : d'autres images peuvent manquer.
-    pub(crate) lossy: bool,
+    /// Des paquets embrouillés avant le premier PES : d'autres images peuvent être illisibles.
+    pub(crate) unreadable: bool,
+    /// Une perte avant le premier PES.
+    pub(crate) loss: Option<HeadLoss>,
+}
+
+/// Perte entre la tête et le premier PES : rien ne dit combien d'images y sont.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HeadLoss {
+    /// 1er paquet reçu après elle : offset et numéro.
+    pub(crate) offset: u64,
+    pub(crate) packet: u64,
+    /// Paquets perdus, au moins ; `None` : inconnu.
+    pub(crate) packets: Option<u8>,
+    /// Octets reçus après elle, avant ce PES.
+    pub(crate) tail: Option<Head>,
 }
 
 /// La même, décidée.
@@ -225,8 +244,10 @@ pub(crate) struct HeadPicture {
     pub(crate) next: Option<(u64, i64)>,
     /// 1, ou 2 si la vidéo est codée en champs.
     pub(crate) fields: u8,
-    /// C'est le 1er champ d'une image dont le 2e est lu : pas d'entrée à elle.
+    /// L'AU suivante est un 2e champ. Sans perte entre elles, la tête en est le 1er : pas d'entrée à elle.
     pub(crate) mate: bool,
+    /// Une limite reconstituée entre la tête et l'AU suivante.
+    pub(crate) soft: bool,
 }
 
 /// Dernière perte dans une AU, ou à sa fin : où l'AU s'arrête si ce qui suit est à une autre image.
@@ -553,6 +574,8 @@ pub(crate) struct Gate {
     added: u32,
     /// Tête pas encore placée : tout ce qui la suit attend.
     head: Option<CutHead>,
+    /// Voir `LossTracker::damaged_from`, au dernier paquet lu.
+    pub(crate) damaged_from: Option<u64>,
 }
 
 impl Gate {
@@ -664,14 +687,17 @@ impl Gate {
                 return;
             };
             self.head = None;
-            if head.mate
-                && let Some(Item::Au(second)) = self
-                    .queue
-                    .iter_mut()
-                    .map(|h| &mut h.item)
-                    .find(|i| matches!(i, Item::Au(_)))
-            {
-                second.lose_first_field();
+            let second = self.queue.iter_mut().find_map(|h| match &mut h.item {
+                Item::Au(au) => Some(au),
+                _ => None,
+            });
+            if let Some(second) = second.filter(|_| head.mate) {
+                if head.cut.loss.is_some() {
+                    second.lose_first_field();
+                } else {
+                    second.first_cut = Some(head.cut.why);
+                    second.keep_alone();
+                }
                 second.meta.rap = RapClass::None;
             }
             out.push(Item::Head(head));
@@ -813,7 +839,12 @@ impl Gate {
 
     /// Ce que les AU d'après disent de la tête `cut` : son DTS, d'après leur cadence, et, dans une vidéo codée
     /// en champs, si la 1re finit la même image. `None` : attendre d'autres AU.
-    fn place(&self, cut: CutHead, rest: Rest) -> Option<HeadPicture> {
+    fn place(&self, mut cut: CutHead, rest: Rest) -> Option<HeadPicture> {
+        // Le début n'est avant le fichier que si rien ne manque devant la tête.
+        let damaged = self.damaged_from.is_some_and(|d| d < cut.head.packet);
+        if cut.why == LostWhy::CaptureStart && damaged {
+            cut.why = LostWhy::PesStart;
+        }
         let more = rest == Rest::More && self.held < MAX_HELD;
         let aus: Vec<&ResolvedAu> = self.aus(0).map(|x| x.1).collect();
         let Some(&first) = aus.first() else {
@@ -822,8 +853,21 @@ impl Gate {
                 next: None,
                 fields: 1,
                 mate: false,
+                soft: false,
             });
         };
+        let (from, to) = (cut.head.offset, first.start.packet_offset);
+        let between = |at: u64| at > from && at <= to;
+        if cut.loss.is_none()
+            && let Some(&(offset, packet)) = self.losses.iter().find(|l| between(l.0))
+        {
+            cut.loss = Some(HeadLoss {
+                offset,
+                packet,
+                packets: None,
+                tail: None,
+            });
+        }
         let parity = first_parity(&aus);
         if is_field(first) && parity.is_none() && more {
             return None;
@@ -834,8 +878,9 @@ impl Gate {
             next: None,
             fields: 1 + u8::from(is_field(first)),
             mate: second(first),
+            soft: self.soft.iter().any(|&s| between(s)),
         };
-        if cut.lossy || out.mate {
+        if cut.loss.is_some() || cut.unreadable || out.mate {
             return Some(out);
         }
         // DTS des images qui se suivent sans rien qui les sépare, tête comprise.

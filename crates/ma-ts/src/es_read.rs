@@ -3,7 +3,7 @@
 //! l'endommage), pour que le contrôle de syntaxe à la demande situe ses messages comme
 //! l'indexation.
 
-use ma_core::{Discontinuities, Message, MessageSink};
+use ma_core::{Discontinuities, Integrity, LostWhy, Message, MessageSink};
 use ma_io::{IoError, NetErrorKind, ReadAt};
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues, readable};
@@ -587,7 +587,12 @@ pub(crate) fn read_entry(
     r.look_past_end = au.damaged;
     r.replay(src, format, pid)?;
     // Image au début perdu dont les octets reçus commencent juste après la perte.
-    if au.integrity.is_start_lost() && map.loss.is_none() {
+    let lost = match au.integrity {
+        // Le début n'est pas perdu : il est hors du fichier, ou avant la PMT.
+        Integrity::StartLost(l) => !matches!(l.why, LostWhy::CaptureStart | LostWhy::BeforePmt),
+        _ => false,
+    };
+    if lost && map.loss.is_none() {
         map.loss = Some(au.packet_index);
     }
     Ok(())
@@ -601,7 +606,7 @@ mod tests {
     use crate::pes::{MAX_AU_BYTES, PesAssembler};
     use crate::scan::PacketScanner;
     use crate::testutil::{packet, pes_bytes, pes_packets, repacketize};
-    use ma_core::{Integrity, StampSource, VecSink};
+    use ma_core::{StampSource, VecSink};
     use ma_io::testing::MemSource;
     use std::sync::atomic::{AtomicU64, Ordering};
 

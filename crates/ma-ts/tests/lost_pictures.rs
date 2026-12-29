@@ -1622,6 +1622,7 @@ fn assert_head<'a>(
     let said = said(sink, HEAD);
     let name = match why {
         LostWhy::BeforePmt => "before_pmt",
+        LostWhy::PesStart => "pes_start",
         _ => "capture_start",
     };
     let params = [
@@ -1880,14 +1881,10 @@ fn late_pmt_in_the_first_picture_is_a_capture_start() {
             .count() as u64
     };
     let from = cut - own(&ts, cut);
-    let pat = &ts[..188 * 4];
-    let pat: Vec<u8> = pat
-        .chunks(188)
-        .filter(|q| common::pid_of(q) == 0)
-        .flatten()
-        .copied()
-        .collect();
-    let capture = [&pat[..188], &late[from as usize * 188..]].concat();
+    // Dernière PAT d'avant : le compteur de la suivante la continue.
+    let (before, after) = late.split_at(from as usize * 188);
+    let mut pats = before.chunks(188).filter(|q| common::pid_of(q) == 0);
+    let capture = [pats.next_back().unwrap(), after].concat();
     let (_, got, sink) = indexed(capture);
     let why = (LostWhy::CaptureStart, p.len() - pmt);
     assert_head(&got, &sink, why, &map[k + 1..], "PMT dans l'image");
@@ -1933,23 +1930,215 @@ fn junction_has_no_head() {
     }
 }
 
-/// Une perte entre la tête et le premier PES : d'autres images peuvent manquer, rien n'est déduit.
+/// Perte réelle entre la tête et le premier PES : la tête s'arrête à elle, et une entrée au nombre inconnu
+/// la suit, avec les octets reçus après la perte. De l'embrouillage seul n'ajoute rien.
+#[covers("LOST.PIC.02", "LOST.PIC.03")]
+#[test]
+fn loss_after_the_head_is_an_unknown_count() {
+    for name in ["h264_720p_recovery", "mpeg2_576i_open"] {
+        let ts = load(name);
+        let map = picture_map(&ts, VIDEO_PID);
+        let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
+        let (p, q) = (&map[k].packets, &map[k + 1].packets);
+        let (half, n) = (p.len() / 2, p.len());
+        // Paquets perdus, paquets de la suite, 1re image lue, paquets de la tête.
+        let cases = [
+            ("dans l'image", vec![p[half + 1]], n - half - 2, k + 1, 1),
+            ("fin de l'image", vec![p[n - 1]], 0, k + 1, n - half - 1),
+            (
+                "avec un début de PES",
+                vec![p[n - 1], q[0], q[1]],
+                q.len() - 2,
+                k + 2,
+                n - half - 1,
+            ),
+        ];
+        for (case, gone, tail, first, head) in cases {
+            let what = format!("{name}, {case}");
+            let cut = cut_before(&amputated(&ts, &gone), p[half]);
+            let (idx, got, sink) = indexed(cut.clone());
+            assert_eq!(lost(&got), [0, 1], "{what}");
+            let one = LostStart {
+                why: LostWhy::CaptureStart,
+                count: LostCount::One,
+                packets: None,
+            };
+            let unknown = LostStart {
+                why: if tail == 0 {
+                    LostWhy::Nothing
+                } else {
+                    LostWhy::PesStart
+                },
+                count: LostCount::Unknown(CountDoubt::VariableRate),
+                packets: Some(gone.len() as u8),
+            };
+            assert_eq!(got[0].start_lost(), Some(one), "{what}");
+            assert_eq!(got[1].start_lost(), Some(unknown), "{what}");
+            for (i, g) in got[..2].iter().enumerate() {
+                assert_eq!(g.entry.pres_idx as usize, i, "{what}");
+                assert_eq!(g.au.pts_source, StampSource::Unknown, "{what}");
+                assert_eq!((g.au.dts, g.au.dts_estimated), (None, None), "{what}");
+                let (mut buf, mut es) = (Vec::new(), EsMap::default());
+                idx.read_entry(
+                    &MemSource::new(cut.clone()),
+                    VIDEO_PID,
+                    &g.au,
+                    &mut buf,
+                    &mut es,
+                )
+                .unwrap();
+                assert_eq!(buf.len(), g.au.size as usize, "{what}");
+            }
+            assert_eq!(got[1].au.size == 0, tail == 0, "{what}");
+            let said = said(&sink, HEAD);
+            assert_eq!(said.len(), 1, "{what}");
+            assert_eq!(
+                said[0].1[1],
+                ("packets", Param::UInt(head as u64)),
+                "{what}"
+            );
+            assert_eq!(
+                missing_reports(&sink),
+                [(
+                    "ts-picture-missing-unknown",
+                    Some(1),
+                    ("why", Param::Text("variable_rate".into()))
+                )],
+                "{what}"
+            );
+            let read: Vec<_> = got[2..].iter().map(|g| (g.au.pts_raw, g.au.dts)).collect();
+            let intact: Vec<_> = map[first..].iter().map(|m| (m.pts, Some(m.dts))).collect();
+            assert_eq!(read, intact, "{what}");
+        }
+        // Embrouillage seul.
+        let mut hidden = ts.clone();
+        scramble(&mut hidden, &[p[half + 1]]);
+        assert_ne!(hidden, ts);
+        let (_, got, sink) = indexed(cut_before(&hidden, p[half]));
+        let why = (LostWhy::CaptureStart, n - half - 1);
+        let head = assert_head(&got, &sink, why, &map[k + 1..], name);
+        assert_eq!(head.au.dts_estimated, None, "{name}");
+    }
+}
+
+/// Une autre piste, dont le compteur montre les pertes que celui de la vidéo ne montre pas encore : un paquet
+/// devant le paquet `first`, un devant `second`, un à la fin.
+fn with_witness(ts: &[u8], first: usize, second: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let witness = |cc| ma_ts::testutil::packet(0x1F0, false, cc, None, &[0x55; 184]);
+    for (n, p) in ts.chunks(188).enumerate() {
+        if n == first {
+            out.extend(witness(0));
+        }
+        if n == second {
+            out.extend(witness(1));
+        }
+        out.extend_from_slice(p);
+        if n == second + 3 {
+            out.extend(witness(2));
+        }
+    }
+    assert_eq!(out.len(), ts.len() + 3 * 188);
+    out
+}
+
+/// « Début avant le fichier » est un bord normal : il faut que rien n'ait été perdu ni illisible avant le
+/// 1er octet de l'image. Ici le fichier commence sur un début d'image, et c'est son 1er paquet qui manque.
 #[covers("LOST.PIC.02")]
 #[test]
-fn loss_after_the_head_leaves_it_unknown() {
-    let ts = load("h264_720p_recovery");
+fn a_damaged_start_is_not_a_capture_start() {
+    let ts = load("h264_720p_nob");
     let map = picture_map(&ts, VIDEO_PID);
-    let k = (1..map.len())
-        .find(|&k| map[k].kind == 'I' && map[k + 1].pts < map[k].pts)
+    let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
+    // Bourrage devant : la recherche du format ne doit pas commencer après le paquet abîmé.
+    let mut whole = ma_ts::testutil::packet(0x1FFF, false, 0, None, &[]).repeat(20);
+    whole.extend(cut_before(&ts, map[k].packets[0]));
+    let n = map[k].packets.len();
+    let at = whole
+        .chunks(188)
+        .position(|p| common::pid_of(p) == VIDEO_PID)
         .unwrap();
-    let p = &map[k].packets;
-    let half = p.len() / 2;
-    let cut = drop_packets(&ts, &[p[half + 1]]);
-    assert_eq!(cut.len(), ts.len() - 188);
-    let (_, got, sink) = indexed(cut_before(&cut, p[half]));
-    let why = (LostWhy::CaptureStart, p.len() - half - 1);
-    let head = assert_head(&got, &sink, why, &map[k + 1..], "perte dans la tête");
-    assert_eq!(head.au.dts_estimated, None);
+    let edited = |edit: &dyn Fn(&mut [u8])| {
+        let mut out = whole.clone();
+        edit(&mut out[at * 188..][..188]);
+        assert_ne!(out, whole);
+        out
+    };
+    let witnessed = with_witness(&whole, at, at);
+    // Le témoin est devant la vidéo : perdu avec elle, son compteur saute.
+    let loss = drop_packets(&witnessed, &[at as u64 + 1, at as u64 + 2]);
+    assert_eq!(loss.len(), witnessed.len() - 2 * 188);
+    let mut junk = whole.clone();
+    junk.splice(at * 188..(at + 1) * 188, [0x11; 100]);
+    let cases = [
+        ("TEI", edited(&|p| p[1] |= 0x80)),
+        ("synchro fausse", edited(&|p| p[0] = 0)),
+        (
+            "champ d'adaptation invalide",
+            edited(&|p| {
+                p[3] |= 0x30;
+                p[4] = 250;
+            }),
+        ),
+        ("perte montrée par une autre piste", loss),
+        ("octets parasites", junk),
+    ];
+    let whys = cases.each_ref().map(|(what, cut)| {
+        let (_, got, _) = indexed(cut.clone());
+        (*what, got[0].start_lost().map(|l| l.why))
+    });
+    assert_eq!(whys, whys.map(|(what, _)| (what, Some(LostWhy::PesStart))));
+    for (what, cut) in cases {
+        let (_, got, sink) = indexed(cut);
+        let why = (LostWhy::PesStart, n - 1);
+        assert_head(&got, &sink, why, &map[k + 1..], what);
+    }
+
+    // Rien de perdu avant l'image : la capture y commence, même si le fichier commence dans un paquet ou
+    // perd ensuite des paquets d'une autre piste.
+    let half = cut_before(&ts, map[k].packets[n / 2]);
+    let witnessed = with_witness(&half, half.len() / 188 - 2000, half.len() / 188 - 1000);
+    let later = witnessed
+        .chunks(188)
+        .position(|p| p[3] & 0x0F == 1 && common::pid_of(p) == 0x1F0);
+    let later = drop_packets(&witnessed, &[later.unwrap() as u64]);
+    let mut partial = vec![0x11; 100];
+    partial.extend(&half);
+    for (what, cut) in [
+        ("entière", half),
+        ("perte plus loin", later),
+        ("fin de paquet", partial),
+    ] {
+        let (_, got, sink) = indexed(cut);
+        let why = (LostWhy::CaptureStart, n - n / 2);
+        assert_head(&got, &sink, why, &map[k + 1..], what);
+    }
+}
+
+/// Les textes disent ce qui est compté (des débuts de PES), et la raison d'un début perdu.
+#[covers("LOST.MSG.01")]
+#[test]
+fn messages_say_what_is_counted() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../locales");
+    for (lang, starts, image) in [
+        ("fr", "débuts de PES", "image"),
+        ("en", "PES starts", "picture"),
+    ] {
+        let all = std::fs::read_to_string(format!("{root}/{lang}/engine.ftl")).unwrap();
+        let text = |id: &str| {
+            let from = all.find(&format!("\n{id} = ")).unwrap() + 1;
+            let end = all[from..].find("\nts-").unwrap();
+            all[from..from + end]
+                .replace(id, "")
+                .replace("$pictures", "")
+        };
+        let before = text(BEFORE_PMT);
+        assert!(
+            before.contains(starts) && !before.contains(image),
+            "{before}"
+        );
+        assert!(text(HEAD).contains("[pes_start]"), "{lang}");
+    }
 }
 
 /// Vidéo codée en champs. Coupée dans le 2e champ d'une image, elle a une tête ; dans le 1er, le 2e fait
@@ -1967,16 +2156,55 @@ fn cut_in_a_field_keeps_one_entry_per_picture() {
         assert_eq!(opens.len(), 2);
         for (second, at) in [(false, opens[0] + 2), (true, opens[1] + 2)] {
             let what = format!("image {k}, 2e champ : {second}");
-            let (_, got, sink) = indexed(cut_before(&ts, p[at]));
+            let cut = cut_before(&ts, p[at]);
+            let (idx, got, sink) = indexed(cut.clone());
             assert_eq!(got.len(), map.len() - k, "{what}");
             assert_eq!(said(&sink, HEAD).len(), 1, "{what}");
-            let lost = lost(&got);
-            assert_eq!(lost, if second { vec![0] } else { vec![] }, "{what}");
+            // Rien n'est perdu : la capture commence là, dans les deux cas.
+            assert_eq!(lost(&got), [0], "{what}");
+            let start = got[0].start_lost().unwrap();
+            assert_eq!(start.why, LostWhy::CaptureStart, "{what}");
+            assert_eq!(start.count, LostCount::One, "{what}");
             assert!(got[0].au.damaged, "{what}");
+            let read = got[0].au.pts_source == StampSource::Read;
+            assert_eq!(read, !second, "{what}");
+            assert!(reports(&sink).is_empty() && missing_reports(&sink).is_empty());
+            let (mut buf, mut es) = (Vec::new(), EsMap::default());
+            idx.read_entry(
+                &MemSource::new(cut),
+                VIDEO_PID,
+                &got[0].au,
+                &mut buf,
+                &mut es,
+            )
+            .unwrap();
+            assert_eq!(es.loss_packet(), None, "{what} : perte imaginaire");
             for (g, m) in got[1..].iter().zip(&map[k + 1..]) {
                 assert_eq!((g.au.pts_raw, g.au.fields), (m.pts, 2), "{what}");
                 assert!(!g.au.damaged, "{what}");
             }
+        }
+    }
+}
+
+/// Perte entre un 1er champ coupé et le 2e champ lu : rien ne dit qu'ils sont de la même image. La tête et la
+/// perte ont chacune leur entrée, et le 2e champ fait une image à lui seul.
+#[covers("LOST.PIC.02")]
+#[test]
+fn loss_between_a_cut_field_and_the_next_one() {
+    let ts = paired_fields(60);
+    let map = picture_map(&ts, VIDEO_PID);
+    for k in [1, 12, 20] {
+        let p = &map[k].packets;
+        let cut = cut_before(&amputated(&ts, &[p[2]]), p[1]);
+        let (_, got, sink) = indexed(cut);
+        assert_eq!(lost(&got), [0, 1], "image {k}");
+        assert_eq!(got.len(), map.len() - k + 2, "image {k}");
+        assert_eq!(missing_reports(&sink).len(), 1, "image {k}");
+        assert!(got[2].au.damaged && got[2].au.fields == 1, "image {k}");
+        for (g, m) in got[3..].iter().zip(&map[k + 1..]) {
+            assert_eq!((g.au.pts_raw, g.au.fields), (m.pts, 2), "image {k}");
+            assert!(!g.au.damaged, "image {k}");
         }
     }
 }
@@ -1989,22 +2217,24 @@ fn publish_period_keeps_the_head() {
         let ts = load(name);
         let map = picture_map(&ts, VIDEO_PID);
         let k = (1..map.len()).find(|&k| map[k].kind == 'I').unwrap();
-        let cut = cut_before(&ts, map[k].packets[map[k].packets.len() / 2]);
-        let run = |every, chunk_size| {
+        let p = &map[k].packets;
+        let half = p.len() / 2;
+        let whole = cut_before(&ts, p[half]);
+        let lossy = cut_before(&amputated(&ts, &[p[half + 1]]), p[half]);
+        let run = |cut: &[u8], entries: &[usize], every, chunk_size| {
             let opts = IndexOptions {
                 publish_every: every,
                 chunk_size,
                 ..IndexOptions::default()
             };
-            let (got, sink) = indexed_with(cut.clone(), &opts);
-            assert_eq!(lost(&got), [0]);
+            let (got, sink) = indexed_with(cut.to_vec(), &opts);
+            assert_eq!(lost(&got), entries);
             fingerprint(&got, &sink)
         };
-        let each = run(std::time::Duration::ZERO, 188);
-        assert_eq!(
-            each,
-            run(std::time::Duration::from_secs(3600), 4 << 20),
-            "{name}"
-        );
+        for (cut, entries) in [(&whole, &[0][..]), (&lossy, &[0, 1])] {
+            let each = run(cut, entries, std::time::Duration::ZERO, 188);
+            let once = run(cut, entries, std::time::Duration::from_secs(3600), 4 << 20);
+            assert_eq!(each, once, "{name}");
+        }
     }
 }

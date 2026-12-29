@@ -172,7 +172,8 @@ pub struct EsChunk<'a> {
     pub unreadable: bool,
 }
 
-/// Octets d'ES reçus avant le premier début de PES : la fin d'une image dont le début n'est pas là.
+/// Octets d'ES reçus avant le premier début de PES, sans perte entre eux : la fin d'une image dont le début
+/// n'est pas là, ou, après une perte, ce qu'on a d'images dont rien ne dit le nombre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Head {
     pub(crate) bytes: u64,
@@ -268,7 +269,8 @@ pub struct PesAssembler {
     cut: bool,
     /// Un début de PES a été reçu, même illisible, ou une jonction franchie : la tête est finie.
     started: bool,
-    head: Option<Head>,
+    /// Voir [`PesAssembler::head`].
+    head: Option<Box<(Head, Option<Head>)>>,
 }
 
 impl PesAssembler {
@@ -294,10 +296,11 @@ impl PesAssembler {
         }
     }
 
-    /// Les octets reçus avant le premier début de PES, embrouillés exceptés ; rendus une fois, quand le
-    /// chunk qui ouvre ce PES l'est.
-    pub(crate) fn head(&mut self) -> Option<Head> {
-        self.head.take()
+    /// Les octets reçus avant le premier début de PES, embrouillés exceptés, jusqu'à la première perte, puis
+    /// après elle ; rendus une fois, quand le chunk qui ouvre ce PES l'est. La perte que porte ce chunk est
+    /// située après le premier de ces octets.
+    pub(crate) fn head(&mut self) -> Option<(Head, Option<Head>)> {
+        self.head.take().map(|parts| *parts)
     }
 
     fn see_head(&mut self, pkt: &ScannedPacket<'_>) {
@@ -305,7 +308,7 @@ impl PesAssembler {
         if len == 0 {
             return;
         }
-        let head = self.head.get_or_insert(Head {
+        let empty = Head {
             bytes: 0,
             packets: 0,
             offset: pkt.offset,
@@ -315,14 +318,26 @@ impl PesAssembler {
                 skip: 0,
             },
             last_packet: pkt.index,
-        });
-        head.bytes += len as u64;
-        head.packets = head.packets.saturating_add(1);
-        head.end = EsPos {
+        };
+        if self.head.is_none() {
+            // Ce qui manque avant la tête n'est pas entre elle et le PES qui vient.
+            (self.gap, self.real, self.unreadable) = (false, false, false);
+            (self.loss_packet, self.lost_packets) = (None, None);
+        }
+        let lost = self.gap && self.real;
+        let (head, tail) = &mut **self.head.get_or_insert_with(|| Box::new((empty, None)));
+        let part = if lost {
+            tail.get_or_insert(empty)
+        } else {
+            head
+        };
+        part.bytes += len as u64;
+        part.packets = part.packets.saturating_add(1);
+        part.end = EsPos {
             packet_offset: pkt.offset,
             skip: u16::try_from(len).unwrap_or(u16::MAX),
         };
-        head.last_packet = pkt.index;
+        part.last_packet = pkt.index;
     }
 
     /// Assembleur qui reprend au milieu d'un PES (relecture à partir d'un paquet de données) :
@@ -938,7 +953,10 @@ mod tests {
                     .push(&sp, &mut VecSink::default())
                     .is_some_and(|c| c.pes_start.is_some());
                 if opens {
-                    heads.push(asm.head());
+                    heads.push(asm.head().map(|(head, tail)| {
+                        assert_eq!(tail, None);
+                        head
+                    }));
                 }
             }
             heads

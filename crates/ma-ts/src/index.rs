@@ -59,6 +59,9 @@
 //! - **Tête** (`ts-capture-starts-mid-picture`, [`LostWhy::CaptureStart`]) : les octets d'une vidéo reçus
 //!   avant son premier début de PES sont la fin d'une image : une entrée, la 1re du décodage. Son PTS est
 //!   inconnu (module `lost`) : elle est présentée avant toutes les autres, dont aucune ne change. Raison
+//!   [`LostWhy::PesStart`] si quelque chose, sur un PID quelconque, a pu être perdu ou n'a pas pu être lu
+//!   avant elle : son début en est peut-être. Une perte entre elle et le premier début de PES fait une
+//!   2e entrée, au nombre d'images inconnu. Raison
 //!   [`LostWhy::BeforePmt`] si le début de cette image a pu être reçu sans être lu : début de PES vu
 //!   avant la PMT, ou vidéo déclarée en cours de fichier. Rien après une jonction déclarée, ni pour un PID
 //!   qui revient. Les images reçues avant la PMT ne sont que comptées (`ts-pictures-before-pmt`).
@@ -155,7 +158,7 @@ use crate::epochs::{Epoch, Epochs};
 use crate::es_read::{EsMap, read_entry, read_es_across};
 use crate::file::{BaseGuard, WeakGuard};
 use crate::loss::{Loss, LossTracker};
-use crate::lost::{CutHead, Gate, HeadPicture, Hole, Item, LostPicture};
+use crate::lost::{CutHead, Gate, HeadLoss, HeadPicture, Hole, Item, LostPicture};
 use crate::messages::{
     AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CAPTURE_STARTS_MID_PICTURE, CC_GAP, FORCED_PUBLISH,
     PICTURE_MISSING, PICTURE_MISSING_ABOUT, PICTURE_MISSING_UNKNOWN, PICTURE_START_LOST,
@@ -163,7 +166,7 @@ use crate::messages::{
 };
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
 use crate::packet::{AdaptationField, PacketFormat};
-use crate::pes::{EsChunk, EsPos, MAX_AU_BYTES, PesAssembler, PesStart};
+use crate::pes::{EsChunk, EsPos, Head, MAX_AU_BYTES, PesAssembler, PesStart};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::structure::{EsInfo, StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
@@ -1917,6 +1920,8 @@ pub(crate) struct ResolvedAu {
     pub(crate) unreadable: bool,
     /// Champ dont l'autre est perdu : il fait l'image à lui seul.
     pub(crate) alone: bool,
+    /// Champ `alone` dont l'autre est coupé par le début de la vidéo, et pourquoi : rien n'est perdu entre eux.
+    pub(crate) first_cut: Option<LostWhy>,
     pub(crate) meta: AuMeta,
 }
 
@@ -1934,11 +1939,15 @@ impl ResolvedAu {
         }
     }
 
-    /// 2e champ dont le 1er est perdu : il fait l'image à lui seul, abîmée. Un 2e champ P suit aussi bien
-    /// un I qu'un P.
+    /// 2e champ dont le 1er est perdu : il fait l'image à lui seul, abîmée.
     pub(crate) fn lose_first_field(&mut self) {
-        self.alone = true;
+        self.keep_alone();
         self.loss = self.loss.or(Some(self.packet_index));
+    }
+
+    /// 2e champ dont le 1er n'est pas lu. Un 2e champ P suit aussi bien un I qu'un P.
+    pub(crate) fn keep_alone(&mut self) {
+        self.alone = true;
         if self.meta.picture == PictureType::P {
             self.meta.picture = PictureType::Unknown;
         }
@@ -1962,13 +1971,17 @@ impl ResolvedAu {
 
     /// Intégrité de l'entrée dont l'AU est la 1re ; `damaged` : des octets manquent à l'entrée.
     fn integrity(&self, damaged: bool) -> Integrity {
-        match self.start_lost {
-            Some(why) => Integrity::StartLost(LostStart {
+        let start = |why, packets| {
+            Integrity::StartLost(LostStart {
                 why,
                 count: LostCount::One,
-                packets: self.lost_packets,
-            }),
-            None => received(damaged),
+                packets,
+            })
+        };
+        match (self.start_lost, self.first_cut) {
+            (Some(why), _) => start(why, self.lost_packets),
+            (None, Some(why)) => start(why, None),
+            (None, None) => received(damaged),
         }
     }
 }
@@ -2013,6 +2026,33 @@ fn lost_record(
         lost_packets,
         origins: origins_of(pts_source, dts.is_some(), true),
         detail,
+    }
+}
+
+/// Entrée sans instant des octets `part`, reçus avant le premier début de PES.
+fn head_entry((why, count): (LostWhy, LostCount), part: &Head, fields: u8) -> LostPicture {
+    let start = EsPos {
+        packet_offset: part.offset,
+        skip: 0,
+    };
+    // Trop grande pour être relue : une position vide.
+    let read = part.bytes <= MAX_AU_BYTES as u64;
+    LostPicture {
+        why,
+        count,
+        packets: None,
+        pts: None,
+        dts: None,
+        fields,
+        es_start: 0,
+        es_end: if read { part.bytes } else { 0 },
+        start,
+        end: if read { part.end } else { start },
+        packet_index: part.packet,
+        last_packet: if read { part.last_packet } else { part.packet },
+        offset: part.offset,
+        first_of: None,
+        soft: false,
     }
 }
 
@@ -2958,6 +2998,7 @@ impl EntryBuilder {
         let head = h.cut.head;
         let why = match h.cut.why {
             LostWhy::BeforePmt => "before_pmt",
+            LostWhy::PesStart => "pes_start",
             _ => "capture_start",
         };
         sink.push(
@@ -2975,37 +3016,52 @@ impl EntryBuilder {
             .pid(self.pid)
             .frame(decode_idx),
         );
-        if h.mate {
+        if h.mate && h.cut.loss.is_none() {
             return;
         }
         // Le déroulement part du PTS suivant : le DTS, par différence, peut être négatif.
         let dts = h
             .next
             .and_then(|(pts, back)| Some(i64::try_from(pts).ok()? - back));
-        let start = EsPos {
-            packet_offset: head.offset,
-            skip: 0,
+        let why = (h.cut.why, LostCount::One);
+        let first = head_entry(why, &head, h.fields);
+        let rec = lost_record(&first, (UNPLACED, StampSource::Unknown), dts);
+        self.append(rec, None, decode_idx);
+        if let Some(loss) = h.cut.loss {
+            self.after_head(h, &loss, sink);
+        }
+    }
+
+    /// Perte entre la tête et le premier PES : sans image datée devant elle, rien ne dit combien d'images y
+    /// sont. Une entrée, avec les octets reçus après elle.
+    fn after_head(&mut self, h: &HeadPicture, loss: &HeadLoss, sink: &mut dyn MessageSink) {
+        let decode_idx = self.added();
+        let nothing = Head {
+            bytes: 0,
+            packets: 0,
+            offset: loss.offset,
+            packet: loss.packet,
+            end: EsPos {
+                packet_offset: loss.offset,
+                skip: 0,
+            },
+            last_packet: loss.packet,
         };
-        // Trop grande pour être relue : une position vide.
-        let read = head.bytes <= MAX_AU_BYTES as u64;
-        let lost = LostPicture {
-            why: h.cut.why,
-            count: LostCount::One,
-            packets: None,
-            pts: None,
-            dts: None,
-            fields: h.fields,
-            es_start: 0,
-            es_end: if read { head.bytes } else { 0 },
-            start,
-            end: if read { head.end } else { start },
-            packet_index: head.packet,
-            last_packet: if read { head.last_packet } else { head.packet },
-            offset: head.offset,
-            first_of: None,
-            soft: false,
+        let why = match loss.tail {
+            Some(_) => LostWhy::PesStart,
+            None => LostWhy::Nothing,
         };
-        let rec = lost_record(&lost, (UNPLACED, StampSource::Unknown), dts);
+        let count = LostCount::Unknown(CountDoubt::VariableRate);
+        let missing = LostPicture {
+            packets: loss.packets,
+            offset: loss.offset,
+            first_of: Some(1),
+            soft: h.soft,
+            ..head_entry((why, count), &loss.tail.unwrap_or(nothing), h.fields)
+        };
+        sink.push(self.missing(&missing, 1, decode_idx));
+        self.uncounted = true;
+        let rec = lost_record(&missing, (UNPLACED, StampSource::Unknown), None);
         self.append(rec, None, decode_idx);
     }
 
@@ -3022,7 +3078,7 @@ impl EntryBuilder {
         let mut params = meta.params;
         // Un trou entre les deux champs est à la fin du 1er : `first.loss` le compte.
         let loss = first.loss.or(second.and_then(|s| s.loss));
-        let damaged = loss.is_some();
+        let damaged = loss.is_some() || first.first_cut.is_some();
         let mut captions = meta.captions;
         let mut ends = meta.ends;
         let mut stamps = first.stamps;
@@ -3282,14 +3338,17 @@ impl EntryBuilder {
 
     /// Décide la coupe `k` (au-delà de `decided()`) de `pending`.
     fn mark(&mut self, k: usize) {
-        // Tête : juste avant la plus petite image de son segment.
-        if let Some((head, rest)) = self.pending.split_first_mut()
-            && head.rec.pts_raw == UNPLACED
-        {
-            let same = rest.iter().filter(|e| e.seg == head.seg);
-            let least = same.map(|e| e.rec.pts_raw).min();
-            head.rec.pts_raw = least.map_or(0, |m| m.saturating_sub(1));
-            head.rec.pts = head.rec.pts_raw;
+        // Tête, et perte qui la suit : juste avant la plus petite image de leur segment, dans l'ordre.
+        let unplaced = |e: &&PendingEntry| e.rec.pts_raw == UNPLACED;
+        let n = self.pending.iter().take_while(unplaced).count();
+        let (heads, rest) = self.pending.split_at_mut(n);
+        if let Some(seg) = heads.first().map(|e| e.seg) {
+            let same = rest.iter().filter(|e| e.seg == seg);
+            let mut key = same.map(|e| e.rec.pts_raw).min().unwrap_or(0);
+            for head in heads.iter_mut().rev() {
+                key = key.saturating_sub(1);
+                (head.rec.pts_raw, head.rec.pts) = (key, key);
+            }
         }
         let range = &self.pending[self.decided()..k];
         let Some(seg) = range.last().map(|e| e.seg) else {
@@ -3706,13 +3765,20 @@ impl Track {
             return;
         };
         if c.pes_start.is_some()
-            && let Some(head) = self.asm.head()
+            && let Some((head, tail)) = self.asm.head()
             && let Some(why) = self.head
         {
+            let real = c.gap_before && !c.scrambled;
             self.gate.cut_head(CutHead {
                 why,
                 head,
-                lossy: c.gap_before,
+                unreadable: c.unreadable,
+                loss: real.then(|| HeadLoss {
+                    offset: c.loss_offset.unwrap_or(pkt.offset),
+                    packet: c.loss_packet.unwrap_or(pkt.index),
+                    packets: c.lost_packets,
+                    tail,
+                }),
             });
         }
         if c.gap_before {
@@ -4057,6 +4123,7 @@ impl Track {
                 .iter()
                 .any(|g| g.unreadable && g.at >= from && g.at <= to),
             alone: false,
+            first_cut: None,
             meta: AuMeta::default(),
         }
     }
@@ -4173,6 +4240,7 @@ impl Track {
             hole,
             unreadable,
             alone: false,
+            first_cut: None,
             meta: b.meta,
         })
     }
@@ -4572,6 +4640,7 @@ impl<'o> Indexer<'o> {
     /// sinon sauté.
     fn held_slot(&mut self, slot: &HeldSlot, sink: &mut dyn MessageSink) -> Result<(), StoreError> {
         let Some(p) = slot.packet() else {
+            self.losses.unreadable(slot.index);
             return Ok(());
         };
         let h = &p.packet.header;
@@ -4580,6 +4649,7 @@ impl<'o> Indexer<'o> {
         let last = Some(self.last_cc[pid])
             .filter(|&c| c != NO_CC && self.pid_declared[pid] == self.declared);
         if !continues(last, *h) {
+            self.losses.unreadable(slot.index);
             return Ok(());
         }
         self.packet(&p, sink)
@@ -4821,6 +4891,7 @@ impl<'o> Indexer<'o> {
                 .get_mut(i)
                 .and_then(Option::as_mut)
                 .and_then(|t| {
+                    t.gate.damaged_from = self.losses.damaged_from();
                     t.push(p, sink);
                     t.take_syntax(msgs, rows);
                     t.builder.forced(sink)
@@ -5156,6 +5227,7 @@ impl<'o> Indexer<'o> {
 
     fn finish(&mut self, sink: &mut dyn MessageSink) {
         for t in self.tracks.iter_mut().flatten() {
+            t.gate.damaged_from = self.losses.damaged_from();
             t.finish(sink);
             t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
         }
@@ -5570,6 +5642,8 @@ fn index_pass(
     let mut done = start;
     let observed = obs.wants_events();
     let mut held = BadSyncRun::new(format.size() as u64);
+    // 1er créneau de la suite en cours.
+    let mut run = None;
     #[cfg(feature = "test-hooks")]
     let mut first_check = true;
     loop {
@@ -5612,20 +5686,34 @@ fn index_pass(
                 checks.slot();
                 match &ev {
                     ScanEvent::Packet(p) => {
-                        for slot in held.end_before(p.offset) {
+                        let first = run.take();
+                        let slots = held.end_before(p.offset);
+                        if let Some(first) = first.filter(|_| slots.is_empty()) {
+                            ix.losses.unreadable(first);
+                        }
+                        for slot in slots {
                             ix.held_slot(slot, sink)?;
                         }
                         held.clear();
                         done = p.offset + format.tail() as u64;
                         ix.packet(p, sink)?;
                     }
-                    ScanEvent::BadSync { offset, index, raw } => held.push(HeldSlot {
-                        offset: *offset,
-                        index: *index,
-                        raw: **raw,
-                    }),
-                    ScanEvent::BadAdaptation { .. } => held.clear(),
+                    ScanEvent::BadSync { offset, index, raw } => {
+                        run.get_or_insert(*index);
+                        held.push(HeldSlot {
+                            offset: *offset,
+                            index: *index,
+                            raw: **raw,
+                        });
+                    }
+                    ScanEvent::BadAdaptation { index, .. } => {
+                        ix.losses.unreadable(run.take().unwrap_or(*index));
+                        held.clear();
+                    }
                     ScanEvent::Resync { resumed, index, .. } => {
+                        if let Some(first) = run.take() {
+                            ix.losses.unreadable(first);
+                        }
                         held.clear();
                         ix.losses
                             .note(None, index.saturating_sub(1), *index, *resumed);
@@ -6530,7 +6618,55 @@ mod tests {
             hole: None,
             unreadable: false,
             alone: false,
+            first_cut: None,
             meta,
+        }
+    }
+
+    /// Champs H.264 de vidéos tout IDR : le 2e champ d'une image et le 1er de la suivante ont le même
+    /// `frame_num` et des parités opposées. Un IDR ouvre toujours une image : coupée dans son 1er champ,
+    /// la vidéo n'a pas d'entrée de plus.
+    #[ma_trace::covers("LOST.PIC.02")]
+    #[test]
+    fn an_idr_field_always_opens_a_picture() {
+        use crate::lost::{CutHead, Gate, Item};
+        use ma_es::Field;
+        let head = crate::pes::Head {
+            bytes: 100,
+            packets: 1,
+            offset: 0,
+            packet: 0,
+            end: EsPos {
+                packet_offset: 0,
+                skip: 100,
+            },
+            last_packet: 0,
+        };
+        // Rang du 1er champ lu : 1, le 2e champ de l'image coupée ; 2, le 1er de la suivante.
+        for from in [1u64, 2] {
+            let mut gate = Gate::new(0);
+            gate.cut_head(CutHead {
+                why: LostWhy::CaptureStart,
+                head,
+                unreadable: false,
+                loss: None,
+            });
+            let mut out = Vec::new();
+            for i in from..from + 20 {
+                let first = i % 2 == 0;
+                let rap = if first { RapClass::Idr } else { RapClass::None };
+                let meta = AuMeta {
+                    frame_num: Some(0),
+                    field: if first { Field::Top } else { Field::Bottom },
+                    ..meta(rap, true, PictureType::I)
+                };
+                gate.push(rau(i, Some(1800 * i), meta), &mut out);
+            }
+            gate.flush(true, &mut out);
+            let Some(Item::Head(h)) = out.first() else {
+                panic!("tête attendue");
+            };
+            assert_eq!((h.mate, h.fields), (from == 1, 2), "{from}");
         }
     }
 

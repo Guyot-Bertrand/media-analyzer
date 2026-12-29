@@ -27,6 +27,7 @@ ts-au-too-large = Picture ignored on PID { $pid }: { $size } bytes, more than th
 ts-au-unresolved = Picture ignored on PID { $pid }: position or PES not found in the stream.
 ts-capture-starts-mid-picture = The video on PID { $pid } starts in the middle of a picture: { $why ->
         [before_pmt] the start of this picture came before the table (PMT) that declares the video
+        [pes_start] lost or unreadable packets come before it, and the start of this picture may have been among them
        *[capture_start] the start of this picture is before the start of the file
     }. What is left of it: { $bytes ->
         [one] { $bytes } byte
@@ -36,8 +37,8 @@ ts-capture-starts-mid-picture = The video on PID { $pid } starts in the middle o
        *[other] { $packets } packets
     }.
 ts-pictures-before-pmt = { $pictures ->
-        [one] { $pictures } picture received
-       *[other] { $pictures } pictures received
+        [one] { $pictures } PES start received
+       *[other] { $pictures } PES starts received
     } on PID { $pid } ({ $packets ->
         [one] { $packets } packet
        *[other] { $packets } packets
@@ -49,7 +50,7 @@ ts-picture-missing = Packets lost on PID { $pid }: { $count ->
 ts-picture-missing-about = Long loss on PID { $pid }: about { $count } pictures are missing, shown as a single entry. The numbers of the following pictures are approximate.
 ts-picture-missing-unknown = { $why ->
         [clock_break] Break on PID { $pid }: the counter and the clock change here (loss, or files joined end to end), unknown number of missing pictures
-        [variable_rate] Loss on PID { $pid }, unknown number of missing pictures: the rate of the neighbouring pictures is not regular
+        [variable_rate] Loss on PID { $pid }, unknown number of missing pictures: the rate of the neighbouring pictures is not regular, or not established
         [unequal_durations] Loss on PID { $pid }, unknown number of missing pictures: pictures do not all have the same duration, several numbers are possible
        *[several_losses] Loss on PID { $pid }, unknown number of missing pictures: several losses follow each other between two timestamped pictures
     }. The numbers of the following pictures are approximate.
