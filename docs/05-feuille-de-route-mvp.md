@@ -735,6 +735,7 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - DVB : pixels carrés tolérés en MPEG-2 16:9 ou 4:3 (T10 m4) ; balayage progressif exigé à 50 et 60 Hz non contrôlé (T10 m5).
   - DVB : la raison « images fixes » est notée dès qu'un ensemble, même lointain, a une cadence tolérée ; elle peut être dite à côté d'un écart sans rapport, sans accuser (T10 m7).
   - HEVC à rafraîchissement progressif : après une perte de plus d'une demi-plage de `pic_order_cnt_lsb`, des images décodables peuvent être tenues pour « de tête » du point de reprise exact, jusqu'à ce que le POC le repasse (A-m2). Oublier le point après 16 images de POC supérieur le réglerait, sauf pour une perte dans les 15 premières.
+  - Limites des normes non vérifiées, donc « conforme » n'en dit rien : `MinCR`, vecteurs par paire de macroblocs, slices par image et `MinLumaBiPredSize` de H.264 ; `f_code` de MPEG-2 ; limites HEVC liées au retrait du CPB ; listes de mise à l'échelle, `qpprime_y_zero_transform_bypass_flag`, `sps_range_extension`, bits par bloc (relecture finale de M8e et M8f). Dites aussi dans les limites connues du brouillon des notes (`23-mesures-m8e.md` §8).
   - Dolby Vision en MP4 : boîte `dvwC` (profils au-delà de 10) non lue ; la nature HDR ne vient alors que de la 1re image (A-m3 ; attribution de `dvwC` à vérifier dans le texte Dolby).
   - Fiche : si la 1re IDR est sautée et son SPS jamais relu par la passe, « rognage » reste dit conforme (T13 n2). Sans point d'accès intact et complet, une image intacte qui porte ses jeux reste « douteuse » (T11 n2).
 - **Doublon voulu en l'état** : un PPS ou un SPS absent donne deux erreurs pour la même slice, `syn-*-pps-missing` ou `syn-*-sps-missing` (Syntaxe) et `vid-order-param-unavailable` (Vidéo, VCONF.ORDER.01). À dédoublonner plus tard.
@@ -774,13 +775,18 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - Aucun test ne vérifie qu'une nouvelle suite se juge de nouveau après une marche.
   - Deux PTS faux juste avant la première durée inconnue : pris pour une marche jusqu'à la fin du tronçon (points non jugés, pente affichée faussée). Une dérive faite de marches est masquée dès une durée inconnue. Les essais mêlés n'ont pas de préfixe connu, et le balayage reste à 25 images/s sans gigue (T4).
 - **Dette de l'interface Timing** :
+  - Changer de vidéo pendant la passe des buffers : la barre d'état dit « tâche annulée » sans dire que ce choix en est la cause, ni que la passe repart au retour (relecture finale, interface M3).
+  - Relance en file annulée avant de commencer (par l'utilisateur ou par le choix d'une autre vidéo) : l'onglet dit « interrompu à 0 % » sans courbe ni défaut, alors que les résultats d'avant restent au rapport. Seule une passe entière les ramène. À régler en gardant la demande précédente tant que la nouvelle n'a rien commencé (relecture finale, moteur m3).
+  - Rapport vide d'un contenu à plusieurs vidéos : jamais vert, puisque la passe des buffers ne suit que la vidéo choisie ; c'est dit.
   - Pendant l'analyse, la courbe provisoire relie les deux côtés d'une rupture ; elle se corrige à la fin (T8 D1).
-  - Infobulle de sourdine : elle dit la règle coupée dans les réglages, alors que le message est au-delà du seuil de sourdine ; visible seulement avec un seuil abaissé (T8 D2).
   - « ≈ » sur tout le reste d'un tronçon après un seul DTS qui ne croît pas, et infobulle qui ne cite pas les règles coupées (T8 D3, D5) ; notes absentes de l'en-tête quand la liste est repliée (T8 D4) ; ruptures très serrées expliquées par 50 repères au plus (T8 D6).
   - La pente absente se recherche en relisant toute la courbe à chaque lecture du fichier entier : non mesuré sur 24 h (T8 D7). Instant exact non essayé au passage de 2^33 (T8 D8).
   - Règles de timing coupées après une passe des buffers sans défaut : « rien n'a pu être jugé », au lieu de « jugé sous les anciennes règles » ; la LED est juste (T14).
   - Flux sans aucun point d'accès : jugé en entier, il peut être vert, alors que le même flux avec un point d'accès après 10 s reste neutre (T7).
 - **Dette des buffers** :
+  - H.222.0 §2.7.5 : un PTS est exigé aussi après un assèchement de EB quand `low_delay` = 1. Aucune règle du catalogue ne le contrôle.
+  - `discontinuity_indicator` dans un seul TS : le CPB du HRD continue, sans repartir. H.222.0 §2.4.3.5 y décrit une nouvelle base de temps et des buffers qui en portent deux ; elle ne dit pas que le HRD repart. Deux codages indépendants ainsi collés, sans jonction déclarée (HLS, Period, changement d'init), peuvent donc recevoir `buf-cpb-initial-delay` ou une autre faute de CPB : c'est la lecture stricte.
+  - Variante HLS TS en SAMPLE-AES : la syntaxe est refusée comme chiffrée, mais le DPB est simulé sur les octets chiffrés, et ses verdicts ne valent rien (relecture finale, transversal m1). À dire « chiffré », comme pour une piste MP4.
   - H.264, HEVC : pas d'essai du doute « images fixes » entre 10 et 60 s (T13 D1) ; au-delà de 60 s, le message cite la limite normale (D3) ; la piste de `buf-mb-overflow` sort même sans débordement de TB (D5) ; pas d'essai d'un fichier HTTP inchangé après le contrôle final (D6).
   - `mpts_long`, PID 256 et 259 : `buf-mb-overflow` atteint le plafond de 1 000 épisodes ; des fautes de plus n'en changeraient pas le nombre (T13 D4).
   - Doute de TB levé un peu tôt (T9 D1).
@@ -788,6 +794,8 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - HRD : l'essai des tailles incertaines prouve seulement qu'un doute est dit, pas lequel ; toute image peut-être en retard est tenue pour incertaine ; borne des délais alternatifs HEVC avec `sub_pic_hrd_params_present_flag` = 1 à confirmer dans la norme (T11).
   - DPB : perte entière d'une image dont il ne reste que la copie redondante ou une autre couche, tue par le modèle (le transport la signale) ; saut d'horloge en avant non vu ; la clause de `buf-dpb-overflow` dans une liste de règles reste celle du HRD (T12).
 - **Dette des essais et de l'outillage** : `cargo xtask fuzz` : un échec de construction laisse le témoin de CI « en cours » (T0b 1), le journal d'une faute est effacé par la passe suivante (T0b 2), le terminal ne montre pas la fin du journal fautif (T0b 3), l'essai d'arrêt ne vérifie pas la raison (T0b 4), `--time 0` ne lance que les premières cibles (T0b 5) ; `Gate::wait` sans délai dans `crates/ma-engine/tests/timing.rs`, commentaires mal placés vers `mask_sql` (T7). `timing_clean` ajoute environ 4 min en debug, surtout `uhd_big` et `mpts_long`.
+
+- **Question au porteur : TS en HTTP simple.** Un TS distant est retéléchargé en entier par chaque passe (indexation, TR 101 290, syntaxe, buffers), sans demande ni annonce, alors qu'un MP4 distant attend « Lancer ». Faut-il lui appliquer la même règle (`RemoteMedia`) ? Rien n'est changé en attendant (relecture finale, transversal m2).
 
 ## Étape M8f-bis, entre M8f et M8g
 

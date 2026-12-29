@@ -8,7 +8,7 @@
 
 Deux campagnes complètes le même matin, `cargo xtask measure` (commits 46e6a3e5 et 57c1b34e), 17 et 23 minutes, sans incident. La première a trouvé un vrai défaut, corrigé ; la seconde a tout remesuré sur le code corrigé. **Les deux sont publiées : la seconde n'efface pas la première.** Résultats marqués `dirty` (documents et deux archives de maquettes non commités) : ils ne valent pas preuve pour la version ; la Tâche 18 rejoue.
 
-**Sorties brutes.** Conservées : la 2e campagne (57c1b34e), la passe de PERF.TIMING.01 du §2 (b9d16c36) et les journaux de fuzz (§6). **Sans sortie brute conservée**, effacées au nettoyage de la tâche, donc non vérifiables après coup :
+**Sorties brutes.** Conservées : la 2e campagne (57c1b34e), la passe de PERF.TIMING.01 du §2 (b9d16c36) et les journaux de fuzz (§6). Les deux premières sont dans l'espace de travail de l'étape, hors du dépôt : `.superpowers/sdd/2026-12-25-m8f-timing-buffers/task-17-mesures/` (`campagne-57c1b34e`, `timing-b9d16c36`). Les journaux de fuzz ne sont que dans `target/fuzz-logs/` : une purge du cache les efface. **Sans sortie brute conservée**, effacées au nettoyage de la tâche, donc non vérifiables après coup :
 
 - toute la colonne « 1re » des deux tableaux, RPT.SCALE.01 à 1 244 ms compris ; les 540 ms et 0,4 ms de sa requête ;
 - la passe ciblée de PERF.OPEN.01 (0 échec, 6,3 s) : le seul résultat conservé de cette exigence reste un **échec** ;
@@ -103,7 +103,7 @@ La Tâche 18 rejoue la campagne sur un commit propre et garde ses sorties.
 
 ## 2. PERF.TIMING.01
 
-Passe ciblée `cargo xtask measure --only PERF.TIMING.01` sur le commit b9d16c36 (tour de correction), sorties brutes conservées. Les deux campagnes (§1) donnent la même chose pour les trois derniers critères. Les seuils des buffers et du redessin sont **proposés, à confirmer par le porteur**.
+Passe ciblée `cargo xtask measure --only PERF.TIMING.01` sur le commit b9d16c36 (tour de correction), sorties brutes conservées. Elle est marquée `dirty` elle aussi, donc sans valeur de preuve pour la version (§1). Les deux campagnes (§1) donnent la même chose pour les trois derniers critères. Les seuils des buffers et du redessin sont **proposés, à confirmer par le porteur**.
 
 | Critère | Seuil | Résultat | Verdict |
 |---|---|---|---|
