@@ -303,6 +303,8 @@ describe("defects", () => {
     const unjudged: TimingUnjudged[] = [
       { ...u, rule: "buf-dpb-overflow", why: "unknown_refs", count: 500 },
       { ...u, rule: "buf-mb-overflow", why: "loss", count: 20 },
+      // Jugé par l'analyse de timing, pas par le T-STD.
+      { ...u, rule: "buf-late", why: "unknown_byte", count: 900 },
       // Le séjour seul : il ne rend pas la courbe partielle.
       { ...u, rule: "buf-delay", why: "maybe_still", count: 900 },
     ];

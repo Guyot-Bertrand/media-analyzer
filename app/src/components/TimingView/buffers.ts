@@ -118,8 +118,11 @@ export const faultyModels = (models: readonly BufferModel[], shown: BufferModel,
 /** Un défaut de CPB peut venir de plusieurs : la vue ne dit pas duquel. */
 export const cpbUnsure = (models: readonly BufferModel[]): boolean => models.filter((m) => m.bands.some((b) => b.id === "cpb" && b.info.faults !== 0)).length > 1;
 
-/** Règles du T-STD à part : ce qu'elles laissent ne rend pas ses courbes partielles. */
-const ASIDE: readonly string[] = ["buf-delay", "buf-eb-underflow", "buf-mb-underflow"];
+/**
+ * Règles vues sur le T-STD, dont les images laissées de côté ne rendent pas ses courbes partielles : jugées à part, ou
+ * par l'analyse de timing (`buf-late`).
+ */
+const ASIDE: readonly string[] = ["buf-late", "buf-delay", "buf-eb-underflow", "buf-mb-underflow"];
 /** Ce qui rend partielles les courbes de `m`, et jamais la cause d'un autre modèle. */
 export const modelGaps = (list: readonly TimingUnjudged[], m: BufferModel): TimingUnjudged[] =>
   list.filter((u) => !ASIDE.includes(u.rule) && m.bands.some((b) => ruleBand(u.rule) === b.id));

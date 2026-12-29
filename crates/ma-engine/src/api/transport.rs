@@ -79,7 +79,9 @@ pub enum AnalysisWait {
     /// l'indexation l'ont été en entier et restent en cache : seuls ceux qui n'y sont plus sont
     /// redemandés.
     RemoteMedia,
-    /// Réglage `analysis.launch` : jamais lancée seule.
+    /// Réglage `analysis.launch` : jamais lancée seule. Pour les buffers, aussi le réglage
+    /// `timing.buffers = on_open`, le défaut : la passe part à l'ouverture de l'onglet Timing, sans qu'aucun
+    /// réglage n'ait changé.
     OnDemand,
     /// Pas de décodage matériel : elle ralentirait la navigation.
     SoftwareDecoding,
