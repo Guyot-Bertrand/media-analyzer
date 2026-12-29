@@ -47,7 +47,10 @@ ts-picture-missing = Paquets perdus sur le PID { $pid } : { $count ->
         [one] { $count } image manque, placée d'après les images voisines
        *[other] { $count } images manquent, placées d'après les images voisines
     }.
-ts-picture-missing-about = Longue perte sur le PID { $pid } : environ { $count } images manquent, montrées par une seule case. Les numéros des images suivantes sont approximatifs.
+ts-picture-missing-about = Longue perte sur le PID { $pid } : { $count ->
+        [one] environ { $count } image manque, montrée
+       *[other] environ { $count } images manquent, montrées
+    } par une seule case. Les numéros des images suivantes sont approximatifs.
 ts-picture-missing-unknown = { $why ->
         [clock_break] Rupture sur le PID { $pid } : le compteur et l'horloge changent ici (perte, ou fichiers mis bout à bout), nombre d'images manquantes inconnu
         [variable_rate] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : la cadence des images voisines n'est pas régulière, ou pas établie
@@ -1858,7 +1861,9 @@ export-timing-why = { $reason ->
    *[other] raison que cette version ne sait pas nommer
 }
 export-diag-title = Diagnostic de Media Analyzer
-export-diag-content = Contenu : versions, structure du flux, en-têtes des premiers paquets et de ceux autour de l'image choisie, index, messages, journal, décodage
+export-diag-content = Contenu : versions, structure du flux, en-têtes des premiers paquets et de ceux autour de l'image choisie s'il y en a une, index, messages, journal, issues de décodage connues
+export-diag-content-index = Contenu : versions, structure du fichier, index des images, messages, journal, issues de décodage connues
+export-diag-content-unopened = Contenu : versions, état de l'ouverture et son erreur, journal ; en-têtes des premiers paquets seulement si la source est un TS local lisible
 export-diag-absent = Absent : image, son, texte des sous-titres, contenu des paquets, noms réels (fichiers, dossiers, adresses, services), texte brut des erreurs de FFmpeg
 export-diag-names = Noms fabriqués : fichier-1, dossier-1, hote-1, texte-1. Le même nom désigne toujours la même chose dans ce fichier.
 export-diag-review = À relire avant l'envoi

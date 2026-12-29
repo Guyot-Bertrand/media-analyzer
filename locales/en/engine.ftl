@@ -47,7 +47,10 @@ ts-picture-missing = Packets lost on PID { $pid }: { $count ->
         [one] { $count } picture is missing, placed from its neighbours
        *[other] { $count } pictures are missing, placed from their neighbours
     }.
-ts-picture-missing-about = Long loss on PID { $pid }: about { $count } pictures are missing, shown as a single entry. The numbers of the following pictures are approximate.
+ts-picture-missing-about = Long loss on PID { $pid }: { $count ->
+        [one] about { $count } picture is missing
+       *[other] about { $count } pictures are missing
+    }, shown as a single entry. The numbers of the following pictures are approximate.
 ts-picture-missing-unknown = { $why ->
         [clock_break] Break on PID { $pid }: the counter and the clock change here (loss, or files joined end to end), unknown number of missing pictures
         [variable_rate] Loss on PID { $pid }, unknown number of missing pictures: the rate of the neighbouring pictures is not regular, or not established
@@ -1842,7 +1845,9 @@ export-timing-why = { $reason ->
    *[other] reason this version cannot name
 }
 export-diag-title = Media Analyzer diagnostic
-export-diag-content = Contents: versions, stream structure, headers of the first packets and of those around the chosen picture, index, messages, journal, decoding
+export-diag-content = Contents: versions, stream structure, headers of the first packets and of those around the chosen picture if there is one, index, messages, journal, known decoding outcomes
+export-diag-content-index = Contents: versions, file structure, picture index, messages, journal, known decoding outcomes
+export-diag-content-unopened = Contents: versions, state of the opening and its error, journal; headers of the first packets only if the source is a readable local TS
 export-diag-absent = Left out: picture, sound, subtitle text, packet contents, real names (files, folders, addresses, services), raw text of FFmpeg errors
 export-diag-names = Made-up names: fichier-1 (file), dossier-1 (folder), hote-1 (host), texte-1 (text). The same name always means the same thing in this file.
 export-diag-review = Read it through before sending it

@@ -1270,9 +1270,19 @@ pub(crate) const EXPORT_DIAG_TITLE: MsgDef = MsgDef {
     id: "export-diag-title",
     params: &[],
 };
-/// Export de diagnostic. En-tête : ce que le fichier contient.
+/// Export de diagnostic. En-tête : ce que le fichier contient, pour un TS ouvert.
 pub(crate) const EXPORT_DIAG_CONTENT: MsgDef = MsgDef {
     id: "export-diag-content",
+    params: &[],
+};
+/// Le même, pour un média ouvert qui n'est pas un TS : aucun paquet.
+pub(crate) const EXPORT_DIAG_CONTENT_INDEX: MsgDef = MsgDef {
+    id: "export-diag-content-index",
+    params: &[],
+};
+/// Le même, sans média ouvert : ni structure, ni index, ni messages.
+pub(crate) const EXPORT_DIAG_CONTENT_UNOPENED: MsgDef = MsgDef {
+    id: "export-diag-content-unopened",
     params: &[],
 };
 /// Export de diagnostic. En-tête : ce qui n'y est pas.
@@ -1389,6 +1399,8 @@ pub const MESSAGES: &[MsgDef] = &[
     SEARCH_REBUILD_FAILED,
     EXPORT_DIAG_TITLE,
     EXPORT_DIAG_CONTENT,
+    EXPORT_DIAG_CONTENT_INDEX,
+    EXPORT_DIAG_CONTENT_UNOPENED,
     EXPORT_DIAG_ABSENT,
     EXPORT_DIAG_NAMES,
     EXPORT_DIAG_REVIEW,

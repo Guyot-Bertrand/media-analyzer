@@ -72,7 +72,7 @@ export interface DirEntry {
   modifiedMs: number | null;
 }
 
-/** Contenu d'un dossier ; `truncated` : l'hôte a coupé la liste (trop d'entrées). */
+/** Contenu d'un dossier ; `truncated` : il manque des entrées (trop nombreuses, ou lecture en erreur en cours de liste). */
 export interface DirListing {
   entries: DirEntry[];
   truncated: boolean;

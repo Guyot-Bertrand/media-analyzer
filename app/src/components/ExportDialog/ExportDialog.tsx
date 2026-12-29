@@ -214,8 +214,11 @@ export function ExportDialog({
   const completion = useRef(0);
   /** Annulation demandée pendant le lancement : la tâche est annulée dès que le moteur la nomme. */
   const cancelAsked = useRef(false);
+  const lastJob = useRef<JobId | null>(null);
   /** Annulation demandée : le dialogue peut se fermer, même si la tâche tarde à s'arrêter (partage muet). */
   const [cancelling, setCancelling] = useState(false);
+  /** Annulation refusée ou restée sans réponse : elle peut être redemandée. */
+  const [cancelFailure, setCancelFailure] = useState<Failure | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [invalid, setInvalid] = useState<string | null>(null);
   // Sélecteur sans état local (revue finale V-I1) : un sélecteur qui lirait `phase` pourrait manquer
@@ -310,6 +313,16 @@ export function ExportDialog({
     if (idleElsewhere) onClose();
   }, [idleElsewhere, onClose]);
 
+  /** Annule la tâche `job` ; un refus rend « Annuler » et se dit. */
+  const cancelJob = (job: JobId): void => {
+    client.call("cancel_job", { session, job }).catch((e: unknown) => {
+      // Tâche finie entre-temps, et une autre lancée : ce refus n'est pas le sien.
+      if (lastJob.current !== job) return;
+      setCancelling(false);
+      setCancelFailure(asFailure(e));
+    });
+  };
+
   const start = (): void => {
     // Rien à exporter (ou rang de l'image pas encore lu) : ce refus prime sur un chemin invalide.
     if (blocked) return;
@@ -324,7 +337,9 @@ export function ExportDialog({
     }
     setInvalid(null);
     cancelAsked.current = false;
+    lastJob.current = null;
     setCancelling(false);
+    setCancelFailure(null);
     setPhase({ kind: "starting" });
     if (source.kind === "frame") return;
     const asked =
@@ -342,28 +357,32 @@ export function ExportDialog({
             });
     asked.then(
       ({ job: j }) => {
+        lastJob.current = j;
         setPhase({ kind: "running", job: j, path: p });
         // Annulé pendant le lancement : la tâche est annulée dès qu'elle est connue (hors de la
         // mise à jour d'état, qui peut être rejouée).
-        if (cancelAsked.current) client.call("cancel_job", { session, job: j }).catch(() => undefined);
+        if (cancelAsked.current) cancelJob(j);
       },
       (e: unknown) => setPhase({ kind: "refused", error: asFailure(e) }),
     );
   };
   const cancel = (): void => {
     setCancelling(true);
+    setCancelFailure(null);
     if (phase.kind === "starting") cancelAsked.current = true;
     if (phase.kind !== "running") return;
-    client.call("cancel_job", { session, job: phase.job }).catch(() => undefined);
+    cancelJob(phase.job);
   };
 
   const stopping = busy && cancelling;
+  /** Raison d'une annulation qui n'est pas passée, tant que l'export dure. */
+  const notCancelled = busy ? cancelFailure : null;
 
-  /** Échap : annule l'export en cours, sinon (ou annulation déjà demandée) ferme ; la tabulation reste dans le dialogue. */
+  /** Échap : annule l'export en cours, sinon (ou annulation déjà demandée, même en vain) ferme ; la tabulation reste dans le dialogue. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (busy && !stopping) cancel();
+      if (busy && !stopping && notCancelled === null) cancel();
       else onClose();
       return;
     }
@@ -416,6 +435,7 @@ export function ExportDialog({
     message = t(DONE_IDS[source.kind], { path: phase.path });
   }
   else if (stopping) message = t("export-dlg-cancelling");
+  else if (notCancelled !== null) message = t("export-dlg-cancel-failed", { reason: failureText(notCancelled).message });
   else if (state === "cancelled") message = t("export-dlg-cancelled");
   else if (frameProblem !== null && phase.kind === "idle") {
     const pres = formatInt(frameWait?.presIdx ?? 0, lang);
@@ -543,20 +563,22 @@ export function ExportDialog({
           </div>
         )}
         {message !== null && (
-          <div className="export-message" role={state === "failed" ? "alert" : "status"} data-testid="export-message">
+          <div className="export-message" role={state === "failed" || notCancelled !== null ? "alert" : "status"} data-testid="export-message">
             {failure !== null && <Led state={failureLed(failure)} size={14} label={t(LED_LABEL_IDS[failureLed(failure)])} />}
+            {notCancelled !== null && <Led state={failureLed(notCancelled)} size={14} label={t(LED_LABEL_IDS[failureLed(notCancelled)])} />}
             {state === "done" && <Led state="ok" size={14} label={t(LED_LABEL_IDS.ok)} />}
             <span>{message}</span>
           </div>
         )}
         <div className="export-actions">
-          {busy && !stopping ? (
+          {busy && !stopping && (
             <Tooltip content={t("export-dlg-cancel-tip")}>
               <button type="button" className="button button-secondary" data-testid="export-cancel" onClick={cancel}>
                 {t("action-cancel")}
               </button>
             </Tooltip>
-          ) : (
+          )}
+          {(!busy || stopping || notCancelled !== null) && (
             <Tooltip content={t("export-dlg-close-tip")}>
               <button type="button" className="button button-secondary" data-testid="export-close" onClick={onClose}>
                 {t("action-close")}

@@ -215,9 +215,15 @@ pub(crate) fn run(
         dropped: 0,
         names: Names::default(),
     };
+    // Ce que les sections pourront dire de cette source.
+    let content = match state.media.as_deref().map(MediaFile::format) {
+        None => text::EXPORT_DIAG_CONTENT_UNOPENED,
+        Some(FormatKind::Ts { .. }) => text::EXPORT_DIAG_CONTENT,
+        Some(_) => text::EXPORT_DIAG_CONTENT_INDEX,
+    };
     for def in [
         text::EXPORT_DIAG_TITLE,
-        text::EXPORT_DIAG_CONTENT,
+        content,
         text::EXPORT_DIAG_ABSENT,
         text::EXPORT_DIAG_NAMES,
         text::EXPORT_DIAG_REVIEW,

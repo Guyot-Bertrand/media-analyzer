@@ -2,6 +2,7 @@ import type { ExportReportRequest, ExportViewRequest, JobInfo } from "@contract"
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { describe, expect, test } from "vitest";
+import { TransportFailure } from "../../api/errors";
 import type { Host } from "../../api/types";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
@@ -173,6 +174,57 @@ describe("export dialog", () => {
     );
     act(() => transport.emit({ type: "job", job: exportJob({ state: "cancelled" }) }));
     expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "cancelled");
+  });
+
+  test("a refused cancellation is said, can be asked again, and lets the dialog close", async () => {
+    covers("RPT.EXPORT.01");
+    const transport = engine();
+    transport.on("cancel_job", () => {
+      throw new TransportFailure("disconnected", "socket closed");
+    });
+    const closed: number[] = [];
+    renderWithApp(<ExportDialog session={1} source={{ kind: "report", filter: {}, count: 6 }} onClose={() => closed.push(1)} />, { state, transport });
+    const cancels = (): number => transport.calls.filter((c) => c.method === "cancel_job").length;
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
+    fireEvent.click(screen.getByTestId("export-cancel"));
+    const said = await screen.findByRole("alert");
+    expect(said).toHaveTextContent(/^.*Annulation non confirmée, l’export peut continuer/);
+    expect(said).not.toHaveTextContent("Annulation demandée");
+    expect(screen.getByTestId("export-close")).toBeInTheDocument();
+    // Second essai, accepté cette fois.
+    transport.on("cancel_job", () => null);
+    fireEvent.click(screen.getByTestId("export-cancel"));
+    expect(cancels()).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("export-message")).toHaveTextContent("Annulation demandée");
+    expect(closed).toEqual([]);
+  });
+
+  test("a refused cancellation asked while the export starts is said too, and escape then closes", async () => {
+    const transport = new FakeTransport();
+    let answer: (() => void) | null = null;
+    transport.on(
+      "export_report",
+      (r) =>
+        new Promise((resolve) => {
+          answer = () => resolve({ session: r.session, value: { job: 9 } });
+        }),
+    );
+    transport.on("cancel_job", () => {
+      throw new TransportFailure("disconnected", "socket closed");
+    });
+    const closed: number[] = [];
+    renderWithApp(<ExportDialog session={1} source={{ kind: "report", filter: {}, count: 6 }} onClose={() => closed.push(1)} />, { state, transport });
+    fireEvent.click(screen.getByTestId("export-start"));
+    fireEvent.click(screen.getByTestId("export-cancel"));
+    await waitFor(() => expect(answer).not.toBeNull());
+    act(() => answer?.());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Annulation non confirmée");
+    expect(screen.getByTestId("export-cancel")).toBeInTheDocument();
+    // Un moteur injoignable ne retient pas le dialogue.
+    fireEvent.keyDown(screen.getByTestId("export-dialog"), { key: "Escape" });
+    expect(closed).toEqual([1]);
   });
 
   test("a running export of a replaced file ends on file closed", async () => {

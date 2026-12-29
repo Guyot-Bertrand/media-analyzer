@@ -662,6 +662,47 @@ fn header_says_what_is_missing() {
     assert_eq!(body(&fr), body(&en));
 }
 
+/// Ligne « Contenu » de l'en-tête.
+fn content(text: &str) -> &str {
+    text.lines()
+        .find(|l| l.starts_with("Contenu") || l.starts_with("Contents"))
+        .unwrap()
+}
+
+/// L'en-tête n'annonce que ce que la source permet : des paquets pour un TS, un index pour un média ouvert.
+#[covers("DIAG.EXPORT.01")]
+#[test]
+fn header_announces_only_what_the_source_has() {
+    const WORDS: [(Locale, &str, &str); 2] = [
+        (Locale::Fr, "en-têtes", "index"),
+        (Locale::En, "headers", "index"),
+    ];
+    let t = engine_with_ffmpeg();
+    for (name, has_packets) in [
+        ("ts_ref", true),
+        ("mp4_h264_aac", false),
+        ("es_h264", false),
+    ] {
+        let s = open_at(&t, &corpus_file(name));
+        for (lang, packets, index) in WORDS {
+            let text = export_in(&t, s, None, lang);
+            let line = content(&text);
+            assert_eq!(line.contains(packets), has_packets, "{name} : {line}");
+            assert!(line.contains(index), "{name} : {line}");
+        }
+    }
+    let s = t.open(&t.files.path().join("absent.ts"), None);
+    wait_failed(&t, s);
+    for (lang, _, index) in WORDS {
+        let text = export_in(&t, s, None, lang);
+        let line = content(&text);
+        assert!(!line.contains(index), "{line}");
+        // Des paquets peuvent être lus, mais d'un TS local seulement.
+        let only = ["seulement si", "only if"];
+        assert!(only.iter().any(|w| line.contains(w)), "{line}");
+    }
+}
+
 /// Annulé au milieu de l'écriture : ni fichier, ni reste à côté.
 #[covers("DIAG.EXPORT.01")]
 #[test]

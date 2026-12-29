@@ -128,6 +128,26 @@ mod tests {
     }
 
     #[test]
+    fn a_long_loss_of_one_picture_is_singular() {
+        let read = |lang, n| {
+            let params = vec![
+                ("pid", ParamValue::Pid(256)),
+                ("count", ParamValue::UInt(n)),
+            ];
+            Renderer::new(lang).render(&msg("ts-picture-missing-about", params))
+        };
+        for (lang, n, want) in [
+            (Locale::Fr, 1, "environ 1 image manque, montrée"),
+            (Locale::Fr, 40, "environ 40 images manquent, montrées"),
+            (Locale::En, 1, "about 1 picture is missing, shown"),
+            (Locale::En, 40, "about 40 pictures are missing, shown"),
+        ] {
+            let text = read(lang, n);
+            assert!(text.contains(want), "{text}");
+        }
+    }
+
+    #[test]
     fn renders_in_both_languages_without_isolation_marks() {
         let m = msg(
             "ts-cc-gap",
