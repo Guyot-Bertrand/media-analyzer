@@ -147,16 +147,16 @@ fn hevc(units: &[&[u8]], pic_struct: Option<u8>) -> Option<StreamDecl> {
     let f = ma_h265::facts_shown(sps, vps, None, pic_struct);
     let frames = f.coding != PictureCoding::Fields;
     let told = ma_h265::frame_field_info(sps);
-    // Une image affichée en deux trames dure deux durées élémentaires à cadence fixe seulement ; une
-    // image répétée dure plus que la fréquence ne le dit.
+    let fixed = fixed_rate(sps, vps);
+    // `pic_struct` ne donne la durée d'une image qu'à cadence fixe : sinon, le tic n'est qu'une unité de
+    // temps. Une image répétée dure plus que la fréquence ne le dit.
     let timing = match pic_struct {
         _ if !told => frames,
-        Some(0) => frames,
-        Some(3 | 4) => frames && fixed_rate(sps, vps),
+        Some(0 | 3 | 4) => frames && fixed,
         _ => false,
     };
     Some(StreamDecl {
-        wants_pic_struct: frames && told && pic_struct.is_none(),
+        wants_pic_struct: frames && fixed && told && pic_struct.is_none(),
         ..declared(f, timing)
     })
 }

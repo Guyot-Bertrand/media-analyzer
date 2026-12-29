@@ -351,20 +351,23 @@ fn frame_rate_vui_vs_stts() {
 }
 
 /// HEVC de cadence fixe, 50 tics par seconde, dont le SPS annonce `pic_struct` : 25 images par seconde ne
-/// contredisent le flux que si une image dure un tic. Sans `pic_struct`, ou pour une image répétée, rien ne se dit.
+/// contredisent le flux que si une image dure un tic. Sans `pic_struct`, pour une image répétée, ou sans cadence
+/// fixe (le tic n'est alors qu'une unité de temps), rien ne se dit.
 #[ma_trace::covers("MP4.DECL.05")]
 #[test]
 fn hevc_frame_rate_follows_pic_struct() {
-    let clock = Some(HevcClock {
-        fixed: true,
-        pic_struct: true,
-    });
-    for (shown, wrong) in [
-        (Some(0), true),
-        (Some(3), false),
-        (Some(7), false),
-        (None, false),
+    for (fixed, shown, wrong) in [
+        (true, Some(0), true),
+        (true, Some(3), false),
+        (true, Some(7), false),
+        (true, None, false),
+        (false, Some(0), false),
+        (false, Some(3), false),
     ] {
+        let clock = Some(HevcClock {
+            fixed,
+            pic_struct: true,
+        });
         let es = hevc::picture(clock, shown).repeat(10);
         let (config, samples) = es_samples(&es, Codec::Hevc, 4, 3_600);
         let bytes = build(&Mp4Spec {
@@ -392,7 +395,7 @@ fn hevc_frame_rate_follows_pic_struct() {
         });
         let d = declared_of(&bytes);
         let found: Vec<_> = d.iter().filter(|x| x.id == FRAME_RATE).collect();
-        assert_eq!(found.len(), usize::from(wrong), "{shown:?} {d:#?}");
+        assert_eq!(found.len(), usize::from(wrong), "{fixed} {shown:?} {d:#?}");
         for x in found {
             assert_eq!(text(x, "declared"), "50/1");
             assert_eq!(text(x, "measured"), "25/1");

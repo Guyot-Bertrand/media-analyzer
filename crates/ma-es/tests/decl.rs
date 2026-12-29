@@ -265,9 +265,15 @@ fn hevc_fixed_rate_follows_the_pic_struct_of_a_picture() {
     let d = decl(&plain, None);
     assert_eq!((d.frame_timing, d.wants_pic_struct), (true, false));
 
-    // Sans cadence fixe, le tableau ne vaut pas : en trames, un tic peut être une image ou une trame.
+    // Sans cadence fixe, le tic n'est qu'une unité de temps : aucun `pic_struct` ne donne la durée d'une image.
     let free = set(false, true);
     assert_eq!(timing(&free, Some(0)).frame_rate, None);
-    assert!(decl(&free, Some(0)).frame_timing);
-    assert!(!decl(&free, Some(3)).frame_timing);
+    for shown in [None, Some(0), Some(3)] {
+        let d = decl(&free, shown);
+        assert_eq!(
+            (d.frame_timing, d.wants_pic_struct),
+            (false, false),
+            "{shown:?}"
+        );
+    }
 }

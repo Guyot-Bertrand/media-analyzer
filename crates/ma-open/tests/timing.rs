@@ -660,7 +660,9 @@ fn hevc_with_pic_struct_drifts_from_its_declared_rate() {
         _ => (pts(2_000, 1_800, 0) + (i - 2_000) * 3_600, Some(3)),
     });
     let both = seen(&hevc_fixed(both));
-    assert!(!both.faults().contains(&"tim-cadence-drift"), "{both:#?}");
+    for rule in ["tim-cadence-drift", "tim-cadence-step"] {
+        assert!(!both.faults().contains(&rule), "{rule} {both:#?}");
+    }
     // `pic_struct` annoncé, jamais écrit : aucune cadence déclarée.
     let mute = seen(&hevc_fixed((0..2_000).map(|i| (pts(i, 3_600, 0), None))));
     assert_clean(&mute);
