@@ -60,6 +60,7 @@ fn from_start(a: &BuffersAnalysis, video: u32, from: i64, to: i64) -> FineCurves
     FineCurves {
         curves: window.curves,
         pictures: window.pictures,
+        unsure: window.unsure,
     }
 }
 

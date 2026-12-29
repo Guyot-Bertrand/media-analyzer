@@ -569,7 +569,9 @@ pub(crate) fn series(
             continue;
         };
         let at = (AxisTime(window.0), AxisTime(window.1));
-        let (points, exact) = if let Some(f) = &fine {
+        // Une courbe que la relecture n'a pas pu refaire garde les tranches de la passe.
+        let redone = fine.as_ref().filter(|f| !f.unsure.contains(&id));
+        let (points, exact) = if let Some(f) = redone {
             let list = f.curves.iter().find(|c| c.0 == id);
             let list = list.map_or(&[][..], |c| &c.1);
             exact_points(list, f, &segments, window, q.points)
@@ -843,6 +845,7 @@ mod tests {
         let fine = FineCurves {
             curves: Vec::new(),
             pictures: vec![mark(10, 7), mark(30, 8)],
+            unsure: Vec::new(),
         };
         let (all, exact) = exact_points(&list, &fine, &[], (5, 25), 100);
         assert!(exact);

@@ -69,6 +69,8 @@ pub struct FineCurves {
     /// (instant de l'axe, valeur) ; deux points au même instant : avant, puis après une marche.
     pub curves: Vec<(CurveId, Vec<(i64, u64)>)>,
     pub pictures: Vec<PictureMark>,
+    /// Courbes sans aucun point ici : elles dépendent d'images trop loin après la fenêtre pour être lues.
+    pub unsure: Vec<CurveId>,
 }
 
 /// Retrait d'une image, et le remplissage de chaque courbe demandée juste avant lui ; `None` : la courbe n'en
@@ -206,6 +208,7 @@ impl BuffersAnalysis {
         done.map(|w| FineCurves {
             curves: w.curves,
             pictures: w.pictures,
+            unsure: w.unsure,
         })
     }
 

@@ -108,7 +108,7 @@ impl Channel {
         }
     }
 
-    fn curve(self, buf: Buf) -> CurveId {
+    pub(super) fn curve(self, buf: Buf) -> CurveId {
         match (self, buf) {
             (Channel::Cpb(t), _) => CurveId::Cpb {
                 vcl: !t.nal,
@@ -356,6 +356,8 @@ pub(super) struct Window {
     pub pictures: Vec<PictureMark>,
     /// Au lieu des points, le remplissage à chaque retrait.
     pub removals: Option<Removals>,
+    /// Courbes que la suite du flux, pas lue, aurait encore changées dans la fenêtre : aucun point.
+    pub unsure: Vec<CurveId>,
 }
 
 impl Window {
@@ -368,7 +370,25 @@ impl Window {
             seen: Vec::new(),
             pictures: Vec::new(),
             removals: None,
+            unsure: Vec::new(),
         }
+    }
+
+    /// La lecture s'arrête avant la fin du flux, et ces courbes ont encore des images en attente : ce qui
+    /// n'est pas déjà connu d'elles ne le sera pas.
+    pub(super) fn cut(&mut self, pending: Vec<CurveId>) {
+        if let Some(r) = &mut self.removals {
+            r.settle(i64::MAX, true);
+            return;
+        }
+        let late = |id: &CurveId| self.seen.iter().any(|s| s.0 == *id && s.1 <= self.to);
+        self.unsure = pending.into_iter().filter(late).collect();
+    }
+
+    /// Une courbe à demi connue n'a aucun point.
+    pub(super) fn settled(mut self) -> Window {
+        self.curves.retain(|c| !self.unsure.contains(&c.0));
+        self
     }
 
     /// L'image qui suit, avant ce que les modèles en disent.

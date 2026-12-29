@@ -81,6 +81,8 @@ struct Engine {
     said: Vec<Message>,
     unreachable: Unreachable,
     last: Spot,
+    /// Fenêtre fine couverte : la suite du flux n'est pas lue.
+    cut: bool,
 }
 
 impl Engine {
@@ -278,6 +280,13 @@ impl Job<'_> {
         };
         self.follow(&mut e.0, e.1, &mut Vec::new())?;
         let mut e = e.0;
+        if e.cut {
+            // Une attente initiale plus longue que ce qui a été lu : des images à venir entraient déjà.
+            let pending = e.models.pending();
+            if let Some(w) = e.out.window_mut() {
+                w.cut(pending);
+            }
+        }
         // Fin du flux : ce que les modèles gardent encore sort maintenant.
         let codec = e.models.codec();
         let old = std::mem::replace(&mut e.models, Models::new(codec, false, &[]));
@@ -289,6 +298,7 @@ impl Job<'_> {
         if let Some(r) = window.as_mut().and_then(|w| w.removals.as_mut()) {
             r.settle(i64::MAX, true);
         }
+        let window = window.map(Window::settled);
         window.ok_or(Stop::Failed(CheckError::Panicked))
     }
 
@@ -301,6 +311,7 @@ impl Job<'_> {
             said: Vec::new(),
             unreachable: Unreachable::default(),
             last: Spot::default(),
+            cut: false,
         }
     }
 
@@ -339,8 +350,14 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// La fenêtre fine est couverte. Les retraits déjà sûrs s'en vont.
+    /// La fenêtre fine est couverte : la lecture s'arrête là.
     fn covered(e: &mut Engine) -> bool {
+        e.cut = Self::past(e);
+        e.cut
+    }
+
+    /// La fenêtre fine est passée. Les retraits déjà sûrs s'en vont.
+    fn past(e: &mut Engine) -> bool {
         let axis = e.last.axis;
         let reached = axis.saturating_sub(PAST_WINDOW);
         let fed = e.track.as_ref().is_none_or(|t| t.past(reached));

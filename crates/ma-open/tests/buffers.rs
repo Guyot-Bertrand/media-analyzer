@@ -862,6 +862,58 @@ fn the_first_window_waits_for_a_slow_cpb() {
     }
 }
 
+/// Attente initiale plus longue que ce qui se lit après une fenêtre : des images jamais lues sont déjà dans le
+/// CPB. Ses niveaux n'ont alors aucun point exact, plutôt que des points trop bas.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn a_wait_longer_than_the_reading_gives_no_exact_level() {
+    let stream = HrdStream {
+        pairs: false,
+        initial: 15 * 90_000,
+        bytes: 2_000,
+        ..PAIRS
+    };
+    let es: Vec<u8> = stream.images(0, 600).concat();
+    let media = mp4(&es, 3_600);
+    let m = media.media.as_ref();
+    let video = m.videos()[0].id;
+    let s = analysed(m, video);
+    let a = m.buffers_analysis().unwrap();
+    let removals = |to: i64| -> Vec<_> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        std::thread::scope(|scope| {
+            let got = scope.spawn(|| rx.into_iter().flatten().collect());
+            let of = (AxisTime(0), AxisTime(to));
+            a.removals(s.run, video, &[CPB], of, &|| false, tx).unwrap();
+            got.join().unwrap()
+        })
+    };
+    let fine = |from: i64| {
+        let to = AxisTime(from + SECOND / 5);
+        a.fine(s.run, video, AxisTime(from), to, &|| false).unwrap()
+    };
+    let early = fine(0);
+    assert!(early.curves.iter().all(|c| c.0 != CPB), "{early:#?}");
+    assert_eq!(early.unsure, [CPB]);
+    assert!(early.pictures.len() >= 5);
+    // De même du remplissage à chaque retrait : inconnu, jamais trop bas.
+    let part = removals(SECOND / 5);
+    assert!(!part.is_empty() && part.iter().all(|r| r.levels[0].is_none()));
+    // Assez près de la fin, tout est lu.
+    let late = fine(20 * SECOND);
+    assert_eq!(late.unsure, []);
+    let points = &late.curves.iter().find(|c| c.0 == CPB).unwrap().1;
+    let all = removals(i64::MAX);
+    let (lo, hi) = (20 * SECOND, 20 * SECOND + SECOND / 5);
+    let mut known = 0;
+    for r in all.iter().filter(|r| (lo..=hi).contains(&r.mark.t)) {
+        let at = points.iter().find(|p| p.0 == r.mark.t).expect("retrait");
+        assert_eq!(Some(at.1), r.levels[0], "{:?}", r.mark);
+        known += 1;
+    }
+    assert!(known >= 5, "{known}");
+}
+
 // ------------------------------------------------------------------ entrées hostiles
 
 /// 64 CPB dont aucun ne se vide : les points de reprise trop gros ne sont pas refaits à chaque image.

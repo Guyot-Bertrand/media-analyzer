@@ -17,6 +17,7 @@ use ma_core::{
     Codec, MAX_START_WAIT, Marking, Message, PictureRefs, Rational, TICKS_PER_SECOND, UnjudgedWhy,
 };
 use ma_es::{BufferDecl, BufferPicture, BufferWalker, RefsWalker, StoredParam};
+use ma_store::CurveId;
 
 use super::out::{Channel, Event, Group, Kind, Out, Spot, Tap};
 use super::params;
@@ -25,7 +26,7 @@ use crate::syntax::has_sets;
 /// Écart au-delà duquel l'horloge du HRD se recale sur celle du flux : elles dérivent l'une de l'autre.
 const DRIFT: i64 = TICKS_PER_SECOND / 1_000;
 
-const VERSION: u32 = u32::from_le_bytes(*b"mod2");
+const VERSION: u32 = u32::from_le_bytes(*b"mod3");
 
 /// Entrée de l'index à donner aux modèles.
 #[derive(Debug, Clone, Copy)]
@@ -265,6 +266,13 @@ impl Models {
     /// Test qui donne les instants : le premier HRD NAL, sinon VCL.
     fn lead(&self) -> Option<usize> {
         self.tests.iter().position(|t| t.model.is_ok())
+    }
+
+    /// CPB déclarés dont des images entrées attendent encore leur retrait.
+    pub(super) fn pending(&self) -> Vec<CurveId> {
+        let waits = |t: &&Test| t.model.as_ref().is_ok_and(|m| m.waiting() > 0);
+        let curve = |t: &Test| Channel::Cpb(t.params.test).curve(Buf::Cpb);
+        self.tests.iter().filter(waits).map(curve).collect()
     }
 
     /// Entrée suivante.
@@ -894,6 +902,7 @@ impl Models {
     pub(super) fn save(&self) -> Vec<u8> {
         seal(VERSION, |b| {
             self.refs.as_ref().map(RefsWalker::save).put(b);
+            self.walker.shown().put(b);
             for f in [
                 self.refs_lost,
                 self.need_sets,
@@ -943,6 +952,7 @@ impl Models {
         if let Some(state) = Option::<Vec<u8>>::get(b)? {
             m.refs = Some(RefsWalker::resume(codec, sets, &state)?);
         }
+        m.walker.resume_shown(Wire::get(b)?);
         for f in [
             &mut m.refs_lost,
             &mut m.need_sets,
@@ -1028,4 +1038,30 @@ fn hrd_place(e: &Event, anchor: Option<i64>, at: Spot) -> Option<(u32, i64)> {
 /// Instant déjà sur l'axe.
 fn on_axis(e: &Event, at: Spot) -> Option<(u32, i64)> {
     hrd_place(e, Some(0), at)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    /// Le dernier `pic_struct` lu, dont dépend la cadence HEVC, fait partie de l'état.
+    #[test]
+    fn a_checkpoint_keeps_the_last_pic_struct() {
+        let out = || {
+            Out::new(
+                ma_timing::Families::default(),
+                None,
+                Arc::new(AtomicBool::new(false)),
+            )
+        };
+        for shown in [None, Some(3)] {
+            let mut m = Models::new(Codec::Hevc, false, &[]);
+            m.walker.resume_shown(shown);
+            let again = Models::resume((Codec::Hevc, false), &[], &m.save(), &mut out()).unwrap();
+            assert_eq!(again.walker.shown(), shown);
+            assert_eq!(again.save(), m.save());
+        }
+    }
 }
