@@ -197,6 +197,8 @@ export interface TimingPlace {
   followed: number | null;
   /** Piste audio demandée ; `null` : celle du moteur. */
   audio: number | null;
+  /** Modèle de buffer choisi (`BufferModel.key`) ; `null` : aucun, la vue prend le plus utile. */
+  model: string | null;
 }
 
 /** État de l'onglet Timing. */
@@ -210,11 +212,13 @@ export interface TimingState extends TimingPlace {
   maximized: TimingPanel | null;
   /** Courbes qu'il a retirées. */
   hidden: readonly CurveName[];
+  /** Échelle des buffers : bits, ou pour cent de leur taille. */
+  unit: "bits" | "pct";
 }
 
-const NO_PLACE: TimingPlace = { window: null, episode: null, reveal: false, followed: null, audio: null };
+const NO_PLACE: TimingPlace = { window: null, episode: null, reveal: false, followed: null, audio: null, model: null };
 
-const timingPlace = ({ window, episode, reveal, followed, audio }: TimingPlace): TimingPlace => ({ window, episode, reveal, followed, audio });
+const timingPlace = ({ window, episode, reveal, followed, audio, model }: TimingPlace): TimingPlace => ({ window, episode, reveal, followed, audio, model });
 
 /** Place de l'onglet Timing dans `video` ; celle d'une autre vidéo ou d'une autre session n'y vaut pas. */
 export function timingOf(s: Pick<AppState, "timing">, session: SessionId | null, video: number | null): TimingPlace {
@@ -428,7 +432,7 @@ export interface AppState {
   /** Change la place de l'onglet Timing dans `video`. */
   keepTiming(session: SessionId, video: number, change: Partial<TimingPlace>): void;
   /** Choix de l'utilisateur dans l'onglet Timing : jamais un défaut dû à la fenêtre. */
-  chooseTiming(change: Partial<Pick<TimingState, "open" | "maximized" | "hidden">>): void;
+  chooseTiming(change: Partial<Pick<TimingState, "open" | "maximized" | "hidden" | "unit">>): void;
   /** Montre l'onglet Timing sur `video`, son défaut `episode` choisi et centré. */
   openTiming(target: { video: number; episode: EpisodeRef | null }): void;
   /** Montre un champ dans la vue brute de l'onglet Syntaxe, ouverte si elle ne l'est pas. */
@@ -782,7 +786,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     bitrateWindowMs: DEFAULT_BITRATE_WINDOW_MS,
     viewRequest: null,
     activeTab: null,
-    timing: { session: null, video: null, ...NO_PLACE, open: { drift: null, buffer: null, defects: null }, maximized: null, hidden: [] },
+    timing: { session: null, video: null, ...NO_PLACE, open: { drift: null, buffer: null, defects: null }, maximized: null, hidden: [], unit: "bits" },
 
     keepTiming(session, video, change) {
       set((cur) => ({ timing: { ...cur.timing, session, video, ...timingPlace(timingOf(cur, session, video)), ...change } }));

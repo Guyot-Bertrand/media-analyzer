@@ -19,7 +19,9 @@ import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { asFailure, EngineFailure } from "../../api/errors";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatBytes, formatInt } from "../../i18n/format";
+import { useAnalyses } from "../../hooks/useAnalyses";
 import { useApp, useAppStore, useClient } from "../../store/context";
+import { pidHex } from "../DataPanel/labels";
 import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LifecyclePanel } from "../LifecyclePanel/LifecyclePanel";
 import { Led, type LedState } from "../Led/Led";
@@ -55,6 +57,16 @@ function latestByKind(jobs: Record<number, JobInfo>): Map<JobKind, JobInfo> {
     if (prev === undefined || j.job > prev.job) out.set(j.kind, j);
   }
   return out;
+}
+
+/**
+ * Tâches d'un genre à montrer : toutes celles en attente ou en cours (plusieurs vidéos ont chacune la leur), sinon la
+ * dernière, si elle s'est arrêtée ou a échoué.
+ */
+function jobsToShow(jobs: Record<number, JobInfo>, kind: JobKind): JobInfo[] {
+  const all = Object.values(jobs).filter((j) => j.kind === kind).sort((a, b) => a.job - b.job);
+  const active = all.filter((j) => j.state === "pending" || j.state === "running");
+  return active.length > 0 ? active : all.slice(-1).filter((j) => j.state !== "done");
 }
 
 /** Pourcentage entier, jamais 100 avant la fin (arrondi par défaut). */
@@ -187,6 +199,8 @@ export function StatusBar({
   // Indexation : ce que disent l'index publié et la tâche `index` de la session.
   const latest = latestByKind(jobs);
   const saysCheck = useSaysCheck();
+  const several = (file?.videos.length ?? 0) > 1;
+  const analyses = useAnalyses(several ? sessionId : null);
   const indexJob = latest.get("index") ?? null;
   type IndexView =
     | { kind: "running"; percent: number }
@@ -217,10 +231,14 @@ export function StatusBar({
   }
 
   // Tâches de fond montrées : en attente, en cours, annulées ou en échec (une tâche finie s'efface).
-  const shownJobs = SHOWN_KINDS.map((k) => latest.get(k)).filter(
-    // Le contrôle de la vidéo est dit par le résumé de conformité : une seule fois.
-    (j): j is JobInfo => j !== undefined && j.state !== "done" && !(j.kind === "syntax_check" && saysCheck),
-  );
+  // Le contrôle de la vidéo est dit par le résumé de conformité : une seule fois.
+  const shownJobs = SHOWN_KINDS.flatMap((k) => (k === "syntax_check" && saysCheck ? [] : jobsToShow(jobs, k)));
+  /** Vidéo d'une tâche, s'il y en a plusieurs ; `null` : inconnue, ou la seule. */
+  const videoOf = (job: number): string | null => {
+    const video = [...(analyses?.timings ?? []), ...(analyses?.buffers ?? [])].find((x) => x.job === job)?.video;
+    if (!several || video === undefined) return null;
+    return file?.root.type === "transport_stream" ? pidHex(video) : t("stream-head-track", { id: String(video) });
+  };
   const checkJob = latest.get("syntax_check") ?? null;
 
   const lastFallback = fallbacks.at(-1) ?? null;
@@ -307,10 +325,10 @@ export function StatusBar({
           </Tooltip>
           {host !== "" && (
             <Tooltip
-              content={t(file.size > 0 ? "status-host-tip" : "status-host-unsized-tip")}
+              content={`${host}\n${t(file.size > 0 ? "status-host-tip" : "status-host-unsized-tip")}`}
             >
               <span
-                className="sb-item mono"
+                className="sb-item sb-host mono"
                 tabIndex={0}
                 data-testid="status-host"
                 translate="no"
@@ -328,7 +346,7 @@ export function StatusBar({
                 >
                   <path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18" />
                 </svg>
-                {host}
+                <span className="sb-host-name">{host}</span>
               </span>
             </Tooltip>
           )}
@@ -563,6 +581,7 @@ export function StatusBar({
         <JobStatus
           key={j.job}
           job={j}
+          video={videoOf(j.job)}
           cancelState={cancelOf(j.job)}
           offline={offline}
           onCancel={() => cancelJob(j.job)}
@@ -819,11 +838,14 @@ function JobCancel({
 /** Tâche de fond de la session : en attente ou en cours (avec « Annuler »), annulée, en échec. */
 function JobStatus({
   job,
+  video,
   cancelState,
   offline,
   onCancel,
 }: {
   job: JobInfo;
+  /** Vidéo de la tâche, à nommer ; `null` : rien à en dire. */
+  video: string | null;
   cancelState: "sent" | Failure | null;
   /** Liaison perdue : l'état n'est plus suivi, « Annuler » est inactif. */
   offline: boolean;
@@ -833,7 +855,8 @@ function JobStatus({
   const locale = useLocale();
   const l = locale === "en" ? "en" : "fr";
   const failureText = useFailureText();
-  const name = t(`status-job-${job.kind}`);
+  const kind = t(`status-job-${job.kind}`);
+  const name = video === null ? kind : t("status-job-video", { job: kind, video });
   const active = job.state === "pending" || job.state === "running";
   let text: string;
   let led: LedState;

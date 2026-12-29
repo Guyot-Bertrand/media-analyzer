@@ -19,13 +19,14 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { revealSeq } from "../ReportTable/reveal";
 import { goToDecode } from "../SegmentsView/format";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { BufferPanel } from "./BufferPanel";
+import { BufferPanel, BufferStats, BufferTools, bandsOf, unitOf } from "./BufferPanel";
 import { DefectList } from "./DefectList";
 import { DriftPanel, DriftStats, DriftTools } from "./DriftPanel";
 import { Panel } from "./Panel";
 import { PassBanner } from "./PassBanner";
 import { TIMING_SHORTCUTS, Toolbar, type Readout } from "./Toolbar";
 import { type Knot, type Span, TICKS_PER_S, centreSpan, episodeSpan, knotsOf, overlaps, panSpan, periodAt, pictureAt, timeOf, valueAt, zoomSpan } from "./axis";
+import { bandName, fillAt, fillText, isOf, modelFor, modelsOf, shownModel } from "./buffers";
 import { aboutText, episodeTitle, gapText, isDrift, msText, timeText, whyText } from "./format";
 import { useTimingCurves, useTimingPicture, useTimingView } from "./useTiming";
 import { summary, worstLed } from "./verdict";
@@ -58,12 +59,16 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   const [width, setWidth] = useState(0);
   const duration = Math.max(1, view?.duration ?? 1);
   const started = view !== null && view.timing.type !== "off" && view.timing.type !== "waiting";
-  const curves = useTimingCurves({
+  const models = useMemo(() => (view === null ? [] : modelsOf(view)), [view]);
+  const shown = shownModel(models, place.model, view?.episodes ?? []);
+  // Sans durée, une lecture ne rendrait que la première image.
+  const sized = (view?.duration ?? 0) > 0;
+  const { drift: curves, buffer: fills } = useTimingCurves({
     session,
     video,
     audio: place.audio,
-    // Sans durée, une lecture ne rendrait que la première image.
-    enabled: started && (view?.duration ?? 0) > 0,
+    drift: started && sized,
+    buffer: shown !== null && sized ? { curves: shown.bands.map((b) => b.id), cpb: shown.bands[0]?.info.cpb ?? null } : null,
     duration,
     window: place.window,
     // Un point par pixel, par paliers : redimensionner ne relit pas à chaque pixel.
@@ -71,19 +76,25 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   });
   const span: Span = place.window ?? [0, duration];
   const series = place.window !== null && covers(curves.detail, span) ? curves.detail : curves.whole;
+  const fill = place.window !== null && covers(fills.detail, span) ? fills.detail : fills.whole;
 
   // Image courante : son rang de décodage, puis son instant sur l'axe.
   const presIdx = current !== null && current.video === video ? current.presIdx : null;
   const { item } = useFrameItem(session !== null && video !== null ? { session, video } : null, presIdx);
   const idx = item?.decode_idx ?? null;
   const knots: Knot[] = useMemo(
-    () => (view === null ? [] : knotsOf([...(curves.whole?.series ?? []), ...(curves.detail?.series ?? [])], view.breaks)),
-    [curves.whole, curves.detail, view],
+    () => {
+      if (view === null) return [];
+      const own = [...(curves.whole?.series ?? []), ...(curves.detail?.series ?? [])];
+      // Sans dérive (ES brut), les tranches d'un buffer situent les images.
+      return knotsOf(own.some((s) => s.points.length > 0) ? own : (fills.whole?.series ?? []), view.breaks);
+    },
+    [curves.whole, curves.detail, fills.whole, view],
   );
   const reached = view?.timing.type === "done" || (idx !== null && idx <= (knots.at(-1)?.idx ?? -1));
   const { picture: own, pending } = useTimingPicture(session, video, idx);
   /** Instant exact, s'il est connu ; sinon celui que donnent les tranches, à l'une d'elles près. */
-  const exact = own?.at ?? null;
+  const exact = own?.at ?? fill?.pictures?.find((p) => p.decode_idx === idx)?.t ?? null;
   const cursor = exact ?? (idx !== null && reached ? timeOf(knots, idx, duration) : null);
 
   // Un défaut demandé par une autre vue se centre une fois connu ; sinon la fenêtre suit l'image courante, une fois
@@ -97,10 +108,15 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
     return episodes.findIndex((e) => same(e, r) && nth-- === 0);
   })();
   const target = episodes[chosen];
+  /** Modèle qui montre ce défaut, si celui de l'écran ne le montre pas. */
+  const modelOf = (e: EpisodeView): Partial<TimingPlace> => {
+    const model = modelFor(e, models, shown);
+    return model === null ? {} : { model };
+  };
   const settled = view?.timing.type === "done";
   useEffect(() => {
     if (!place.reveal) return;
-    if (target !== undefined) keep({ window: whole(episodeSpan(target, duration), duration), reveal: false, followed: presIdx });
+    if (target !== undefined) keep({ window: whole(episodeSpan(target, duration), duration), reveal: false, followed: presIdx, ...modelOf(target) });
     else if (settled) keep({ reveal: false });
   }, [place.reveal, target, settled]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -132,7 +148,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   const picked = useRef(0);
   const pick = (at: number): void => {
     // Au-delà des courbes lues, aucune image n'est située : une image fausse serait pire que rien.
-    if (at > Math.max(curves.whole?.to ?? -1, curves.detail?.to ?? -1)) return;
+    if (at > Math.max(curves.whole?.to ?? -1, curves.detail?.to ?? -1, fills.whole?.to ?? -1)) return;
     const t = Math.min(Math.max(0, at), duration);
     const guess = pictureAt(knots, t);
     if (guess === null || session === null || video === null) return;
@@ -153,12 +169,12 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
     const w = now();
     // Hors de la fenêtre : elle y va, au même zoom.
     const middle = Math.min((e.start + e.end) / 2, e.start + (w[1] - w[0]) / 2);
-    if (overlaps(e, w)) keep({ episode: refOf(e, at) });
-    else show(centreSpan(w, middle, duration), { episode: refOf(e, at) });
+    if (overlaps(e, w)) keep({ episode: refOf(e, at), ...modelOf(e) });
+    else show(centreSpan(w, middle, duration), { episode: refOf(e, at), ...modelOf(e) });
   };
   const graph = (at: number): void => {
     const e = episodes[at];
-    if (e !== undefined) show(episodeSpan(e, duration), { episode: refOf(e, at) });
+    if (e !== undefined) show(episodeSpan(e, duration), { episode: refOf(e, at), ...modelOf(e) });
   };
   const message = (seq: number): void => {
     if (session === null) return;
@@ -233,6 +249,18 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
       parts.push(t(text, { v: a === b ? a : t("timing-read-range", { min: a, max: b }) }));
     }
     if (broken) tips.push(t("timing-read-broken"));
+    // Remplissage de la dernière bande montrée : le plus près du décodeur.
+    const band = shown === null ? undefined : bandsOf(shown, timing.hidden).at(-1);
+    const filled = band === undefined || cursor === null ? undefined : fill?.series.find((x) => x.curve === band.id);
+    if (shown !== null && band !== undefined && filled !== undefined && cursor !== null && !(fill?.complete_to != null && cursor >= fill.complete_to)) {
+      const v = fillAt(filled.points, filled.exact === true, cursor);
+      if (v !== null) {
+        const [a, b] = v.map((x) => fillText(band, x, unitOf(shown, timing.unit), l, t));
+        const text = a === b ? (a ?? "") : t("timing-read-range", { min: a ?? "", max: b ?? "" });
+        parts.push(t("timing-read-fill", { name: bandName(band.id, t), v: text }));
+        tips.push(t(shown.estimated ? "timing-read-fill-estimated" : "timing-read-fill-tip"));
+      }
+    }
     return { text: parts.length === 0 ? t("timing-read-none") : parts.join(" · "), tip: tips.join(" ") };
   })();
 
@@ -307,8 +335,58 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
           }
           if (id === "buffer") {
             return (
-              <Panel key={id} {...frame(id)} title={t("timing-buffer")} tip={t("timing-buffer-tip")}>
-                {view !== null && <BufferPanel view={view} analyses={analyses} />}
+              <Panel
+                key={id}
+                {...frame(id)}
+                title={t("timing-buffer")}
+                tip={t("timing-buffer-tip")}
+                led={worstLed(episodes.filter((e) => e.message !== null && models.some((m) => isOf(e, m))))}
+                tools={
+                  shown !== null && (
+                    <BufferTools
+                      models={models}
+                      shown={shown}
+                      hidden={timing.hidden}
+                      unit={timing.unit}
+                      onModel={(model) => keep({ model })}
+                      onToggle={(c) => choose({ hidden: toggled(timing.hidden, c) })}
+                      onUnit={(unit) => choose({ unit })}
+                    />
+                  )
+                }
+                stats={
+                  view !== null &&
+                  shown !== null && (
+                    <BufferStats view={view} bands={bandsOf(shown, timing.hidden)} series={fills.current ? (place.window === null ? fills.whole : fills.detail) : null} unit={unitOf(shown, timing.unit)} />
+                  )
+                }
+              >
+                {view !== null &&
+                  (fills.error !== null ? (
+                    <ViewError error={fills.error} onRetry={fills.retry} />
+                  ) : (
+                    <BufferPanel
+                      view={view}
+                      analyses={analyses}
+                      models={models}
+                      shown={shown}
+                      series={fill}
+                      unit={timing.unit}
+                      hidden={timing.hidden}
+                      window={span}
+                      width={width}
+                      cursor={cursor}
+                      threshold={view.rules.threshold_ms}
+                      chosen={chosen}
+                      compact={compact}
+                      onChoose={select}
+                      onPicture={goTo}
+                      onPick={pick}
+                      onZoom={zoom}
+                      onPan={pan}
+                      onWidth={setWidth}
+                    />
+                  ))}
               </Panel>
             );
           }

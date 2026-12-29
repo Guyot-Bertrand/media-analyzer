@@ -34,6 +34,21 @@
   color: var(--text);
 }
 
+/* Hôte long (CDN) : il cède avant les tâches ; son infobulle le donne entier. */
+.sb-host {
+  flex: 0 1000 auto;
+  min-width: 64px;
+}
+
+.sb-host svg {
+  flex: none;
+}
+
+.sb-host-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sb-strong {
   color: var(--text);
 }
@@ -192,6 +207,12 @@
 /* Plusieurs tâches à la fois : le texte de celles en cours cède ensuite, jamais leur bouton. */
 .sb-job {
   flex-shrink: 100;
+  /* Sa marque et son bouton : « Annuler » n'est jamais coupé. */
+  min-width: 96px;
+}
+
+.sb-job .sb-button {
+  flex: none;
 }
 
 .sb-job .sb-item,

@@ -1,16 +1,14 @@
 // Panneau Dérive : marge avant décodage, écart à la cadence, écart audio/vidéo, en ms sur une même échelle. Une
 // courbe absente dit pourquoi ; une pente absente aussi, jamais 0.
 import type { CurveInfo, CurveName, SeriesStats, TimingSeries, TimingView } from "@contract";
-import { Fragment, useMemo, type JSX } from "react";
+import { Fragment, useCallback, useMemo, type JSX } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { MIN_SPAN, type Span, drawnIn, mergeSeries, overlaps, ticksOf, valueRange } from "./axis";
+import { MIN_SPAN, type Span, drawnIn, mergeSeries, overlaps, valueRange } from "./axis";
+import { BREAK_MARKS, BreakMarks, TimeAxis } from "./AxisMarks";
 import { CurveChart, type ChartCurve, type ChartZone, type CurveColor } from "./CurveChart";
-import { CURVES, type DriftCurve, MS_INCREMENTS, type Translate, axisText, breakText, cadenceText, gapText, isDrift, msText, noSlopeText, partialText, rateText, timeText, whyText } from "./format";
-
-/** Repères de rupture atteignables un à un ; au-delà, seulement dessinés. */
-export const BREAK_MARKS = 50;
+import { CURVES, type DriftCurve, MS_INCREMENTS, type Translate, axisText, cadenceText, gapText, isDrift, msText, noSlopeText, partialText, rateText, whyText } from "./format";
 
 const STYLES: Record<DriftCurve, { color: CurveColor; dash: readonly number[] }> = {
   margin: { color: "--timing-series-1", dash: [] },
@@ -149,7 +147,7 @@ export function DriftPanel({
     [view.episodes, chosen, from, to],
   );
   const breaks = useMemo(() => view.breaks.map((b) => b.at), [view.breaks]);
-  const place = (at: number): string => `${((at - from) / (to - from)) * 100}%`;
+  const formatValue = useCallback((v: number) => axisText(v, l), [l]);
   const inside = view.breaks.filter((b) => b.at >= from && b.at < to);
   const marks = inside.slice(0, BREAK_MARKS);
   const unnamed = inside.length - marks.length;
@@ -157,7 +155,6 @@ export function DriftPanel({
     const c = infoOf(view, id);
     return c !== undefined && !c.available && c.reason !== null ? [{ id, why: c.reason }] : [];
   });
-  const n = compact ? 3 : 5;
   return (
     <div className="tm-graph">
       {missing.length > 0 && (
@@ -201,7 +198,7 @@ export function DriftPanel({
             curves={merged.curves}
             window={window}
             range={range}
-            formatValue={(v) => axisText(v, l)}
+            formatValue={formatValue}
             increments={MS_INCREMENTS}
             threshold={line}
             zones={zones}
@@ -213,14 +210,7 @@ export function DriftPanel({
             onPan={onPan}
             onWidth={onWidth}
           >
-            {marks.map((b) => {
-              const tip = t("timing-break-tip", { cause: breakText(b.cause, t), at: timeText(b.at) });
-              return (
-                <Tooltip key={b.at} content={tip}>
-                  <span className="tm-break" role="img" aria-label={tip} tabIndex={0} data-testid="timing-break" style={{ left: place(b.at) }} />
-                </Tooltip>
-              );
-            })}
+            <BreakMarks breaks={marks} window={window} testId="timing-break" />
             {line !== null && (
               <Tooltip content={t("timing-threshold-tip")}>
                 <span className="tm-tag" tabIndex={0} data-testid="timing-threshold">
@@ -232,13 +222,7 @@ export function DriftPanel({
           <span className="tm-unit" aria-hidden="true">
             ms
           </span>
-          <div className="tm-times mono" aria-hidden="true">
-            {ticksOf(window, n).map((at, i) => (
-              <span key={i} data-edge={i === 0 ? "start" : i === n - 1 ? "end" : undefined} style={{ left: `${(i / (n - 1)) * 100}%` }}>
-                {timeText(at)}
-              </span>
-            ))}
-          </div>
+          <TimeAxis window={window} compact={compact} />
         </>
       )}
     </div>

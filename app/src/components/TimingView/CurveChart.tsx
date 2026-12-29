@@ -30,6 +30,8 @@ export interface ChartCurve {
   id: string;
   color: CurveColor;
   dash: readonly number[];
+  /** Bouts ronds : pointillé d'une estimation. */
+  round?: boolean;
   column: Column;
 }
 
@@ -51,14 +53,20 @@ export interface CurveChartProps {
   range: readonly [number, number];
   formatValue: (v: number) => string;
   /** Pas permis entre deux graduations des valeurs. */
-  increments: readonly number[];
+  increments?: readonly number[];
+  /** Graduations imposées, d'après la hauteur tracée (px) ; sinon, au pas de `increments`. */
+  ticks?: (height: number) => number[];
   threshold: number | null;
+  /** Tailles du buffer : tiretés que la courbe ne devrait pas dépasser. */
+  limits?: readonly number[];
   zones: readonly ChartZone[];
   breaks: readonly number[];
   /** Instant de l'image courante ; `null` : inconnu. */
   cursor: number | null;
   /** Fin de ce qui est calculé ; `null` : tout l'est. */
   completeTo: number | null;
+  /** Ce que dit la partie hachurée. */
+  undone?: string;
   onPick: (t: number) => void;
   onZoom: (factor: number, at: number) => void;
   onPan: (delta: number) => void;
@@ -148,6 +156,7 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
       u.ctx.save();
       // Par-dessus la grille : une graduation au même niveau le cacherait.
       if (v.threshold !== null) horizontal(u, v.threshold, colors["--warn"], [3, 3]);
+      for (const limit of v.limits ?? []) horizontal(u, limit, colors["--text-2"], [4, 3]);
       for (const at of v.breaks) vertical(u, at, colors["--text-2"], 1.5, [2, 2]);
       if (v.cursor !== null) vertical(u, v.cursor, colors["--accent"], 1.5, []);
       u.ctx.restore();
@@ -182,7 +191,7 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
     const opts: uPlot.Options = {
       width: Math.max(1, el.clientWidth),
       height: Math.max(1, el.clientHeight),
-      padding: [8, 0, 4, 0],
+      padding: p.ticks === undefined ? [8, 0, 4, 0] : [5, 0, 5, 0],
       legend: { show: false },
       cursor: { show: false },
       select: { show: false, left: 0, top: 0, width: 0, height: 0 },
@@ -195,11 +204,13 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
         {
           size: AXIS_WIDTH,
           space: 24,
-          incrs: [...p.increments],
+          ...(p.increments === undefined ? {} : { incrs: [...p.increments] }),
+          ...(p.ticks === undefined ? {} : { splits: (u: uPlot) => latest.current.ticks?.(u.bbox.height / devicePixelRatio) ?? [] }),
           stroke: colors["--text-3"],
           grid: { stroke: colors["--line"], width: 1 },
           ticks: { show: false },
-          font: "10.5px 'IBM Plex Mono', monospace",
+          // « 12,1 Mbit » tient dans l'axe.
+          font: `${p.ticks === undefined ? "10.5px" : "10px"} 'IBM Plex Mono', monospace`,
           values: (_u, splits) => splits.map((v) => latest.current.formatValue(v)),
         },
       ],
@@ -214,6 +225,7 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
               ...(edge === "max" ? { fill: tint(colors[c.color]) } : {}),
               width: c.dash.length === 0 ? 2 : 1.6,
               dash: [...c.dash],
+              ...(c.round === true ? { cap: "round" as const } : {}),
               points: { show: false },
               paths: (u) => trace(u, i, edge),
             }),
@@ -291,7 +303,11 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
 
   useEffect(() => {
     plot.current?.redraw(false);
-  }, [p.cursor, p.zones, p.breaks, p.threshold, ready]);
+  }, [p.cursor, p.zones, p.breaks, p.threshold, p.limits, ready]);
+  // Autre écriture des valeurs, même échelle : seul l'axe est redessiné.
+  useEffect(() => {
+    plot.current?.redraw(false, true);
+  }, [p.formatValue]);
 
   if (failed !== null) {
     return (
@@ -311,7 +327,11 @@ export function CurveChart(p: CurveChartProps): JSX.Element {
     <div className="tm-plot">
       <div ref={host} className="tm-canvas" role="img" aria-label={p.label} data-ready={ready > 0} />
       <div className="tm-over" style={{ left: AXIS_WIDTH }}>
-        {done < 1 && <div className="tm-undone" style={{ left: `${done * 100}%` }} />}
+        {done < 1 && (
+          <div className="tm-undone" style={{ left: `${done * 100}%` }}>
+            {p.undone !== undefined && <span className="tm-undone-text">{p.undone}</span>}
+          </div>
+        )}
         {p.children}
       </div>
     </div>

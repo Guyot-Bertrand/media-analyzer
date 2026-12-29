@@ -155,7 +155,9 @@ same_text = [
     "timing-group",
     "timing-ms",
     "timing-read-av",
+    "timing-read-fill",
     "timing-s",
+    "timing-unit-bits",
     # Données et Transport d'une variante (M8a, Tâche 18) : « Segment », « URI », « URL », « Format »,
     # « Type », « Codecs », « Playlist », « Index ».
     "data-group-segment",
@@ -212,6 +214,7 @@ same_text = [
     "set-unit-pct",
     "set-unit-s",
     "status-index-detail",
+    "status-job-video",
     "status-lang-en",
     "status-lang-fr",
     "thumb-pres",

@@ -1,13 +1,17 @@
 // Onglet Timing sur le pont (vrai moteur, corpus généré), à 1366 × 768 et 1920 × 1080, dans les deux thèmes :
 // graphes, défauts, zoom commun, états. `MA_SHOTS_DIR` : y poser les captures.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
+import { startTestHttpServer } from "./http-server";
 
 bridgePerFile();
+
+/** Octets par seconde servis au parcours par URL. */
+const URL_RATE = 400_000;
 
 const plain = (s: string | null): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
 
@@ -54,6 +58,26 @@ const openTab = async (page: Page): Promise<void> => {
   await expect(page.getByTestId("timing-banner")).toHaveCount(0, { timeout: 60_000 });
 };
 
+/** Passe des buffers finie : ses bandes sont tracées, et plus rien n'est en cours. */
+async function buffersDone(page: Page): Promise<void> {
+  await expect(page.getByTestId("timing-panel-buffer").locator('.tm-canvas[data-ready="true"]').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId("timing-buffers")).toHaveCount(0, { timeout: 60_000 });
+  await expect(page.getByTestId("status-job-buffers")).toHaveCount(0);
+  await expect(page.getByTestId("timing-fill")).toContainText(" à ");
+}
+
+/** Hauteur de chaque bande, et ce qui en sort ou la recouvre. */
+const bandHeights = (page: Page): Promise<number[]> =>
+  page.locator(".tm-band").evaluateAll((list) => {
+    const body = list[0]?.closest(".tm-body")?.getBoundingClientRect();
+    return list.map((el) => {
+      const r = el.getBoundingClientRect();
+      const plot = el.querySelector(".u-over")?.getBoundingClientRect();
+      if (body === undefined || plot === undefined || r.top < body.top - 1 || r.bottom > body.bottom + 1 || plot.bottom > r.bottom + 1) return 0;
+      return Math.round(r.height);
+    });
+  });
+
 /** Rupture dite par son repère, à la souris comme au clavier. */
 async function checkBreak(page: Page, size: string): Promise<void> {
   await openTab(page);
@@ -64,7 +88,7 @@ async function checkBreak(page: Page, size: string): Promise<void> {
   await shot(page, `break-${size}`);
   // Le trait lui-même laisse le clic au graphe : seul le repère, en haut, le prend.
   await page.keyboard.press("Escape");
-  const [at, graph] = [await mark.boundingBox(), await page.locator(".tm-canvas .u-over").boundingBox()];
+  const [at, graph] = [await mark.boundingBox(), await page.getByTestId("timing-panel-drift").locator(".tm-canvas .u-over").boundingBox()];
   if (at === null || graph === null) throw new Error("graphe absent");
   await expect(page.getByTestId("timing-stats")).toContainText("ms");
   const before = await page.getByTestId("timing-status").textContent();
@@ -122,7 +146,7 @@ for (const [width, height] of [
       await openTab(page);
       // Courbes de tout le fichier lues : avant, un clic ne mène nulle part.
       await expect(page.getByTestId("timing-stats")).toContainText("pente");
-      const over = page.locator(".tm-canvas .u-over");
+      const over = page.getByTestId("timing-panel-drift").locator(".tm-canvas .u-over");
       const box = await over.boundingBox();
       if (box === null) throw new Error("graphe absent");
       await expect.poll(async () => plain(await page.getByTestId("timing-status").textContent())).toContain("marge");
@@ -144,9 +168,118 @@ for (const [width, height] of [
       await page.mouse.wheel(0, -300);
       await expect(page.getByTestId("timing-zoom-all")).not.toHaveText("tout le fichier");
       // L'onglet ouvert a lancé la passe des buffers ; elle trouve des défauts, donc rien n'est vert.
-      await expect(page.getByTestId("timing-panel-buffer")).toContainText("Contrôle des buffers terminé");
+      await expect(page.getByTestId("timing-mark").first()).toBeVisible({ timeout: 60_000 });
       await expect(page.locator('[data-testid="timing-view"] .led[data-state="ok"]')).toHaveCount(0);
       await shot(page, `clean-${size}`);
+    });
+
+    test("the three buffers of a transport stream keep their room, their size and their pictures", async ({ app }) => {
+      covers("UI.TIMING.03");
+      const { page } = app;
+      await app.openFile("ts_cbr25.ts");
+      await openTab(page);
+      await buffersDone(page);
+      await page.getByTestId("timing-model").selectOption("tstd");
+      await expect(page.locator(".tm-band")).toHaveCount(3);
+      const heights = await bandHeights(page);
+      expect(Math.min(...heights), String(heights)).toBeGreaterThanOrEqual(40);
+      expect(await overflowing(page)).toEqual([]);
+      for (const name of ["dark", "light"] as const) {
+        await theme(page, name);
+        await shot(page, `buffers-${size}-${name}`);
+      }
+      await page.getByRole("radio", { name: "%" }).click();
+      await expect.poll(async () => plain(await page.getByTestId("timing-fill").textContent())).toMatch(/^EB \d+ % à \d+ %/);
+      await shot(page, `buffers-${size}-pct`);
+      // Une seconde au plus : le numéro et le type de chaque image, et un clic y va.
+      for (let i = 0; i < 12 && (await page.getByTestId("timing-fine-picture").count()) === 0; i++) {
+        await page.getByTestId("timing-zoom-in").click();
+        await page.waitForTimeout(400);
+      }
+      const picture = page.getByTestId("timing-fine-picture").first();
+      await expect(picture).toHaveText(/^[\d\s]+[IPB]$/);
+      expect(Math.min(...(await bandHeights(page)))).toBeGreaterThanOrEqual(40);
+      await picture.click();
+      await expect.poll(async () => plain(await page.getByTestId("timing-status").textContent())).toMatch(/EB \d+.* %/);
+      await shot(page, `buffers-${size}-fine`);
+      expect(await overflowing(page)).toEqual([]);
+    });
+
+    test("a declared buffer at fault shows where, by colour and shape", async ({ app }) => {
+      covers("UI.TIMING.03");
+      const { page } = app;
+      await app.openFile("mpeg2_576i_closed.ts");
+      await openTab(page);
+      await buffersDone(page);
+      await expect(page.locator('[data-testid="timing-mark"] .led[data-state="err"]').first()).toBeVisible();
+      await expect(page.getByTestId("timing-panel-buffer").locator(".tm-head .led")).toHaveAttribute("data-state", "err");
+      await shot(page, `mpeg2-${size}`);
+      await page.getByTestId("timing-model").selectOption("vbv");
+      await expect(page.getByTestId("timing-band-vbv")).toBeVisible();
+      await expect(page.getByTestId("timing-fill")).toContainText("VBV");
+      await shot(page, `mpeg2-${size}-vbv`);
+      expect(await overflowing(page)).toEqual([]);
+    });
+
+    test("an estimated buffer says so, even maximised, and never reads as an error", async ({ app }) => {
+      covers("UI.TIMING.04");
+      const { page } = app;
+      await app.openFile("mp4_h264_aac.mp4");
+      await openTab(page);
+      await buffersDone(page);
+      const panel = page.getByTestId("timing-panel-buffer");
+      await expect(page.getByTestId("timing-estimate")).toContainText("Hypothèses");
+      await shot(page, `estimate-${size}`);
+      await page.getByTestId("timing-max-buffer").click();
+      await expect(page.getByTestId("timing-estimate")).toBeInViewport();
+      await expect(page.getByTestId("timing-fill")).toContainText("estimé");
+      await expect(panel.locator('.led[data-state="err"], .led[data-state="ok"]')).toHaveCount(0);
+      for (const name of ["dark", "light"] as const) {
+        await theme(page, name);
+        await shot(page, `estimate-${size}-max-${name}`);
+      }
+      expect(await overflowing(page)).toEqual([]);
+    });
+
+    test("cancel_visible_with_long_url", async ({ app }) => {
+      covers("BUF.PASS.01");
+      test.setTimeout(120_000);
+      const { page } = app;
+      const dir = mkdtempSync(join(tmpdir(), "ma-timing-url-"));
+      const name = `${"canal-de-demonstration-".repeat(6)}1080p.ts`;
+      copyFileSync(corpusFile("ts_drift_660.ts"), join(dir, name));
+      // Débit bridé : les tâches durent le temps de regarder.
+      const server = await startTestHttpServer(dir, [`/*=rate:${URL_RATE}`]);
+      try {
+        const marker = page.getByTestId("session");
+        const before = (await marker.getAttribute("data-session")) ?? "";
+        await page.keyboard.press("Control+u");
+        await page.getByTestId("open-url-field").fill(server.url(name));
+        await page.getByTestId("open-url-field").press("Enter");
+        await expect.poll(async () => (await marker.getAttribute("data-session")) ?? "", { timeout: 60_000 }).not.toBe(before);
+        await expect(marker).toHaveAttribute("data-state", "ready", { timeout: 60_000 });
+        // Seul un nom d'hôte de la machine est joignable : son texte est allongé sur place, comme celui d'un CDN.
+        await page.locator(".sb-host-name").evaluate((el) => {
+          el.textContent = "origin-7f3a-live-eu-west-3.edge.canal-de-demonstration.distribution-secondaire.region-ouest.cdn.example.com:8443";
+        });
+        await page.getByRole("tablist", { name: "Vues d’analyse" }).getByRole("tab", { name: "Timing" }).click();
+        const cancel = page.locator(".sb-job").getByRole("button", { name: "Annuler" });
+        await expect(cancel.first()).toBeVisible({ timeout: 60_000 });
+        const cut = await cancel.evaluateAll((list) =>
+          list.flatMap((b) => {
+            const r = b.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.right - 3, r.top + r.height / 2);
+            const group = b.closest(".sb-job")?.getBoundingClientRect();
+            return hit === b && group !== undefined && r.right <= group.right + 1 && r.right <= window.innerWidth ? [] : [`${r.left} à ${r.right}, groupe jusqu'à ${group?.right}`];
+          }),
+        );
+        await shot(page, `long-url-${size}`);
+        expect(cut).toEqual([]);
+        await cancel.first().click();
+      } finally {
+        await server.stop();
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     test("a clock change is a break, told on its mark", async ({ app }) => {
@@ -185,6 +318,9 @@ test("a raw video stream has nothing to measure and says why", async ({ app }) =
   await app.openFile("es_h264.h264");
   await page.getByRole("tablist", { name: "Vues d’analyse" }).getByRole("tab", { name: "Timing" }).click();
   await expect(page.getByTestId("timing-na")).toHaveCount(3, { timeout: 60_000 });
+  // Ses buffers, eux, se simulent : une estimation, dite telle.
+  await buffersDone(page);
+  await expect(page.getByTestId("timing-estimate")).toBeVisible();
   await shot(page, "es");
 });
 

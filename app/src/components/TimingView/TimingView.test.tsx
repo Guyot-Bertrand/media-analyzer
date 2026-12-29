@@ -644,7 +644,7 @@ describe("states", () => {
     const job = (state: "failed" | "running") => ({ ...syntheticJob(7, state, 1), kind: "buffers" as const });
     const with7 = (t: FakeTransport) =>
       t.on("analyses", (r) => ({ session: r.session, value: { analyses: [{ kind: "buffers", available: true, current: null, auto: true }], videos: [], buffers: [{ video: SYNTHETIC_VIDEO, job: 7 }] } }));
-    const failed = show(with7(engine({ ...none, buffers: { type: "failed", percent: 40 } })), { state: { jobs: { 7: { ...job("failed"), error: { type: "io", kind: "modified" } } } } });
+    const failed = show(with7(engine({ ...none, buffers: { type: "failed", percent: 40 } })), { state: { jobs: { 7: { ...job("failed"), error: { type: "io", kind: "truncated" } } } } });
     await waitFor(() => expect(plain(panel("buffer").textContent)).toContain("Contrôle en échec à 40 % : "));
     expect(screen.getByTestId("timing-launch-buffers")).toHaveTextContent("Contrôler à nouveau");
     failed.unmount();

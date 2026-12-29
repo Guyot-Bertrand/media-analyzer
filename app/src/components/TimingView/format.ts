@@ -278,12 +278,15 @@ const RULES_OF: Record<DriftCurve, readonly string[]> = {
   av: ["tim-av-drift"],
 };
 
-/** « valeurs incomplètes : raison » d'une courbe dont des images ne se jugent pas. */
-export function partialText(id: DriftCurve, list: readonly TimingUnjudged[], t: Translate): string {
-  const mine = list.filter((u) => RULES_OF[id].includes(u.rule)).sort((a, b) => b.count - a.count);
-  const why = mainWhy(mine, t);
+/** « valeurs incomplètes : raison », d'après les images que ces règles ne jugent pas. */
+export function partialWhy(list: readonly TimingUnjudged[], t: Translate): string {
+  const why = mainWhy([...list].sort((a, b) => b.count - a.count), t);
   return why === null ? t("timing-partial") : t("timing-partial-why", { why });
 }
+
+/** De même, d'une courbe de la dérive. */
+export const partialText = (id: DriftCurve, list: readonly TimingUnjudged[], t: Translate): string =>
+  partialWhy(list.filter((u) => RULES_OF[id].includes(u.rule)), t);
 
 const NO_SLOPE = {
   unfinished: "timing-slope-stopped",

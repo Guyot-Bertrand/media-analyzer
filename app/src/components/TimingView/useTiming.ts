@@ -1,9 +1,10 @@
 // Lectures de l'onglet Timing : la vue (`timing_view`, dont la première lecture lance l'analyse de timing
-// qui attend ; `opened`, l'onglet étant ouvert, aussi la passe des buffers), puis les courbes, d'abord sur tout le fichier (elles placent les images sur
-// l'axe), ensuite sur la fenêtre. Le moteur remplace une lecture de courbes par la suivante : elles passent une
-// à une, et une relecture demandée pendant l'une d'elles la suit toujours (la fin de l'analyse n'est pas
-// perdue). Rien d'une autre vidéo n'est jamais rendu.
-import type { Event, PictureTiming, SessionId, TimingSeries, TimingView } from "@contract";
+// qui attend ; `opened`, l'onglet étant ouvert, aussi la passe des buffers), puis les courbes, d'abord sur tout le
+// fichier (elles placent les images sur l'axe), ensuite sur la fenêtre. La dérive et les buffers se lisent à part :
+// `complete_to` vaut pour toutes les courbes d'une même lecture. Le moteur remplace une lecture de courbes par la
+// suivante : elles passent une à une, et une relecture demandée pendant l'une d'elles la suit toujours (la fin de
+// l'analyse n'est pas perdue). Ce qui est déjà lu ne se relit pas. Rien d'une autre vidéo n'est jamais rendu.
+import type { CpbTest, CurveName, Event, PictureTiming, SessionId, TimingSeries, TimingView } from "@contract";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { replacedByEngine } from "../../api/client";
 import { EngineFailure, type TransportFailure, asFailure, isAbort, isSessionClosed } from "../../api/errors";
@@ -81,6 +82,7 @@ export function useTimingPicture(session: SessionId | null, video: number | null
   return { picture, pending: picture === null && error === null };
 }
 
+/** Courbes d'un panneau. */
 export interface TimingCurves {
   /** Courbes de tout le fichier. */
   whole: TimingSeries | null;
@@ -92,6 +94,15 @@ export interface TimingCurves {
   retry: () => void;
 }
 
+/** Courbes de buffer à lire. */
+export interface BufferCurves {
+  curves: readonly CurveName[];
+  cpb: CpbTest | null;
+}
+
+type Lane = "drift" | "buffer";
+const LANES: readonly Lane[] = ["drift", "buffer"];
+
 interface Read {
   owner: string;
   whole: TimingSeries | null;
@@ -99,21 +110,33 @@ interface Read {
   error: Failure | null;
 }
 
+/** Ce qui est lu et vaut encore, par ses paramètres ; `turn` change quand le moteur a du nouveau. */
+interface Fresh {
+  owner: string;
+  whole: string;
+  detail: string;
+  turn: number;
+}
+
 export function useTimingCurves(o: {
   session: SessionId | null;
   video: number | null;
   audio: number | null;
-  /** L'analyse a de quoi répondre. */
-  enabled: boolean;
+  /** L'analyse de timing a de quoi répondre. */
+  drift: boolean;
+  /** `null` : aucune courbe de buffer. */
+  buffer: BufferCurves | null;
   duration: number;
   /** `null` : tout le fichier. */
   window: Span | null;
   points: number;
-}): TimingCurves {
+}): Record<Lane, TimingCurves> {
   const client = useClient();
-  const { session, video, audio, enabled, points } = o;
-  const owner = JSON.stringify([session, video, audio]);
-  const [read, setRead] = useState<Read | null>(null);
+  const { session, video, audio, points } = o;
+  // Clés de lecture de chaque panneau ; vide : rien à lire.
+  const drift = o.drift ? JSON.stringify([session, video, audio, CURVES, null]) : "";
+  const buffer = o.buffer === null ? "" : JSON.stringify([session, video, null, o.buffer.curves, o.buffer.cpb]);
+  const [read, setRead] = useState<Record<Lane, Read | null>>({ drift: null, buffer: null });
   const [attempt, setAttempt] = useState(0);
   // Fenêtre lue : la dernière demandée, une fois posée.
   const wanted = o.window === null ? null : ([Math.floor(o.window[0]), Math.ceil(o.window[1])] as const);
@@ -124,6 +147,7 @@ export function useTimingCurves(o: {
     return () => clearTimeout(id);
   }, [wantedKey]);
 
+  const fresh = useRef<Record<Lane, Fresh>>({ drift: { owner: "", whole: "", detail: "", turn: 0 }, buffer: { owner: "", whole: "", detail: "", turn: 0 } });
   const duration = useRef(o.duration);
   const again = useRef<() => void>(() => undefined);
   useLayoutEffect(() => {
@@ -133,36 +157,59 @@ export function useTimingCurves(o: {
   });
 
   useEffect(() => {
-    if (!enabled || session === null || video === null) return undefined;
+    const owners: Record<Lane, string> = { drift, buffer };
+    if (session === null || video === null || (drift === "" && buffer === "")) return undefined;
     const ctrl = new AbortController();
-    const mine = JSON.stringify([session, video, audio]);
     const zoom = JSON.parse(asked) as [number, number] | null;
     let busy = false;
     let dirty = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const ask = (from: number, to: number): Promise<TimingSeries> =>
-      client.query(
+    const ask = (owner: string, from: number, to: number): Promise<TimingSeries> => {
+      const [, , track, curves, cpb] = JSON.parse(owner) as [number, number, number | null, CurveName[], CpbTest | null];
+      return client.query(
         "timing_series",
-        { session, query: { video, ...(audio === null ? {} : { audio }), curves: [...CURVES], from, to: Math.max(to, from + 1), points } },
+        { session, query: { video, ...(track === null ? {} : { audio: track }), curves, from, to: Math.max(to, from + 1), points, ...(cpb === null ? {} : { cpb }) } },
         { signal: ctrl.signal },
       );
+    };
+    const readLane = async (lane: Lane): Promise<void> => {
+      const owner = owners[lane];
+      const now = fresh.current[lane];
+      if (now.owner !== owner) [now.owner, now.whole, now.detail] = [owner, "", ""];
+      const keep = (change: Partial<Read>): void =>
+        setRead((r) => {
+          const last = r[lane]?.owner === owner ? r[lane] : { owner, whole: null, detail: null, error: null };
+          return { ...r, [lane]: { ...last, error: null, ...change } };
+        });
+      const step = async (part: "whole" | "detail", [from, to]: readonly [number, number]): Promise<void> => {
+        const key = JSON.stringify([from, to, points, attempt]);
+        if (now[part] === key) return;
+        const turn = now.turn;
+        const value = await ask(owner, from, to);
+        // Du nouveau pendant la lecture : elle se montre, et se refait.
+        if (now.turn === turn) now[part] = key;
+        keep({ [part]: value });
+      };
+      try {
+        await step("whole", [0, duration.current]);
+        if (zoom !== null && !dirty) await step("detail", zoom);
+      } catch (e) {
+        if (ctrl.signal.aborted || isAbort(e) || isSessionClosed(e)) throw e;
+        if (toRepeat(e)) timer = setTimeout(start, RETRY_MS);
+        else keep({ error: asFailure(e) });
+      }
+    };
     const run = async (): Promise<void> => {
       busy = true;
-      do {
-        dirty = false;
-        try {
-          const whole = await ask(0, duration.current);
-          setRead((r) => ({ owner: mine, whole, detail: r?.owner === mine ? r.detail : null, error: null }));
-          if (zoom !== null && !dirty) {
-            const detail = await ask(...zoom);
-            setRead((r) => (r?.owner === mine ? { ...r, detail } : r));
-          }
-        } catch (e) {
-          if (ctrl.signal.aborted || isAbort(e) || isSessionClosed(e)) return;
-          if (toRepeat(e)) timer = setTimeout(start, RETRY_MS);
-          else setRead((r) => ({ owner: mine, whole: null, detail: null, ...(r?.owner === mine ? r : {}), error: asFailure(e) }));
-        }
-      } while (dirty && !ctrl.signal.aborted);
+      try {
+        do {
+          dirty = false;
+          for (const lane of LANES) if (owners[lane] !== "") await readLane(lane);
+        } while (dirty && !ctrl.signal.aborted);
+      } catch {
+        // Vue fermée, ou paramètres changés : la lecture suivante est déjà partie.
+        return;
+      }
       busy = false;
     };
     function start(): void {
@@ -170,9 +217,18 @@ export function useTimingCurves(o: {
       if (busy) dirty = true;
       else void run();
     }
+    /** Ce qui a été lu de ces panneaux ne vaut plus. */
+    const forget = (lanes: readonly Lane[]): void => {
+      for (const lane of lanes) {
+        const f = fresh.current[lane];
+        [f.whole, f.detail, f.turn] = ["", "", f.turn + 1];
+      }
+      start();
+    };
     again.current = start;
     const off = client.onEvent((e) => {
-      if (concerns(e, session)) start();
+      // La passe des buffers ne change rien à la dérive.
+      if (concerns(e, session)) forget(e.type === "job" && e.job.kind === "buffers" ? ["buffer"] : LANES);
     });
     start();
     return () => {
@@ -181,15 +237,18 @@ export function useTimingCurves(o: {
       again.current = () => undefined;
       ctrl.abort();
     };
-  }, [client, session, video, audio, enabled, points, asked, attempt]);
+  }, [client, session, video, drift, buffer, points, asked, attempt]);
 
-  const kept = enabled && read?.owner === owner ? read : null;
-  const detail = kept?.detail ?? null;
-  return {
-    whole: kept?.whole ?? null,
-    detail,
-    current: wanted === null ? kept?.whole?.to === o.duration : detail !== null && detail.from === wanted[0] && detail.to === wanted[1],
-    error: kept?.error ?? null,
-    retry: () => setAttempt((n) => n + 1),
+  const lane = (id: Lane, owner: string): TimingCurves => {
+    const kept = owner !== "" && read[id]?.owner === owner ? read[id] : null;
+    const detail = kept?.detail ?? null;
+    return {
+      whole: kept?.whole ?? null,
+      detail,
+      current: wanted === null ? kept?.whole?.to === o.duration : detail !== null && detail.from === wanted[0] && detail.to === wanted[1],
+      error: kept?.error ?? null,
+      retry: () => setAttempt((n) => n + 1),
+    };
   };
+  return { drift: lane("drift", drift), buffer: lane("buffer", buffer) };
 }

@@ -47,22 +47,32 @@ export interface Column {
   max: (number | null | undefined)[];
 }
 
+/** Trous à leur place : une rupture au début même d'une tranche se met entre les deux points qu'elle sépare. */
+function placeGaps(points: readonly SeriesPoint[]): SeriesPoint[] {
+  return points.map((p, i) => {
+    if (p.min !== null) return p;
+    const [before, after] = [points[i - 1]?.t, points[i + 1]?.t];
+    if (before !== undefined && after !== undefined && (p.t <= before || p.t >= after)) return { ...p, t: (before + after) / 2 };
+    return p;
+  });
+}
+
+/**
+ * Une seule courbe, tous ses points gardés dans leur ordre : deux au même instant font une marche (le retrait d'une
+ * image). Ruptures comme `mergeSeries`.
+ */
+export function columnOf(points: readonly SeriesPoint[]): { xs: number[]; column: Column } {
+  const placed = placeGaps(points.map((p) => (p.broken === true ? { ...p, min: null, max: null } : p)));
+  return { xs: placed.map((p) => p.t), column: { min: placed.map((p) => p.min), max: placed.map((p) => p.max) } };
+}
+
 /**
  * Courbes sur un même axe d'instants croissants. Un point nul garde son instant à lui : la coupure reste. Un point
  * qui contient une rupture en est une aussi : sa plage relierait les deux côtés.
  */
 export function mergeSeries(series: readonly Series[]): { xs: number[]; columns: Map<CurveName, Column> } {
   const kept = series.map((s) => ({ curve: s.curve, points: s.points.map((p) => (p.broken === true ? { ...p, min: null, max: null } : p)) }));
-  const placed = kept.map((s) => ({
-    curve: s.curve,
-    points: s.points.map((p, i) => {
-      if (p.min !== null) return p;
-      const [before, after] = [s.points[i - 1]?.t, s.points[i + 1]?.t];
-      // Rupture au début même d'une tranche : le trou se place entre les deux points.
-      if (before !== undefined && after !== undefined && (p.t <= before || p.t >= after)) return { ...p, t: (before + after) / 2 };
-      return p;
-    }),
-  }));
+  const placed = kept.map((s) => ({ curve: s.curve, points: placeGaps(s.points) }));
   const xs = [...new Set(placed.flatMap((s) => s.points.map((p) => p.t)))].sort((a, b) => a - b);
   const rank = new Map(xs.map((t, i) => [t, i]));
   const columns = new Map<CurveName, Column>();

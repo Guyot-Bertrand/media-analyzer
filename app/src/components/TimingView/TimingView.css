@@ -217,8 +217,13 @@
   flex: 1 1 0;
 }
 
-.tm-panel-drift[data-open="true"] {
-  flex-grow: 2;
+/* Trois bandes ont besoin d'un peu plus de place que la dérive. */
+.tm-panel-buffer[data-open="true"] {
+  flex-grow: 1.25;
+}
+
+.tm-panel-defects[data-open="true"] {
+  flex-grow: 0.85;
 }
 
 /* Sans courbe, ce panneau ne prend que la place de son message : le reste va aux graphes. */
@@ -536,4 +541,193 @@
   gap: 10px;
   padding: 6px 12px;
   color: var(--text-2);
+}
+
+/* Panneau Buffer : bandes empilées de même hauteur, chacune à sa propre échelle. */
+.tm-bands {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tm-band {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 40px;
+  display: flex;
+  flex-direction: column;
+}
+
+.tm-band + .tm-band {
+  border-top: 1px solid var(--line);
+}
+
+.tm-band .tm-plot {
+  min-height: 0;
+}
+
+/* Nom de la bande, dans l'axe des valeurs, sous sa graduation du haut. */
+.tm-band-name {
+  position: absolute;
+  top: 20px;
+  left: 8px;
+  max-width: 52px;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  line-height: 13px;
+}
+
+.tm-mark {
+  position: absolute;
+  bottom: 2px;
+  display: inline-flex;
+  padding: 1px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--bg-1);
+  transform: translateX(-50%);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.tm-undone-text {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--bg-1);
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.tm-line {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--text-2);
+}
+
+.tm-line .tm-strong {
+  align-self: center;
+  color: var(--text);
+}
+
+.tm-graph .tm-note {
+  padding: 3px 12px;
+  color: var(--text-2);
+}
+
+.tm-estimate {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 12px;
+  border-bottom: 1px dashed var(--estimate);
+  background: var(--estimate-bg);
+  color: var(--text-2);
+}
+
+.tm-estimate svg {
+  flex: none;
+}
+
+.tm-estimate .tm-strong {
+  color: var(--text);
+}
+
+.tm-model {
+  flex: none;
+}
+
+select.tm-model {
+  height: 22px;
+}
+
+.tm-units {
+  flex: none;
+  display: inline-flex;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+}
+
+.tm-units button {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.tm-units button[aria-checked="true"] {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.tm-units button[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+/* Fenêtre fine : numéro et type de chaque image, à l'instant de son retrait. */
+.tm-pictures {
+  position: relative;
+  flex: none;
+  height: 18px;
+  margin-left: 64px;
+  border-top: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.tm-picture {
+  position: absolute;
+  top: 1px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 2px;
+  border: 0;
+  border-left: 1px solid var(--text-3);
+  background: transparent;
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tm .tm-picture {
+  font-size: 10.5px;
+}
+
+.tm-kind {
+  padding: 0 3px;
+  border-radius: 2px;
+  color: var(--on-type);
+  font-weight: 600;
+  line-height: 12px;
+}
+
+.tm-kind[data-kind="I"] {
+  background: var(--type-i);
+}
+
+.tm-kind[data-kind="P"] {
+  background: var(--type-p);
+}
+
+.tm-kind[data-kind="B"] {
+  background: var(--type-b);
 }

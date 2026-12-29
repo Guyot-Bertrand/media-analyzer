@@ -67,11 +67,24 @@ export function Stop({ job, tip, testId }: { job: number; tip: string; testId: s
   );
 }
 
+/** Bouton qui rouvre un fichier réécrit, où cela se peut. */
+export function Reopen({ testId }: { testId: string }): JSX.Element | null {
+  const t = useT();
+  const flow = useOptionalOpenFlow();
+  const path = useApp((s) => s.session?.file?.path ?? "");
+  if (flow === null || path === "") return null;
+  return (
+    <Tooltip content={t("sheet-reopen-tip")}>
+      <button type="button" className="tm-button" data-testid={testId} onClick={() => (/^https?:\/\//i.test(path) ? flow.openUrl(path) : flow.open(path))}>
+        {t("sheet-reopen")}
+      </button>
+    </Tooltip>
+  );
+}
+
 export function PassBanner({ view, analyses }: { view: TimingView; analyses: Analyses | null }): JSX.Element | null {
   const t = useT();
   const failureText = useFailureText();
-  const flow = useOptionalOpenFlow();
-  const path = useApp((s) => s.session?.file?.path ?? "");
   const jobs = useApp((s) => s.jobs);
   const pass = view.timing;
   // Plusieurs vidéos s'analysent à la fois : la tâche de celle-ci, jamais une autre.
@@ -112,13 +125,7 @@ export function PassBanner({ view, analyses }: { view: TimingView; analyses: Ana
         </span>
       )}
       {running !== null && <Stop key={running} job={running} tip={t("timing-stop-tip")} testId="timing-stop" />}
-      {rewritten && flow !== null && path !== "" && (
-        <Tooltip content={t("sheet-reopen-tip")}>
-          <button type="button" className="tm-button" data-testid="timing-reopen" onClick={() => (/^https?:\/\//i.test(path) ? flow.openUrl(path) : flow.open(path))}>
-            {t("sheet-reopen")}
-          </button>
-        </Tooltip>
-      )}
+      {rewritten && <Reopen testId="timing-reopen" />}
       {launch && <Launch kind="timing" label={t(pass.type === "off" ? "timing-launch" : "timing-relaunch")} tip={t("timing-launch-tip")} testId="timing-launch" />}
     </div>
   );
