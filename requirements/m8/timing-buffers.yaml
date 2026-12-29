@@ -21,7 +21,7 @@
     - "Un MP4 et un ES brut n'ont pas d'instant d'arrivée ; aucune valeur n'est inventée."
   levels: [unit]
   source: "conception M8f §5.1 ; H.222.0 §2.4.2"
-  status: validated
+  status: implemented
 
 - id: TIME.BASE.02
   title: "Tronçons"
@@ -34,7 +34,7 @@
     - "Une perte de paquets ne fait pas accuser le buffer des images suivantes."
   levels: [unit]
   source: "conception M8f §5.1"
-  status: validated
+  status: implemented
 
 # ── Dérive des horodatages ────────────────────────────────────────────────────
 
@@ -48,7 +48,7 @@
     - "Un horodatage non porté par l'image est dérivé, marqué comme tel et exclu des règles d'horodatage."
   levels: [unit]
   source: "conception M8f §5.2"
-  status: validated
+  status: implemented
 
 - id: TIME.MARGIN.02
   title: "Marge sous le seuil"
@@ -61,7 +61,7 @@
     - "Seuil réglé à 0 : aucun avertissement."
   levels: [unit]
   source: "décision du porteur (2026-12-25) ; conception M8f §5.4"
-  status: validated
+  status: implemented
 
 - id: TIME.CADENCE.01
   title: "Écart à la cadence"
@@ -75,7 +75,7 @@
     - "Cadence variable déclarée : la courbe est sans objet, avec sa raison."
   levels: [unit]
   source: "conception M8f §5.2"
-  status: validated
+  status: implemented
 
 - id: TIME.AV.01
   title: "Écart audio/vidéo"
@@ -88,7 +88,7 @@
     - "Sans piste audio, la courbe est sans objet ; avec plusieurs, l'opérateur choisit."
   levels: [unit]
   source: "conception M8f §5.2"
-  status: validated
+  status: implemented
 
 - id: TIME.STATS.01
   title: "Chiffres clés"
@@ -100,7 +100,7 @@
     - "Une rupture n'entre dans le calcul d'aucune pente."
   levels: [unit]
   source: "conception M8f §5.2"
-  status: validated
+  status: implemented
 
 - id: TIME.STAMP.01
   title: "Règles des horodatages"
@@ -114,7 +114,7 @@
     - "L'intervalle de PTS supérieur à 700 ms reste signalé par TR 101 290 (2.5) seulement."
   levels: [unit]
   source: "H.222.0 §2.4.3.7, §2.7.5 ; conception M8f §5.4"
-  status: validated
+  status: implemented
 
 - id: TIME.HRD.01
   title: "Horodatages et HRD d'accord"
@@ -126,7 +126,7 @@
     - "Des DTS décalés d'une image par rapport aux SEI lèvent l'erreur, avec les deux instants."
   levels: [unit]
   source: "H.222.0 §2.4.3.7"
-  status: validated
+  status: implemented
 
 # ── Buffers ───────────────────────────────────────────────────────────────────
 
@@ -141,7 +141,7 @@
     - "Le descripteur de timing avec hrd_management_valid_flag = 1 fait passer à la méthode HRD."
   levels: [unit]
   source: "H.222.0 §2.4.2, §2.14.3.1, §2.17.2"
-  status: validated
+  status: implemented
 
 - id: TSTD.EB.01
   title: "EB vide au décodage"
@@ -153,7 +153,7 @@
     - "Le même flux avec low_delay_hrd_flag = 1 ne lève pas cette erreur."
   levels: [unit]
   source: "H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2"
-  status: validated
+  status: implemented
 
 - id: TSTD.OVER.01
   title: "Débordement et vidage obligatoire"
@@ -165,7 +165,7 @@
     - "Un TB jamais vide pendant 1,1 s lève l'erreur ; pendant 0,9 s, rien."
   levels: [unit]
   source: "H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2"
-  status: validated
+  status: implemented
 
 - id: TSTD.DELAY.01
   title: "Délai maximal"
@@ -176,7 +176,7 @@
     - "Un délai de 1,2 s lève une erreur en MPEG-2 et rien en H.264."
   levels: [unit]
   source: "H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2"
-  status: validated
+  status: implemented
 
 - id: HRD.CPB.01
   title: "CPB déclaré"
@@ -189,7 +189,7 @@
     - "Un HRD HEVC par unité de décodage est simulé par access unit ; l'unité de décodage est dite non jugée."
   levels: [unit]
   source: "H.264 §C.3 ; H.265 §C.4"
-  status: validated
+  status: implemented
 
 - id: HRD.DPB.01
   title: "DPB"
@@ -201,7 +201,7 @@
     - "Les flux sains du corpus ne lèvent rien."
   levels: [unit]
   source: "H.264 §C.3, §C.4 ; H.265 §C.4, §C.5"
-  status: validated
+  status: implemented
 
 - id: HRD.OUTPUT.01
   title: "Cadence fixe déclarée"
@@ -213,7 +213,7 @@
     - "Un MP4 aux PTS irréguliers, sans SEI de timing, ne lève aucune erreur."
   levels: [unit]
   source: "H.264 §E.2.1 ; H.265 §E.3.2"
-  status: validated
+  status: implemented
 
 - id: VBV.MODEL.01
   title: "VBV MPEG-2"
@@ -225,7 +225,7 @@
     - "Une image grossie au-delà du contenu du VBV lève l'erreur."
   levels: [unit]
   source: "H.262 annexe C"
-  status: validated
+  status: implemented
 
 - id: BUF.EST.01
   title: "Buffer estimé"
@@ -238,7 +238,7 @@
     - "Niveau ou cadence inconnus : pas de courbe, avec la raison."
   levels: [unit]
   source: "décision du porteur (2026-12-25) ; conception M8f §5.3 ; H.264 §E.2.2"
-  status: validated
+  status: implemented
 
 # ── Passe et données ──────────────────────────────────────────────────────────
 
@@ -254,7 +254,7 @@
     - "MP4 ou fMP4 distant (HLS et DASH en fMP4 compris) : ni l'ouverture de l'onglet ni le réglage ne lancent la passe ; la raison est dite, avec un bouton pour la lancer (décision du porteur, 2026-12-27)."
   levels: [unit, e2e]
   source: "conception M8f §5.5"
-  status: validated
+  status: implemented
 
 - id: BUF.CURVE.01
   title: "Courbes sans pic perdu"
@@ -267,7 +267,7 @@
     - "La taille stockée est bornée et comptée dans l'espace de travail."
   levels: [unit]
   source: "conception M8f §5.5"
-  status: validated
+  status: implemented
 
 - id: BUF.ROBUST.01
   title: "Entrées corrompues"
@@ -279,7 +279,7 @@
     - "Des débits et tailles de HRD aux valeurs extrêmes ne débordent aucun calcul."
   levels: [unit]
   source: "conception M8f §6"
-  status: validated
+  status: implemented
 
 - id: BUF.CLEAN.01
   title: "Aucune fausse erreur"
@@ -290,7 +290,7 @@
     - "Test sur toute la liste des entrées saines."
   levels: [unit]
   source: "conception M8f §6"
-  status: validated
+  status: implemented
 
 # ── SEI de timing, rapport et interface ───────────────────────────────────────
 
@@ -304,7 +304,7 @@
     - "Les délais en ticks de cadence utilisent la durée de tick du SPS actif ; sans elle, aucune valeur en ms."
   levels: [unit]
   source: "conception M8f §2"
-  status: validated
+  status: implemented
 
 - id: RPT.HINT.01
   title: "Piste de solution"
@@ -316,7 +316,7 @@
     - "Une piste n'est jamais dans le texte du message lui-même."
   levels: [unit, ui]
   source: "conception M8f §5.4"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.01
   title: "Onglet Timing"
@@ -328,7 +328,7 @@
     - "L'onglet n'apparaît que si le fichier contient une vidéo ; sa LED suit les messages timing et buffer."
   levels: [ui]
   source: "maquettes M8f, Q3 ; conception M8f §5.6"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.02
   title: "Curseur et navigation"
@@ -340,7 +340,7 @@
     - "Les valeurs annoncées égalent celles du panneau Données."
   levels: [ui, e2e]
   source: "maquettes M8f ; conception M8f §5.6"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.03
   title: "Graphe des buffers"
@@ -352,7 +352,7 @@
     - "Une rupture interrompt la courbe sur un repère ; aucun trait ne relie les deux côtés."
   levels: [ui]
   source: "maquettes M8f, Q1"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.04
   title: "Estimation visible"
@@ -364,7 +364,7 @@
     - "Un creux du buffer estimé a la marque d'information."
   levels: [ui]
   source: "décision du porteur (2026-12-25) ; maquettes M8f"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.05
   title: "Liste des défauts"
@@ -375,7 +375,7 @@
     - "Le nombre de défauts est égal à celui des messages timing et buffer de la vidéo, au même filtre."
   levels: [ui]
   source: "maquettes M8f, Q2"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.06
   title: "États et explications"
@@ -387,7 +387,7 @@
     - "Chaque infobulle existe en français et en anglais."
   levels: [ui]
   source: "maquettes M8f"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.07
   title: "Timing dans les autres vues"
@@ -398,7 +398,7 @@
     - "« Voir dans Timing » ouvre l'onglet centré sur l'épisode, message choisi."
   levels: [ui]
   source: "maquettes M8f"
-  status: validated
+  status: implemented
 
 - id: UI.TIMING.08
   title: "Réglages"
@@ -409,7 +409,7 @@
     - "Le seuil s'applique aux courbes tout de suite et aux messages sans relire le fichier."
   levels: [ui, unit]
   source: "maquettes M8f"
-  status: validated
+  status: implemented
 
 - id: EXP.TIMING.01
   title: "Export"
@@ -421,7 +421,7 @@
     - "L'export d'un fichier d'une heure s'annule et ne bloque pas l'interface."
   levels: [unit]
   source: "conception M8f §5.6"
-  status: validated
+  status: implemented
 
 - id: PERF.TIMING.01
   title: "Coût"
