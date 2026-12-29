@@ -170,19 +170,23 @@ test("error counter and pcr search filter the report", async ({ app }) => {
   await expect(page.getByTestId("report-total")).toHaveText(/^14 messages/);
   expect(await allRows(page)).toHaveLength(14);
 
-  // `tr_pcr` : 8 messages (relevés au moteur), dont 3 sans « PCR » (PTS, continuité, 1.4).
-  await open(app, "tr_pcr.ts", "1", "7", "0");
+  // `tr_pcr` : 10 messages, dont 5 sans « PCR » (PTS, continuité, 1.4, et deux `buf-late`). Les deux erreurs
+  // `buf-late` sont vraies : au paquet 31 915, le PCR saute de +1 s, saut annoncé (`discontinuity_indicator`), et les
+  // DTS ne le suivent pas. L'image 300 (paquet 31 920) a un DTS déjà passé de 602 ms quand elle commence à arriver, et
+  // toutes les suivantes restent en retard. Le paquet perdu en 37 581 coupe ce retard en deux épisodes. Les sauts non
+  // annoncés (+500 ms, −200 ms) laissent la marge positive : ils n'accusent personne.
+  await open(app, "tr_pcr.ts", "3", "7", "0");
   const before = await allRows(page);
-  expect(before).toHaveLength(8);
+  expect(before).toHaveLength(10);
   await page.getByTestId("report-search").fill("PCR");
   await expect(page.getByTestId("report-total")).toHaveText(/^5 messages/);
   const found = await allRows(page);
   expect(found).toHaveLength(5);
   for (const r of found) expect(r.cells[5]).toContain("PCR");
-  // Les trois autres n'en parlent pas.
+  // Les cinq autres n'en parlent pas.
   const kept = new Set(found.map((r) => r.seq));
   const others = before.filter((r) => !kept.has(r.seq));
-  expect(others).toHaveLength(3);
+  expect(others).toHaveLength(5);
   for (const r of others) expect(r.cells[5]?.toUpperCase()).not.toContain("PCR");
 });
 
@@ -326,16 +330,17 @@ const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,p
 
 /**
  * CSV des six erreurs de `tr_cc` relevé au moteur par le pont (les paquets sont ceux du manifeste) :
- * le même quelle que soit la langue de l'interface.
+ * le même quelle que soit la langue de l'interface. Le numéro d'analyse (`run`) est masqué : il dépend de l'ordre où
+ * les analyses de l'ouverture se rangent, que rien ne fixe.
  */
 const TR_CC_ERRORS_CSV = [
   CSV_HEADER,
-  "8,1,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5,",
-  "9,1,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10,",
-  "10,1,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3,",
-  "11,1,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2,",
-  "12,1,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4,",
-  "13,1,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1,",
+  "8,-,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5,",
+  "9,-,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10,",
+  "10,-,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3,",
+  "11,-,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2,",
+  "12,-,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4,",
+  "13,-,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1,",
   "",
 ].join("\n");
 
@@ -385,7 +390,8 @@ function checkCsv(csv: string): void {
     expect(f[11]).toMatch(/^\d+\.\d{9}$/);
   }
   expect(lines.slice(1).map((f) => Number(f[9]))).toEqual(TR_CC_PACKETS);
-  expect(csv).toBe(TR_CC_ERRORS_CSV);
+  expect(csv).toMatch(/^\d+,\d+,error,tr101290,/m);
+  expect(csv.replace(/^(\d+),\d+,/gm, "$1,-,")).toBe(TR_CC_ERRORS_CSV);
 }
 
 test("csv export keeps decimal points and text export follows the language", async ({ app }) => {
@@ -399,12 +405,21 @@ test("csv export keeps decimal points and text export follows the language", asy
     const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
     checkCsv(csv);
     const text = plain(await exportTo(page, join(dir, "erreurs.txt"), "text")).trimEnd().split("\n");
-    // Cinq lignes d'en-tête (la 5e : heure d'arrivée estimée, TS), une ligne vide, les six colonnes,
-    // une ligne par message.
+    // Cinq lignes d'en-tête (la 5e : heure d'arrivée estimée, TS), ce que le timing et les buffers n'ont pas
+    // contrôlé, une ligne vide, les six colonnes, une ligne par message.
     expect(text[4]).toBe("Heure d'arrivée : estimée d'après les PCR");
-    expect(text[6]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
-    expect(text).toHaveLength(7 + 6);
-    for (const line of text.slice(7)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
+    expect(text[5]).toBe("Contrôle des buffers : pas fait (il se lance à la demande)");
+    const table = text.indexOf("");
+    const parts = text.slice(6, table);
+    expect(parts.length).toBeGreaterThan(0);
+    for (const line of parts) {
+      expect(line).toMatch(/^Jugé en partie : /);
+      // Des noms, pas les identifiants des règles.
+      expect(line).not.toMatch(/\b(tim|buf)-/);
+    }
+    expect(text[table + 1]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
+    expect(text).toHaveLength(table + 2 + 6);
+    for (const line of text.slice(table + 2)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -426,8 +441,9 @@ test.describe("english interface", () => {
       checkCsv(csv);
       const text = plain(await exportTo(page, join(dir, "errors.txt"), "text")).trimEnd().split("\n");
       expect(text[4]).toBe("Arrival time: estimated from the PCRs");
-      expect(text[6]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
-      for (const line of text.slice(7)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
+      const table = text.indexOf("");
+      expect(text[table + 1]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
+      for (const line of text.slice(table + 2)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

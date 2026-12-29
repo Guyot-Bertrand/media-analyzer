@@ -42,11 +42,12 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::facts::HrdRate;
 use ma_core::hdr::{ContentLight, Mastering};
-use ma_core::{MsgDef, PictureType, Timecode};
+use ma_core::{MsgDef, PictureType, SeiTiming, Timecode};
 
 pub use grid::{slice_grid, tile_grid};
-pub use info::{facts, nal_unit_name, scan, seq_info};
+pub use info::{facts, facts_shown, frame_field_info, nal_unit_name, scan, seq_info};
 pub use poc::PocState;
+pub use slice::{LongRef, RefSet, SliceRefs};
 
 use ma_bits::{sat8, sat16, sat32};
 
@@ -136,6 +137,9 @@ pub struct Hrd {
     /// `sub_pic_hrd_params_present_flag`.
     pub sub_pic_params: bool,
     pub sub_pic_cpb_params_in_pic_timing_sei: bool,
+    /// `tick_divisor_minus2` + 2 : sous-ticks par tick d'horloge (§C.1, C-2) ; 0 sans paramètres de
+    /// sous-image.
+    pub tick_divisor: u16,
     pub du_cpb_removal_delay_increment_length: u8,
     pub dpb_output_delay_du_length: u8,
     pub initial_cpb_removal_delay_length: u8,
@@ -154,6 +158,11 @@ pub struct Hrd {
     /// `elemental_duration_in_tc_minus1` + 1 de la dernière sous-couche lue. `None` : cadence non
     /// fixe (`fixed_pic_rate_within_cvs_flag` = 0), ou valeur hors de la norme (plus de 2 048).
     pub picture_ticks: Option<u16>,
+    /// `fixed_pic_rate_general_flag` de la dernière sous-couche lue : la cadence fixe vaut aussi d'une
+    /// séquence à la suivante.
+    pub fixed_across: bool,
+    /// `low_delay_hrd_flag` de la dernière sous-couche lue.
+    pub low_delay: bool,
     /// Lu en entier : les débits sont ceux de la dernière sous-couche.
     pub complete: bool,
 }
@@ -180,6 +189,8 @@ pub struct Vui {
     pub frame_field_info_present: bool,
     pub timing: Option<Timing>,
     pub hrd: Option<Hrd>,
+    /// Lu jusqu'après le HRD : son absence est sûre.
+    pub hrd_known: bool,
 }
 
 /// SPS (§7.3.2.2.1). Les valeurs « moins N » de la syntaxe sont rendues sans le décalage.
@@ -219,8 +230,12 @@ pub struct Sps {
     pub num_long_term_ref_pics_sps: u8,
     /// `used_by_curr_pic_lt_sps_flag[ i ]` au bit `i`.
     pub used_by_curr_pic_lt_sps: u32,
+    /// `lt_ref_pic_poc_lsb_sps[ i ]`.
+    pub lt_ref_pic_poc_lsb_sps: Vec<u32>,
     pub temporal_mvp: bool,
     pub vui: Option<Vui>,
+    /// `vui_parameters_present_flag` a été lu : sans `vui`, le SPS n'en a pas, ni HRD.
+    pub vui_known: bool,
     /// Tout ce qui précède `vui_parameters_present_flag` a été lu : tout ce dont dépend
     /// l'en-tête de tranche (F3). Faux avec `sps_scc_extension_flag` = 1 : l'en-tête de tranche
     /// dépend alors de champs SCC non lus (`motion_vector_resolution_control_idc`).
@@ -254,8 +269,10 @@ impl Default for Sps {
             long_term_ref_pics_present: false,
             num_long_term_ref_pics_sps: 0,
             used_by_curr_pic_lt_sps: 0,
+            lt_ref_pic_poc_lsb_sps: Vec::new(),
             temporal_mvp: false,
             vui: None,
+            vui_known: false,
             core_ok: false,
             complete: false,
         }
@@ -534,6 +551,22 @@ impl Context {
     /// données n'est pas une faute, `End::Cut`).
     pub fn parse<R: Recorder>(&mut self, nal: &[u8], whole: bool, rec: &mut R) -> Parsed {
         nal::parse(self, nal, whole, rec)
+    }
+
+    /// Délais que porte l'unité SEI préfixe `nal` de la couche de base (désemballée, entière,
+    /// en-tête compris), lus avec le SPS désigné par [`Context::set_sei_sps`] et, s'il n'a pas de
+    /// HRD, celui de son VPS ; rien pour une autre unité, ou sans SPS désigné.
+    #[must_use]
+    pub fn sei_timing(&self, nal: &[u8]) -> SeiTiming {
+        sei::timing(self, nal)
+    }
+
+    /// En-tête du segment de tranche `nal` (couche de base, désemballé, en-tête compris, fin coupée ou
+    /// non) et son ensemble de références ; `None` pour une autre unité, ou si
+    /// `slice_pic_parameter_set_id` manque.
+    #[must_use]
+    pub fn slice_refs(&self, nal: &[u8]) -> Option<SliceRefs> {
+        slice::refs(self, nal)
     }
 }
 

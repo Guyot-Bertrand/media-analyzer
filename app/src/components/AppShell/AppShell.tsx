@@ -40,11 +40,12 @@ import { pidsOf, trFilterPids } from "../TransportView/indicators";
 import { SETTINGS_SHORTCUT, sectionOfTab, useSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
-import { ReportTable } from "../ReportTable/ReportTable";
+import { EXPORT_SHORTCUT, ReportTable } from "../ReportTable/ReportTable";
 import { StatusBar } from "../StatusBar/StatusBar";
 import { StructureRail, StructureTree } from "../StructureTree/StructureTree";
 import { SheetProvider } from "../VideoSheet/SheetProvider";
 import { SyntaxView } from "../SyntaxView/SyntaxView";
+import { TimingView } from "../TimingView/TimingView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
@@ -57,7 +58,7 @@ import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
 import { ManifestView } from "../ManifestView/ManifestView";
 import { useReconstructed } from "../ManifestView/useReconstructed";
 import type { ReportOtt } from "../ReportTable/ReportTable";
-import { manifestKept } from "../../store/app";
+import { manifestKept, timingOf } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
@@ -89,12 +90,14 @@ export interface ViewExportContext {
   trPids: number[];
   /** Fenêtre des statistiques de la vue Débits (ms). */
   bitrateWindowMs: number;
+  /** Onglet Timing : vidéo, piste audio et fenêtre choisies (`null` : celle du moteur, tout le fichier). */
+  timing?: { video: number; audio: number | null; window: readonly [number, number] | null } | null;
 }
 
 /**
  * Contenu exporté par « Exporter la vue » pour l'onglet `tab` : Syntaxe ⇒ arbres de l'image
  * courante, Transport ⇒ résumé TR 101 290 sous le filtre de la vue, Débits ⇒ statistiques sur la
- * fenêtre choisie. `null` : rien à exporter (Vidéo, Syntaxe sans image courante, onglet inconnu).
+ * fenêtre choisie, Timing ⇒ images de la fenêtre et défauts de la vidéo. `null` : rien à exporter (Vidéo, Syntaxe sans image courante, onglet inconnu).
  */
 export function viewToExport(tab: string | null, ctx: ViewExportContext): ExportedView | null {
   switch (tab) {
@@ -104,6 +107,11 @@ export function viewToExport(tab: string | null, ctx: ViewExportContext): Export
       return { type: "tr_summary", pids: ctx.trPids };
     case "bitrate":
       return { type: "bitrates", window_ms: ctx.bitrateWindowMs };
+    case "timing": {
+      if (ctx.timing == null) return null;
+      const { video, audio, window } = ctx.timing;
+      return { type: "timing", video, ...(audio === null ? {} : { audio }), ...(window === null ? {} : { from: window[0], to: window[1] }) };
+    }
     default:
       return null;
   }
@@ -359,6 +367,9 @@ function Shell(): JSX.Element {
     const tab = activeTab;
     const trPids = trFilterPids(s.trFilter, pidsOf(root).programs).pids;
     const bitrateWindowMs = s.bitrateWindowMs;
+    const { video } = s.selection;
+    const place = timingOf(s, session, video);
+    const timing = video === null ? null : { video, audio: place.audio, window: place.window };
     const show = (frame: ViewExportContext["frame"]): void => {
       if (asked !== exportAsked.current) return;
       const view: ExportedView | null =
@@ -368,7 +379,7 @@ function Shell(): JSX.Element {
             ? frame === null
               ? null
               : { type: "frame_data", video: frame.video, decode_idx: frame.decodeIdx }
-            : viewToExport(tab, { frame, trPids, bitrateWindowMs });
+            : viewToExport(tab, { frame, trPids, bitrateWindowMs, timing });
       if (view === null) return;
       const named = frame !== null && cur !== null && (view.type === "syntax_tree" || view.type === "frame_data");
       setExporting({ session, source: { kind: "view", view, ...(named ? { presIdx: cur.presIdx } : {}) } });
@@ -402,7 +413,7 @@ function Shell(): JSX.Element {
   };
   const activeSpec = tabs.find((tab) => tab.id === activeTab);
   const viewName = activeSpec === undefined ? "" : t(activeSpec.labelId);
-  const viewExportable = activeTab === "transport" || activeTab === "bitrate" || (activeTab === "syntax" && hasCurrent);
+  const viewExportable = activeTab === "transport" || activeTab === "bitrate" || (activeTab === "syntax" && hasCurrent) || (activeTab === "timing" && selection.video !== null);
   const exportTip = t(!ready ? "tb-export-none-tip" : activeTab === "video" ? "tb-export-video-tip" : "tb-export-tip");
   const exportItems: MenuItem[] =
     !ready || activeTab === "video"
@@ -427,6 +438,8 @@ function Shell(): JSX.Element {
   const openSettings = (): void => settings.openSettings(sectionOfTab(activeTab));
   const shortcuts: Shortcut[] = [
     { keys: SETTINGS_SHORTCUT, run: openSettings },
+    // Rapport replié : son export le montre d'abord. Déplié, le rapport a ce raccourci.
+    { keys: EXPORT_SHORTCUT, enabled: () => ready && hidden.report, run: () => togglePanel("report") },
     { keys: INIT_SHORTCUT, enabled: () => noInit !== null, run: askInit },
     ...PANEL_IDS.map((id) => ({ keys: PANEL_SHORTCUTS[id], run: () => togglePanel(id) })),
     ...Array.from({ length: ALT_TABS }, (_, i) => ({
@@ -535,6 +548,7 @@ function Shell(): JSX.Element {
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
+                        {activeTab === "timing" && <TimingView root={root} compact={narrow} />}
                         {activeTab === "segments" && <SegmentsView compact={narrow} root={root} />}
                         {activeTab === "boxes" && <BoxesView root={root} compact={narrow} />}
                         {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
@@ -563,7 +577,7 @@ function Shell(): JSX.Element {
             {(!hidden.report || reportKept) && (
               <div ref={reportRef} className="report-slot">
                 <Region id="panel-report" labelId="region-report" folded={reportKept}>
-                  <ReportTable onHide={() => togglePanel("report")} ott={reportOtt} />
+                  <ReportTable onHide={() => togglePanel("report")} ott={reportOtt} folded={reportKept} />
                 </Region>
               </div>
             )}

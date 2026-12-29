@@ -12,7 +12,7 @@ use ma_engine::Engine;
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, EventOrder, ExportFormat, FamilyName, JobResult, JobState,
     Locale, ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings,
-    Reply, ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId,
+    PassState, Reply, ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId,
     SessionState, Settings, StructureNode,
 };
 use ma_engine::events::EventReceiver;
@@ -498,6 +498,19 @@ fn line_of(playlist: ManifestRef, line: u32) -> ManifestPos {
     }
 }
 
+/// Lignes de l'en-tête d'un export texte qui disent une analyse pas finie.
+fn unfinished(lines: &[&str]) -> usize {
+    let states = [
+        "Video conformance check:",
+        "Timing analysis:",
+        "Buffer check:",
+    ];
+    lines
+        .iter()
+        .filter(|l| states.iter().any(|s| l.starts_with(s)))
+        .count()
+}
+
 /// Filtre du rapport par ligne de manifeste (Tâche 17c) : pages, compteurs, groupes et export
 /// ne gardent que les messages de cette ligne de cette playlist, combinés aux autres critères ;
 /// une playlist ou une ligne sans message ne rend rien.
@@ -605,12 +618,9 @@ fn report_filters_by_manifest_line() {
         // Nom de la playlist : celui de l'interface (hauteur de la variante).
         format!("Filter: line {} of 1080p", pos.line)
     );
-    // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), l'état du contrôle s'il n'est pas fini, une
-    // vide, les titres, puis les messages.
-    let check = lines
-        .iter()
-        .any(|l| l.starts_with("Video conformance check"));
-    assert_eq!(lines.len(), 7 + usize::from(check) + want.len(), "{out}");
+    // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), l'état de chaque analyse pas finie (contrôle
+    // vidéo, timing, buffers), une vide, les titres, puis les messages.
+    assert_eq!(lines.len(), 7 + unfinished(&lines) + want.len(), "{out}");
 }
 
 /// Sourdine sous le filtre par ligne (Tâche 17c, correction 1) : le 2e `EXTINF` trop long dépasse
@@ -1784,6 +1794,46 @@ fn sample_aes_variant_is_navigable_never_decoded() {
         })
     ));
     assert!(t.syntax_frame(id, video, 0).is_err());
+}
+
+/// Une variante chiffrée n'aura jamais d'image décodée : ni l'analyse du transport ni le contrôle des buffers
+/// n'en attendent une.
+#[ma_trace::covers("BUF.PASS.01")]
+#[test]
+fn an_undecodable_variant_waits_for_no_picture() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].key = Some(ma_testkit::hls::HlsKeySpec {
+        method: "SAMPLE-AES".into(),
+        keyformat: None,
+    });
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    wait_index(&t);
+    let video = t.session().file.expect("fichier").video.expect("piste");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let v = value(
+            &t,
+            t.timing_view(id, video, true),
+            JobResult::into_timing_view,
+        );
+        if v.buffers == PassState::Done {
+            assert_eq!(v.buffers_wait, None);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{:?}, {:?}",
+            v.buffers,
+            v.buffers_wait
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let all = t.analyses(id).expect("analyses").value.analyses;
+    let tr = all.iter().find(|a| a.kind == AnalysisKind::Tr101290);
+    assert_eq!(tr.expect("TR 101 290").auto, Some(false));
 }
 
 /// Revue de la tâche 14 (I2, spec §3.3 bis) : ouverture d'office d'une variante en direct : elle

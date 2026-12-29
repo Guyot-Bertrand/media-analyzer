@@ -307,6 +307,8 @@ pub struct VideoFacts {
     pub references: ReferencesFact,
     /// H.264 : `log2_max_mv_length_vertical`, si `bitstream_restriction_flag`.
     pub log2_max_mv_vertical: Option<u32>,
+    /// H.264 : `direct_8x8_inference_flag`.
+    pub direct_8x8_inference: Option<bool>,
     /// HEVC : du PPS actif (1 × 1 sans tuiles).
     pub tiles: Option<TilesFact>,
     pub video_format: Option<u8>,
@@ -330,6 +332,10 @@ pub struct VideoFacts {
     /// H.264 et HEVC : délimiteur d'access unit (AUD) dans la 1re access unit.
     pub delimiters: Option<bool>,
     pub bit_rate: Option<DeclaredRate>,
+    /// `low_delay_hrd_flag` du HRD (H.264 : SPS ; HEVC : celui de `bit_rate`). `None` sans HRD, et en
+    /// MPEG-2, dont le `low_delay` est dans [`OutputOrderFact`]. À prendre avec les débits et les
+    /// tailles de ce HRD ; `TimingDecl::low_delay` de `ma-es`, plus large, dit s'il faut exempter.
+    pub low_delay_hrd: Option<bool>,
     pub measured: Measured,
     pub sources: FactSources,
 }
@@ -354,6 +360,7 @@ impl VideoFacts {
             transform_8x8: None,
             references: ReferencesFact::default(),
             log2_max_mv_vertical: None,
+            direct_8x8_inference: None,
             tiles: None,
             video_format: None,
             primaries: None,
@@ -369,6 +376,7 @@ impl VideoFacts {
             random_access: None,
             delimiters: None,
             bit_rate: None,
+            low_delay_hrd: None,
             measured: Measured::default(),
             sources: FactSources::default(),
         }

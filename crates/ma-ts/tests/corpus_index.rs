@@ -9,15 +9,17 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, VecSink};
+use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, Samples, StampFlags, VecSink};
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
+use ma_store::ReadLane;
+use ma_testkit::tstd_mux::{AUDIO_PID, PCR_PID, TestAu, TstdMux, VIDEO_PID};
 use ma_testkit::{
     corpus_file, corpus_file_if_present, ffmpeg_es, ffprobe_frames, ffprobe_packets, manifest,
 };
 use ma_ts::{
-    AuInfo, IndexError, IndexOptions, PacketFormat, StreamKind, TsIndex, index, probe, read_es,
-    spawn_index,
+    AuInfo, IndexError, IndexOptions, Loss, PacketFormat, StreamKind, TsIndex, index, probe,
+    read_es, spawn_index,
 };
 use proptest::prelude::*;
 
@@ -1352,4 +1354,465 @@ fn hevc_recovery_is_rap() {
         assert_eq!(f.leading, Leading::None, "image {}", f.decode_idx);
     }
     assert!(matches!(e[0].0.rap, RapKind::Idr | RapKind::Cra));
+}
+
+/// Débuts de PES du PID, relevés paquet par paquet : (offset du paquet, `PTS_DTS_flags`, PTS).
+fn pes_stamps(data: &[u8], pid: u16) -> Vec<(u64, u8, Option<i64>)> {
+    data.as_chunks::<188>()
+        .0
+        .iter()
+        .zip((0u64..).step_by(188))
+        .filter(|(p, _)| p[1] & 0x40 != 0 && u16::from_be_bytes([p[1] & 0x1F, p[2]]) == pid)
+        .map(|(p, at)| {
+            let pes = if p[3] & 0x20 == 0 {
+                &p[4..]
+            } else {
+                &p[5 + usize::from(p[4])..]
+            };
+            assert_eq!(pes[..3], [0, 0, 1]);
+            let v = |i: usize| i64::from(pes[9 + i]);
+            let flags = pes[7] >> 6;
+            let pts = (flags & 2 != 0).then(|| {
+                (v(0) >> 1 & 7) << 30 | v(1) << 22 | (v(2) >> 1) << 15 | v(3) << 7 | v(4) >> 1
+            });
+            (at, flags, pts)
+        })
+        .collect()
+}
+
+/// Présence de PTS et DTS de chaque entrée, d'après un lecteur naïf des en-têtes PES.
+#[test]
+fn stamp_flags_match_naive_reader() {
+    let (mut both, mut alone) = (0, 0);
+    for (name, grouped) in [
+        ("ts_ref", false),
+        ("mpeg2_576i_closed", false),
+        ("h264_720p_pes_split", false),
+        ("h264_720p_pes_grouped", true),
+    ] {
+        let (l, _run, pid, e) = video_entries(name);
+        let pes = pes_stamps(&l.data, pid);
+        let mut taken = None;
+        for (f, a) in &e {
+            let k = pes
+                .iter()
+                .rposition(|p| p.0 <= a.start.packet_offset)
+                .unwrap();
+            let mut want = StampFlags::NONE;
+            if taken != Some(k) {
+                want = want.with(StampFlags::OWN_PES);
+                for (bit, flag) in [(2, StampFlags::PTS), (1, StampFlags::DTS)] {
+                    if pes[k].1 & bit != 0 {
+                        want = want.with(flag);
+                    }
+                }
+                if let Some(pts) = pes[k].2 {
+                    assert_eq!(a.pts_raw.rem_euclid(WRAP), pts, "{name} {}", f.decode_idx);
+                }
+            }
+            taken = Some(k);
+            assert_eq!(a.stamps, want, "{name} {}", f.decode_idx);
+            assert_eq!(a.stamps.pts(), !a.pts_estimated, "{name} {}", f.decode_idx);
+            both += usize::from(a.stamps.dts());
+            alone += usize::from(a.stamps.pts() && !a.stamps.dts());
+        }
+        let inside = e.iter().any(|(_, a)| !a.stamps.own_pes());
+        assert_eq!(inside, grouped, "{name}");
+    }
+    assert!(both > 0 && alone > 0, "{both} {alone}");
+}
+
+/// AU MPEG-2 intra : en-têtes de séquence et de GOP, image I, tranche de `len` octets.
+fn intra_au(len: usize) -> Vec<u8> {
+    let mut v = vec![
+        0, 0, 1, 0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18,
+    ];
+    v.extend([0, 0, 1, 0xB5, 0x14, 0x82, 0x00, 0x01, 0x00, 0x00]);
+    v.extend([0, 0, 1, 0xB8, 0x00, 0x08, 0x00, 0x40]);
+    v.extend([0, 0, 1, 0x00, 0x00, 0x0F, 0xFF, 0xF8]);
+    v.extend([0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF3, 0x80, 0x80]);
+    v.extend([0, 0, 1, 0x01]);
+    v.resize(v.len() + len, 0x5A);
+    v
+}
+
+/// TS d'une vidéo MPEG-2 intra à 25 images/s, d'horodatages donnés image par image.
+fn stamped(stamps: &[StampFlags]) -> Loaded {
+    stamped_aus(3600, stamps.iter().map(|&s| (intra_au(400), s)))
+}
+
+/// TS des AU données, espacées de `step` (90 kHz) ; PTS de la 1re : 93 600.
+fn stamped_aus(step: i64, aus: impl IntoIterator<Item = (Vec<u8>, StampFlags)>) -> Loaded {
+    let aus = (0i64..)
+        .zip(aus)
+        .map(|(i, (bytes, stamps))| TestAu {
+            bytes,
+            pts: 93_600 + step * i,
+            dts: stamps.dts().then_some(90_000 + step * i),
+            stamps,
+        })
+        .collect();
+    let (data, _) = TstdMux::constant(1_504_000)
+        .video(Codec::Mpeg2, aus)
+        .build();
+    Loaded {
+        data,
+        format: PacketFormat::Ts188,
+        start: 0,
+    }
+}
+
+/// `PTS_DTS_flags` = 01 est gardé tel quel : ni PTS ni DTS, et distinct de 00.
+#[test]
+fn forbidden_flags_kept() {
+    let own = StampFlags::OWN_PES;
+    let both = own.with(StampFlags::PTS).with(StampFlags::DTS);
+    let want = [
+        both,
+        own.with(StampFlags::PTS),
+        own.with(StampFlags::FORBIDDEN),
+        own,
+        both,
+        both,
+    ];
+    let r = run_full(&stamped(&want));
+    let e = entries(&r.index, VIDEO_PID);
+    let got: Vec<StampFlags> = e.iter().map(|(_, a)| a.stamps).collect();
+    assert_eq!(got, want);
+    let estimated: Vec<bool> = e.iter().map(|(_, a)| a.pts_estimated).collect();
+    assert_eq!(estimated, [false, false, true, true, false, false]);
+}
+
+/// Une AU qui suit une autre dans son PES n'a pas d'horodatage à elle.
+#[test]
+fn au_inside_pes_has_no_own_stamp() {
+    let own = StampFlags::OWN_PES.with(StampFlags::PTS);
+    let want = [own, StampFlags::NONE, own, StampFlags::NONE, own, own];
+    let r = run_full(&stamped(&want));
+    let e = entries(&r.index, VIDEO_PID);
+    let got: Vec<StampFlags> = e.iter().map(|(_, a)| a.stamps).collect();
+    assert_eq!(got, want);
+}
+
+/// Paire de champs MPEG-2 : horodatages du 2e champ seulement si le 1er n'a pas de PTS, valeur
+/// interdite de l'un ou de l'autre, début de PES du 1er seul.
+#[test]
+fn field_pair_stamps() {
+    let field = |bottom: bool| {
+        let mut v = intra_au(400);
+        let at = v.windows(3).position(|w| w == [0x8F, 0xFF, 0xF3]).unwrap();
+        v[at + 2] = if bottom { 0xF2 } else { 0xF1 };
+        // Le 2e champ n'a ni en-tête de séquence ni GOP.
+        if bottom { v.split_off(at - 12) } else { v }
+    };
+    let none = StampFlags::NONE;
+    let own = StampFlags::OWN_PES;
+    let pts = own.with(StampFlags::PTS);
+    let both = pts.with(StampFlags::DTS);
+    let bad = own.with(StampFlags::FORBIDDEN);
+    // (1er champ, 2e champ, entrée, rang du champ dont vient le PTS).
+    let cases = [
+        (both, both, both, Some(0)),
+        (own, both, both, Some(1)),
+        (pts, both, pts, Some(0)),
+        (pts, bad, pts.with(StampFlags::FORBIDDEN), Some(0)),
+        (bad, pts, pts.with(StampFlags::FORBIDDEN), Some(1)),
+        (both, none, both, Some(0)),
+        (none, pts, StampFlags::PTS, Some(1)),
+        (own, own, own, None),
+        (both, both, both, Some(0)),
+    ];
+    let l = stamped_aus(
+        1800,
+        cases
+            .iter()
+            .flat_map(|c| [(field(false), c.0), (field(true), c.1)]),
+    );
+    let r = run_full(&l);
+    let e = entries(&r.index, VIDEO_PID);
+    assert_eq!(e.len(), cases.len());
+    for (i, ((_, a), (_, _, want, dated))) in (0i64..).zip(e.iter().zip(cases)) {
+        assert_eq!((a.fields, a.stamps), (2, want), "paire {i}");
+        assert_eq!(a.pts_estimated, dated.is_none(), "paire {i}");
+        if let Some(k) = dated {
+            assert_eq!(a.pts_raw, 93_600 + 1800 * (2 * i + k), "paire {i}");
+        }
+    }
+}
+
+/// Une perte entre le début d'un PES et la 1re AU retrouvée retire à celle-ci les horodatages du
+/// PES, qui sont peut-être ceux d'une AU perdue ; une perte juste avant le PES ne change rien.
+#[test]
+fn loss_after_the_pes_start_drops_its_stamps() {
+    let none = StampFlags::NONE;
+    let both = StampFlags::OWN_PES
+        .with(StampFlags::PTS)
+        .with(StampFlags::DTS);
+    // 2e PES : 200 octets de la dernière tranche d'avant, une AU, puis une autre. Son 1er paquet
+    // finit dans ces 200 octets, le 2e porte tous les en-têtes de l'AU.
+    let tail = [vec![0x5A; 200], intra_au(400)].concat();
+    let aus = [
+        (intra_au(400), both),
+        (tail, both),
+        (intra_au(400), none),
+        (intra_au(400), both),
+        (intra_au(400), both),
+    ];
+    let l = stamped_aus(3600, aus);
+    let stamps = |e: &Entries| e.iter().map(|(_, a)| a.stamps).collect::<Vec<_>>();
+    let damaged = |e: &Entries| e.iter().map(|(_, a)| a.damaged).collect::<Vec<_>>();
+    let packets = packets_of(&l, VIDEO_PID);
+    let second = |e: &Entries| {
+        let at = packets.iter().position(|&o| o == e[1].1.pes_packet);
+        at.unwrap()
+    };
+
+    let full = entries(&run_full(&l).index, VIDEO_PID);
+    assert_eq!(stamps(&full), [both, both, none, both, both]);
+    let k = second(&full);
+    assert_eq!(full[1].1.start.packet_offset, packets[k + 1]);
+
+    // En-têtes de l'AU perdus : la suivante du même PES n'en prend pas les horodatages.
+    let (_, got) = index_without_packet(&l, packets[k + 1]);
+    assert_eq!(stamps(&got), [both, none, both, both]);
+    assert_eq!(damaged(&got), [true, false, false, false]);
+    for (f, a) in &got {
+        assert_eq!(a.stamps.pts(), !a.pts_estimated, "{}", f.decode_idx);
+    }
+
+    // Dernier paquet du PES d'avant perdu : horodatages gardés.
+    let last = packets[packets
+        .iter()
+        .position(|&o| o == full[4].1.pes_packet)
+        .unwrap()
+        - 1];
+    let (_, got) = index_without_packet(&l, last);
+    assert_eq!(stamps(&got), [both, both, none, both, both]);
+    assert_eq!(damaged(&got), [false, false, false, true, false]);
+}
+
+/// `packet_span` : du paquet de début à celui du dernier octet, compté en paquets, même quand des
+/// octets étrangers les séparent.
+#[test]
+fn packet_span_counts_packets() {
+    let (l, _run, pid, want) = video_entries("ts_ref");
+    for (f, a) in &want {
+        let bytes = a.end.packet_offset - a.start.packet_offset;
+        assert_eq!(u64::from(a.packet_span) * 188, bytes, "{}", f.decode_idx);
+    }
+    let (l204, _run, _, other) = video_entries("ts204_h264");
+    assert_eq!(l204.format.size(), 204);
+    for (f, a) in &other {
+        let bytes = a.end.packet_offset - a.start.packet_offset;
+        assert_eq!(u64::from(a.packet_span) * 204, bytes, "{}", f.decode_idx);
+    }
+    let (k, long) = want
+        .iter()
+        .enumerate()
+        .find(|(i, (_, a))| *i > 10 && a.packet_span > 8)
+        .unwrap();
+    let at = (long.1.start.packet_offset + 4 * 188) as usize;
+    let mut data = l.data.clone();
+    data.splice(at..at, [0u8; 1000]);
+    let r = run_full(&Loaded { data, ..l });
+    let got = entries(&r.index, pid);
+    let spans = |e: &Entries| e.iter().map(|(_, a)| a.packet_span).collect::<Vec<_>>();
+    assert_eq!(spans(&got), spans(&want));
+    let a = &got[k].1;
+    let bytes = a.end.packet_offset - a.start.packet_offset;
+    assert_eq!(bytes, u64::from(a.packet_span) * 188 + 1000);
+}
+
+/// Trames affichées, en ordre de présentation : 3:2, champs et images codés.
+#[test]
+fn pulldown_fields() {
+    let shown = |name: &str| {
+        let (_, _run, _, mut e) = video_entries(name);
+        e.sort_by_key(|(f, _)| f.pres_idx);
+        e.iter().map(|(_, a)| a.display_fields).collect::<Vec<_>>()
+    };
+    let pulldown = shown("mpeg2_pulldown");
+    assert_eq!(pulldown.len(), 130);
+    for (i, &n) in pulldown.iter().enumerate() {
+        assert_eq!(n, if i % 2 == 0 { 3 } else { 2 }, "image {i}");
+    }
+    for (name, want) in [
+        ("ts_ref", 2),
+        ("mpeg2_576i_closed", 2),
+        ("h264_hrd_cbr", 2),
+        ("hevc_hrd_vbr", 2),
+        ("hevc_interlaced_fields", 1),
+        ("hevc_interlaced_frames", 2),
+    ] {
+        let got = shown(name);
+        assert!(got.iter().all(|&n| n == want), "{name} : {got:?}");
+    }
+}
+
+/// Mode « trick » : lu dans l'en-tête du PES, pour toutes ses images et elles seules.
+#[test]
+fn trick_mode_of_its_pictures_only() {
+    let own = StampFlags::OWN_PES.with(StampFlags::PTS);
+    let trick = own.with(StampFlags::TRICK);
+    let r = run_full(&stamped(&[own, trick, StampFlags::NONE, own, own]));
+    let e = entries(&r.index, VIDEO_PID);
+    let got: Vec<StampFlags> = e.iter().map(|(_, a)| a.stamps).collect();
+    assert_eq!(got, [own, trick, StampFlags::TRICK, own, own]);
+}
+
+/// Vidéo et audio au débit constant : fichier entier.
+fn multiplexed(edit: impl FnOnce(TstdMux) -> TstdMux) -> Vec<u8> {
+    let own = StampFlags::OWN_PES.with(StampFlags::PTS);
+    let aus = (0i64..75)
+        .map(|i| TestAu {
+            bytes: intra_au(1_000),
+            pts: 90_000 + 3_600 * i,
+            dts: None,
+            stamps: own,
+        })
+        .collect();
+    edit(
+        TstdMux::constant(1_504_000)
+            .video(Codec::Mpeg2, aus)
+            .audio(100, 0),
+    )
+    .build()
+    .0
+}
+
+fn loaded(data: Vec<u8>) -> Loaded {
+    Loaded {
+        data,
+        format: PacketFormat::Ts188,
+        start: 0,
+    }
+}
+
+fn pid_at(data: &[u8], packet: usize) -> u16 {
+    let p = &data[packet * 188..];
+    u16::from_be_bytes([p[1] & 0x1F, p[2]])
+}
+
+/// Une perte est notée sur tout PID, avec le dernier paquet d'avant et le premier d'après.
+#[test]
+fn losses_are_noted_on_every_pid() {
+    let whole = multiplexed(|m| m);
+    let r = run_full(&loaded(whole.clone()));
+    assert_eq!(r.index.losses(), []);
+    for pid in [VIDEO_PID, AUDIO_PID, 0] {
+        // Un paquet du PID, au milieu du flux, avec charge utile.
+        let n = whole.len() / 188;
+        let of_pid = |k: &usize| pid_at(&whole, *k) == pid;
+        let lost = (n / 2..n).find(of_pid).unwrap();
+        let before = (0..lost).rev().find(of_pid).unwrap();
+        let after = (lost + 1..n).find(of_pid).unwrap();
+        let mut data = whole.clone();
+        data.drain(lost * 188..(lost + 1) * 188);
+        let want = Loss {
+            pid: Some(pid),
+            before: before as u64,
+            packet: after as u64 - 1,
+            offset: (after as u64 - 1) * 188,
+        };
+        assert_eq!(run_full(&loaded(data)).index.losses(), [want]);
+
+        // Répété une fois : ce n'est pas une perte. Deux fois : c'en est une.
+        let twin = whole[lost * 188..(lost + 1) * 188].to_vec();
+        let mut data = whole.clone();
+        data.splice(lost * 188..lost * 188, twin.clone());
+        assert_eq!(run_full(&loaded(data.clone())).index.losses(), []);
+        data.splice(lost * 188..lost * 188, twin);
+        assert_eq!(run_full(&loaded(data)).index.losses().len(), 1);
+    }
+}
+
+/// Bourrage : aucun compteur à suivre. Octets perdus hors de la grille : une perte, sans PID.
+#[test]
+fn lost_sync_is_a_loss() {
+    let mut data = multiplexed(|m| m);
+    let n = data.len() / 188;
+    let null = (n / 2..n).find(|k| pid_at(&data, *k) == 0x1FFF).unwrap();
+    data.drain(null * 188..null * 188 + 100);
+    let losses = run_full(&loaded(data)).index.losses();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].pid, None);
+}
+
+/// Une annonce portée par un paquet sans PCR vaut pour le PCR suivant du PID.
+#[test]
+fn announcement_without_pcr_reaches_the_next_pcr() {
+    let mut data = multiplexed(|m| m.discontinuity_at(700, 180_000));
+    let announced = |data: &[u8]| {
+        let r = run_full(&loaded(data.to_vec()));
+        let rows = r.index.store().pcrs(PCR_PID, 0, u64::MAX).unwrap();
+        rows.iter()
+            .filter(|p| p.discontinuity)
+            .map(|p| p.packet_index)
+            .collect::<Vec<_>>()
+    };
+    let at = announced(&data);
+    assert_eq!(at.len(), 1);
+    // Le paquet annonceur perd son PCR, pas son annonce.
+    let p = usize::try_from(at[0]).unwrap() * 188;
+    assert_eq!(data[p + 5], 0x90);
+    data[p + 5] = 0x80;
+    let next = announced(&data);
+    assert_eq!(next.len(), 1);
+    assert!(next[0] > at[0]);
+}
+
+/// PID du PCR d'une vidéo, selon la position.
+#[test]
+fn pcr_pid_of_a_video() {
+    let r = run_full(&loaded(multiplexed(|m| m)));
+    let list = r.index.pcr_pids(VIDEO_PID);
+    assert_eq!(
+        list.iter().map(|p| p.1).collect::<Vec<_>>(),
+        [Some(PCR_PID)]
+    );
+    assert_eq!(r.index.pcr_pids(AUDIO_PID), []);
+}
+
+/// Lecture par blocs : les mêmes entrées qu'une à une, sans dépasser l'index.
+#[test]
+fn block_read_matches_single_reads() {
+    let r = run_full(&loaded(multiplexed(|m| m)));
+    let one = entries(&r.index, VIDEO_PID);
+    let block = |range| {
+        r.index
+            .aus_on(ReadLane::Analysis, VIDEO_PID, range)
+            .unwrap()
+    };
+    let n = u32::try_from(one.len()).unwrap();
+    let all: Vec<_> = one.iter().map(|e| e.1).collect();
+    assert_eq!(block(0..n), all);
+    assert_eq!(block(10..20), all[10..20]);
+    assert_eq!(block(70..500), all[70..]);
+    assert_eq!(block(n..n + 1), []);
+    assert_eq!(r.index.aus_on(ReadLane::Analysis, 0x55, 0..5).unwrap(), []);
+}
+
+/// Durée exacte des trames, que `duration` arrondit en 90 kHz.
+#[test]
+fn audio_units_carry_their_samples() {
+    for rate in [48_000, 44_100] {
+        let (data, _) = TstdMux::constant(1_504_000).audio_at(rate, 50, 0).build();
+        let r = run_full(&loaded(data));
+        let units = r.index.store().units(u32::from(AUDIO_PID), 0..100).unwrap();
+        assert_eq!(units.len(), 50);
+        // 48 kHz : 2 160 ticks justes, rien de plus à ranger. 44,1 kHz : 2 351,02.
+        let rounded = Samples { count: 1152, rate };
+        let whole = Samples {
+            count: 2_160,
+            rate: 90_000,
+        };
+        let (kept, exact) = if rate == 48_000 {
+            (None, whole)
+        } else {
+            (Some(rounded), rounded)
+        };
+        for u in &units {
+            assert_eq!((u.samples, u.exact_duration()), (kept, Some(exact)));
+        }
+    }
 }

@@ -66,6 +66,24 @@ fn picture_of(picture_coding_type: u8) -> Option<PictureType> {
     }
 }
 
+/// Trames affichées d'une image de `picture_structure` donné (H.262 C.9 à C.12) ; `progressive` :
+/// `progressive_sequence`, s'il est connu. 0 : inconnu.
+fn display_fields(structure: u8, top_first: bool, repeat: bool, progressive: Option<bool>) -> u8 {
+    match (structure, repeat, progressive) {
+        (1 | 2, ..) => 1,
+        (3, false, _) => 2,
+        (3, true, Some(false)) => 3,
+        (3, true, Some(true)) => {
+            if top_first {
+                6
+            } else {
+                4
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// Bloc de séquence en cours.
 struct Block {
     es_offset: u64,
@@ -309,6 +327,7 @@ impl NalParser for Mpeg2 {
     fn add(&mut self) {
         self.unit_events();
         let unit = self.parsed.as_ref().map(|p| p.unit);
+        let seq = self.ctx.sequence();
         let au = &mut self.au;
         match self.code {
             SEQUENCE_HEADER => {
@@ -333,8 +352,17 @@ impl NalParser for Mpeg2 {
             EXTENSION => match unit {
                 Some(Unit::SequenceExtension) => au.meta.params.insert(ParamSet::SEQ_EXT),
                 Some(Unit::PictureCodingExtension {
-                    picture_structure, ..
+                    picture_structure,
+                    top_field_first,
+                    repeat_first_field,
+                    ..
                 }) if au.picture_seen => {
+                    au.meta.display_fields = display_fields(
+                        picture_structure,
+                        top_field_first,
+                        repeat_first_field,
+                        seq.and_then(|s| s.progressive_sequence),
+                    );
                     let field = match picture_structure {
                         1 => Some(Field::Top),
                         2 => Some(Field::Bottom),
@@ -354,6 +382,8 @@ impl NalParser for Mpeg2 {
             }
             PICTURE if !au.picture_seen => {
                 au.picture_seen = true;
+                // MPEG-1 : toujours une image entière, sans `picture_coding_extension`.
+                au.meta.display_fields = if seq.is_some_and(|s| s.mpeg1) { 2 } else { 0 };
                 if let Some(Unit::Picture {
                     picture_coding_type,
                     ..

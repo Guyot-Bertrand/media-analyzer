@@ -18,6 +18,7 @@ use ma_bits::{Fast, Fault, Rbsp, rbsp_into};
 use ma_core::{Codec, ParamKind, PictureType};
 use ma_h265::{Context, Parsed, PocState, Stage, Unit, is_irap, rules};
 
+use crate::display::{PicTiming, frame_fields};
 use crate::events::{
     EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Redefinitions, Sets, fnv1a,
 };
@@ -77,6 +78,7 @@ struct Au {
     redefined: Redefinitions,
     /// 1er message `recovery_point` lisible, en `PocRecovery`.
     recovery: Option<RapClass>,
+    timing: Option<PicTiming>,
 }
 
 /// Suivi du POC et du dernier point de reprise.
@@ -208,6 +210,24 @@ impl Hevc {
         (pps, sps, sps.map(|s| s.vps_id))
     }
 
+    /// Durée affichée de l'image de la tranche du dernier `read`, et le `pic_struct` qui la dit.
+    fn display_fields(&self) -> (u8, Option<u8>) {
+        let Some(sps) = self.active().1 else {
+            return (0, None);
+        };
+        if sps.vui.as_ref().is_some_and(|v| v.field_seq) {
+            (1, None)
+        } else if ma_h265::frame_field_info(sps) {
+            let read = self.au.timing.and_then(|t| t.pic_struct(0));
+            let read = read.filter(|&p| frame_fields(p) > 0);
+            (read.map_or(0, frame_fields), read)
+        } else if sps.complete {
+            (2, None)
+        } else {
+            (0, None)
+        }
+    }
+
     /// Genre du jeu que cite `syn-not-interpretable` dans une tranche, dans l'ordre des
     /// vérifications de `ma-h265` : PPS (`start_ok`), SPS (`core_ok`, taille en CTB), PPS.
     fn subject(&self) -> Option<ParamKind> {
@@ -281,6 +301,7 @@ impl Hevc {
         let t = self.last.ty;
         self.au.has_slice = true;
         self.au.meta.poc = self.poc();
+        (self.au.meta.display_fields, self.au.meta.pic_struct) = self.display_fields();
         let meta = &mut self.au.meta;
         meta.first_vcl_type = t;
         meta.reference = !(t <= 14 && t.is_multiple_of(2));
@@ -429,6 +450,9 @@ impl NalParser for Hevc {
                 params.insert(ParamSet::SEI);
                 if let Some(Unit::Sei(info)) = self.last.parsed.as_ref().map(|p| &p.unit) {
                     self.au.meta.captions |= info.captions;
+                    if self.au.timing.is_none() {
+                        self.au.timing = PicTiming::find(self.rbsp.data.get(2..).unwrap_or(&[]));
+                    }
                     if self.au.recovery.is_none() {
                         self.au.recovery =
                             info.recovery_poc_cnt.map(|poc_cnt| RapClass::PocRecovery {

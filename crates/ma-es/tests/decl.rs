@@ -3,8 +3,9 @@
 //! MPEG-2 brut.
 
 use ma_core::{Codec, Ratio};
-use ma_es::{ColourDesc, param_diff, stream_decl, units};
+use ma_es::{ColourDesc, param_diff, stream_decl, timing_decl, units};
 use ma_testkit::bmff::find_boxes;
+use ma_testkit::hevc::{self, HevcClock};
 use ma_testkit::{corpus_file, manifest};
 
 const STSD: [[u8; 4]; 6] = [*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd"];
@@ -83,7 +84,7 @@ fn rate(num: u32, den: u32) -> Option<Ratio> {
 fn h264_decl_from_mp4_decl_sps() {
     let bytes = read("mp4_decl");
     let c = config(&bytes, *b"avc1", *b"avcC");
-    let d = stream_decl(Codec::H264, &avcc_units(c)).expect("déclarations du SPS");
+    let d = stream_decl(Codec::H264, &avcc_units(c), None).expect("déclarations du SPS");
     assert_eq!(d.codec, Codec::H264);
     assert_eq!((d.seq.width, d.seq.height), (640, 360));
     assert_eq!(d.seq.sar, rate(1, 1));
@@ -116,7 +117,7 @@ fn hevc_decl_with_vps() {
         sets.iter().any(|u| (u[0] >> 1) & 0x3F == 32),
         "VPS dans l'hvcC"
     );
-    let d = stream_decl(Codec::Hevc, &sets).expect("déclarations du SPS");
+    let d = stream_decl(Codec::Hevc, &sets, None).expect("déclarations du SPS");
     assert_eq!(d.codec, Codec::Hevc);
     assert_eq!(d.profile_space, Some(c[1] >> 6));
     assert_eq!(d.tier, Some(c[1] & 0x20 != 0));
@@ -134,7 +135,7 @@ fn mpeg2_decl_from_sequence_header() {
         .map(|(_, u)| u)
         .take(64)
         .collect();
-    let d = stream_decl(Codec::Mpeg2, &us).expect("déclarations de la séquence");
+    let d = stream_decl(Codec::Mpeg2, &us, None).expect("déclarations de la séquence");
     assert_eq!(d.codec, Codec::Mpeg2);
     assert_eq!((d.seq.width, d.seq.height), size_of("es_mpeg2"));
     assert_eq!(d.seq.frame_rate, rate(manifest("es_mpeg2").fps, 1));
@@ -193,4 +194,86 @@ fn param_set_ids_of_configs() {
         param_set_ids(Codec::Mpeg2, &us),
         [Some((ParamKind::Mpeg2Sequence, 0))]
     );
+}
+
+/// Cadence retenue seulement si le flux la dit fixe.
+#[test]
+fn timing_decl_keeps_fixed_rates_only() {
+    let h264 = timing_decl(Codec::H264, None, &mp4_decl_sps(), None).unwrap();
+    assert_eq!((h264.frame_rate, h264.low_delay), (rate(25, 1), false));
+
+    // x265 sans HRD : une horloge, mais aucune durée fixe d'image.
+    let bytes = read("mp4_hevc");
+    let sets = hvcc_units(config(&bytes, *b"hvc1", *b"hvcC"));
+    let of = |kind| sets.iter().find(|u| (u[0] >> 1) & 0x3F == kind).copied();
+    let hevc = timing_decl(Codec::Hevc, of(32), of(33).unwrap(), None).unwrap();
+    assert_eq!((hevc.frame_rate, hevc.low_delay), (None, false));
+
+    let bytes = read("es_mpeg2");
+    let next = |from: usize, code: u8| {
+        let at = bytes[from..].windows(4).position(|w| w == [0, 0, 1, code]);
+        from + at.unwrap()
+    };
+    let start = next(0, 0xB3);
+    let sequence = &bytes[start + 3..next(start, 0xB8)];
+    let mpeg2 = timing_decl(Codec::Mpeg2, None, sequence, None).unwrap();
+    let fps = manifest("es_mpeg2").fps;
+    assert_eq!((mpeg2.frame_rate, mpeg2.low_delay), (rate(fps, 1), false));
+    assert_eq!(timing_decl(Codec::H264, None, &[0x67], None), None);
+}
+
+/// Cadence fixe d'un HEVC progressif qui annonce `pic_struct` : elle dépend de lui (H.265, tableau E.7), donc
+/// elle ne se dit qu'avec celui d'une image.
+#[ma_trace::covers("TIME.CADENCE.01")]
+#[test]
+fn hevc_fixed_rate_follows_the_pic_struct_of_a_picture() {
+    let set = |fixed, pic_struct| hevc::sps(Some(HevcClock { fixed, pic_struct }))[4..].to_vec();
+    let timing = |set: &[u8], shown| timing_decl(Codec::Hevc, None, set, shown).unwrap();
+    let decl = |set: &[u8], shown| stream_decl(Codec::Hevc, &[set], shown).unwrap();
+
+    let told = set(true, true);
+    for (shown, fps, comparable) in [
+        (0, 50, true),
+        (3, 25, true),
+        (4, 25, true),
+        (5, 25, false),
+        (7, 50, false),
+    ] {
+        let t = timing(&told, Some(shown));
+        assert_eq!(
+            (t.frame_rate, t.wants_pic_struct),
+            (rate(fps, 1), false),
+            "{shown}"
+        );
+        let d = decl(&told, Some(shown));
+        assert_eq!(d.seq.frame_rate, rate(fps, 1), "{shown}");
+        assert_eq!(
+            (d.frame_timing, d.wants_pic_struct),
+            (comparable, false),
+            "{shown}"
+        );
+    }
+    let t = timing(&told, None);
+    assert_eq!((t.frame_rate, t.wants_pic_struct), (None, true));
+    let d = decl(&told, None);
+    assert_eq!((d.frame_timing, d.wants_pic_struct), (false, true));
+
+    // Rien n'est annoncé : le SPS suffit.
+    let plain = set(true, false);
+    let t = timing(&plain, None);
+    assert_eq!((t.frame_rate, t.wants_pic_struct), (rate(50, 1), false));
+    let d = decl(&plain, None);
+    assert_eq!((d.frame_timing, d.wants_pic_struct), (true, false));
+
+    // Sans cadence fixe, le tic n'est qu'une unité de temps : aucun `pic_struct` ne donne la durée d'une image.
+    let free = set(false, true);
+    assert_eq!(timing(&free, Some(0)).frame_rate, None);
+    for shown in [None, Some(0), Some(3)] {
+        let d = decl(&free, shown);
+        assert_eq!(
+            (d.frame_timing, d.wants_pic_struct),
+            (false, false),
+            "{shown:?}"
+        );
+    }
 }

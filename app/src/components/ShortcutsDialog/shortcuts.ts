@@ -9,6 +9,7 @@ import type { PanelId } from "../AppShell/layout";
 import { EXPORT_SHORTCUT } from "../ReportTable/ReportTable";
 import { SYNTAX_SHORTCUTS } from "../SyntaxView/SyntaxView";
 import { ROW_SHORTCUTS } from "../VideoSheet/SheetRow";
+import { TIMING_SHORTCUTS } from "../TimingView/Toolbar";
 import { VIDEO_SHORTCUTS } from "../VideoView/VideoView";
 import { BOX_SHORTCUTS } from "../BoxTree/BoxTree";
 import { INIT_SHORTCUT, USE_INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
@@ -109,6 +110,15 @@ export function shortcutGroups(): ShortcutGroup[] {
         { labelId: "syntax-raw", keys: [SYNTAX_SHORTCUTS.raw] },
         { labelId: "shortcuts-sheet-field", keys: [ROW_SHORTCUTS.field], ofRow: true },
         { labelId: "shortcuts-sheet-message", keys: [ROW_SHORTCUTS.message], ofRow: true },
+      ],
+    },
+    {
+      // Onglet Timing : actifs quand il est affiché.
+      titleId: "shortcuts-group-timing",
+      rows: [
+        { labelId: "timing-zoom-in", keys: [TIMING_SHORTCUTS.zoomIn, TIMING_SHORTCUTS.zoomInShift, TIMING_SHORTCUTS.zoomInEquals] },
+        { labelId: "timing-zoom-out", keys: [TIMING_SHORTCUTS.zoomOut] },
+        { labelId: "timing-zoom-all-label", keys: [TIMING_SHORTCUTS.all] },
       ],
     },
     {

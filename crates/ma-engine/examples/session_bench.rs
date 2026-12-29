@@ -9,7 +9,7 @@
 //!     [--jump-gops <1..4>] [--nav-cache-frames <n>] [--gate-free <Mio>:<ms>] [--no-declared] \
 //!     [--cancel index|transport|syntax|export:<ms>] [--export <n>] [--overhead] \
 //!     [--events 10hz|none] [--nav-worst] [--thumbs] [--index-only] [--passes nav|idle] \
-//!     [--poll-ms <n>] [--variant <n>] --json <out>
+//!     [--timing <s>] [--auto-wait first|late] [--poll-ms <n>] [--variant <n>] --json <out>
 //! ```
 //!
 //! Le moteur part d'un dossier de réglages temporaire (les réglages de l'utilisateur ne sont ni
@@ -88,6 +88,14 @@
 //!   image demandée. Par passe : durée (si finie), octets lus
 //!   (`analyses`) et débit, `cancel_ms` de l'annulation en pleine navigation (de `cancel_job` à
 //!   l'`Event::Job` final) ; pas de la navigation pendant les passes (p50, p90, p99).
+//! - `--timing <s>` (M8f, PERF.TIMING.01) : index complet, puis, l'une après l'autre, TR 101 290 seul, timing et
+//!   buffers de la 1re vidéo, sans navigation ni autre passe (durée, débit) ; puis `timing_series`, réponse
+//!   différée comprise : tout le fichier, et 40 fenêtres d'une seconde ; enfin le temps dans EB de l'image qui
+//!   est à `<s>` secondes (`timing_picture`), et de 20 images réparties dans la piste.
+//! - `--auto-wait first|late` (M8f) : ouverture comme dans l'application, onglet Timing ouvert (`timing_view`,
+//!   `opened`) et lancement `Auto` : pour chaque analyse, instants (de l'appel d'`open`) de ses premiers octets lus
+//!   et de sa fin. `late` : 1re image demandée 100 ms après la fin de l'index seulement ; le mode de décodage n'est
+//!   pas connu plus tôt, et le contrôle vidéo prend le créneau.
 //!
 //! **Accès hors de l'API publique** (crochets `#[doc(hidden)]` déjà présents, hors du chemin
 //! mesuré) : `test_frame_stats` (compteurs du cache, D14), `test_media` (messages écrits pour
@@ -105,10 +113,10 @@ use std::time::{Duration, Instant};
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity as CoreSeverity};
 use ma_decode::{PixelLayout, Planes, Size, Viewport};
 use ma_engine::api::{
-    AnalysisKind, ApiError, DecodeModeName, DecodeNotice, Event, ExportFormat, FrameDescriptor,
-    FrameRequest, FrameTicket, HwDecode, JobId, JobKind, JobResult, JobState, Language,
-    LaunchPolicy, NavMode, PixelLayoutName, Reply, ReportExport, ReportFilter, SessionId,
-    SessionState,
+    AnalysisKind, ApiError, CurveName, DecodeModeName, DecodeNotice, Event, ExportFormat,
+    FrameDescriptor, FrameRequest, FrameTicket, HwDecode, JobId, JobKind, JobResult, JobState,
+    Language, LaunchPolicy, NavMode, PixelLayoutName, Reply, ReportExport, ReportFilter, RunState,
+    SeriesQuery, SessionId, SessionState,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, MAX_NAV_SCAN, QUERY_BUDGET, TestHooks};
@@ -186,6 +194,8 @@ enum Task {
     NavWorst,
     IndexOnly,
     Passes { nav: bool },
+    Timing { at_s: u32 },
+    AutoWait { late: bool },
 }
 
 struct Args {
@@ -266,6 +276,7 @@ fn parse_analysis(v: &str) -> Result<Analysis, String> {
     })
 }
 
+#[allow(clippy::too_many_lines)] // un bras par option, lu d'un trait
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let (mut file, mut json, mut jump_gops, mut nav_cache_frames) = (None, None, None, None);
@@ -329,6 +340,20 @@ fn parse_args() -> Result<Args, String> {
                     value()?.parse().map_err(|_| "--poll-ms invalide")?,
                     Ordering::SeqCst,
                 );
+            }
+            "--timing" => {
+                task = Task::Timing {
+                    at_s: value()?.parse().map_err(|_| "--timing <s> invalide")?,
+                };
+            }
+            "--auto-wait" => {
+                task = Task::AutoWait {
+                    late: match value()?.as_str() {
+                        "first" => false,
+                        "late" => true,
+                        other => return Err(format!("--auto-wait first|late, pas {other}")),
+                    },
+                };
             }
             "--passes" => task = parse_passes(&value()?)?,
             "--variant" => {
@@ -1829,6 +1854,195 @@ fn task_passes(args: &Args, with_nav: bool) -> Result<Value, String> {
     Ok(j)
 }
 
+// ------------------------------------------------------------------------- timing et buffers
+
+/// Réponse d'une requête, différée ou non, et sa durée.
+fn answered<T>(
+    e: &Engine,
+    sid: SessionId,
+    ask: impl FnOnce() -> Result<Reply<T>, ApiError>,
+    take: impl Fn(JobResult) -> Option<T>,
+) -> Result<(T, Duration), String> {
+    let t0 = Instant::now();
+    let job = match ask().map_err(api("requête"))? {
+        Reply::Ready { value, .. } => return Ok((value, t0.elapsed())),
+        Reply::Deferred { job, .. } => job,
+    };
+    loop {
+        match e.job_result(sid, job) {
+            Ok(a) => {
+                let value = take(a.value).ok_or("résultat inattendu")?;
+                return Ok((value, t0.elapsed()));
+            }
+            Err(ApiError::NotReady { .. }) if t0.elapsed() < LONG_WAIT => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(err) => return Err(format!("requête différée : {err:?}")),
+        }
+    }
+}
+
+fn task_timing(args: &Args, at_s: u32) -> Result<Value, String> {
+    /// Ticks de l'axe par seconde.
+    const SECOND: i64 = 27_000_000;
+    let bench = start(args, LaunchPolicy::OnDemand, None)?;
+    let reader = Reader::start(Arc::clone(&bench.rx));
+    let o = open(&bench, args, false)?;
+    let e = &*bench.engine;
+    let mut passes = Vec::new();
+    for kind in [
+        AnalysisKind::Tr101290,
+        AnalysisKind::Timing,
+        AnalysisKind::Buffers,
+    ] {
+        passes.push(one_pass(e, o.sid, &reader, vec![kind], kind)?);
+    }
+    let view = answered(
+        e,
+        o.sid,
+        || e.timing_view(o.sid, o.video, false),
+        |r| match r {
+            JobResult::TimingView { value } => Some(value),
+            _ => None,
+        },
+    )?
+    .0;
+    let series = |curves: Vec<CurveName>, from: i64, to: i64| {
+        let query = SeriesQuery {
+            video: o.video,
+            audio: None,
+            curves,
+            from,
+            to,
+            points: 1_400,
+            cpb: None,
+        };
+        answered(
+            e,
+            o.sid,
+            || e.timing_series(o.sid, query),
+            |r| match r {
+                JobResult::TimingSeries { value } => Some(value),
+                _ => None,
+            },
+        )
+    };
+    let shown = [
+        ("drift", vec![CurveName::Margin, CurveName::Cadence]),
+        ("buffer", vec![CurveName::Tb, CurveName::Mb, CurveName::Eb]),
+    ];
+    let mut windows = Vec::new();
+    for (name, curves) in shown {
+        let whole = ms(series(curves.clone(), 0, view.duration.max(1))?.1);
+        let mut took = Vec::new();
+        for k in 0..40 {
+            let from = (view.duration - SECOND).max(0) / 40 * k;
+            took.push(ms(series(curves.clone(), from, from + SECOND)?.1));
+        }
+        windows.push(json!({"curves": name, "whole_ms": whole, "second": summary(&took)}));
+    }
+    let picture = |idx: u32| {
+        answered(
+            e,
+            o.sid,
+            || e.timing_picture(o.sid, o.video, idx, true),
+            |r| match r {
+                JobResult::TimingPicture { value } => Some(value),
+                _ => None,
+            },
+        )
+    };
+    let seconds = u32::try_from(view.duration / SECOND).unwrap_or(u32::MAX);
+    let wanted = u64::from(o.total) * u64::from(at_s) / u64::from(seconds.max(1));
+    let idx = u32::try_from(wanted).unwrap_or(u32::MAX).min(o.total - 1);
+    let (at, took) = picture(idx)?;
+    let (mut others, mut known) = (Vec::new(), 0);
+    for k in 0..20 {
+        let (p, t) = picture(o.total / 20 * k)?;
+        known += u32::from(p.eb_delay.is_some());
+        others.push(ms(t));
+    }
+    reader.stop();
+    Ok(json!({
+        "file": args.file.display().to_string(),
+        "opened": opened_json(&o),
+        "passes": passes,
+        "windows": windows,
+        "eb_delay": {
+            "decode_idx": idx,
+            "at": at.at,
+            "ticks": at.eb_delay,
+            "ms": ms(took),
+            "others": summary(&others),
+            "others_known": known,
+        },
+        "vm_hwm_kb": vm_hwm_kb(),
+    }))
+}
+
+/// Premiers octets lus d'une analyse, puis son état final et son instant (ms).
+type Progress = (Option<f64>, Option<(String, f64)>);
+
+fn task_auto_wait(args: &Args, late: bool) -> Result<Value, String> {
+    let bench = start(args, LaunchPolicy::Auto, None)?;
+    let reader = Reader::start(Arc::clone(&bench.rx));
+    let o = open(&bench, args, !late)?;
+    let e = &*bench.engine;
+    if late {
+        thread::sleep(Duration::from_millis(100));
+        let req = FrameRequest {
+            video: o.video,
+            pres_idx: 0,
+            region: None,
+            out_width: FIRST.w,
+            out_height: FIRST.h,
+        };
+        frame(e, o.sid, req)?;
+    }
+    let mut asked = None;
+    let mut seen: HashMap<String, Progress> = HashMap::new();
+    while o.t0.elapsed() < LONG_WAIT {
+        if asked.is_none() && e.timing_view(o.sid, o.video, true).is_ok() {
+            asked = Some(ms(o.t0.elapsed()));
+        }
+        let all = e.analyses(o.sid).map_err(api("analyses"))?.value.analyses;
+        let now = ms(o.t0.elapsed());
+        for a in all.iter().filter(|a| a.available) {
+            let s = seen.entry(format!("{:?}", a.kind)).or_default();
+            let Some(c) = a.current else { continue };
+            if c.bytes_done > 0 && s.0.is_none() {
+                s.0 = Some(now);
+            }
+            if c.state != RunState::Running && s.1.is_none() {
+                s.1 = Some((format!("{:?}", c.state), now));
+            }
+        }
+        let waiting = all.iter().any(|a| {
+            // Encore à lancer, ou en cours ; une analyse à la demande ne se lance pas seule.
+            a.available && a.wait.is_none() && seen[&format!("{:?}", a.kind)].1.is_none()
+        });
+        if asked.is_some() && !waiting {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    reader.stop();
+    let kinds: Vec<Value> = seen
+        .iter()
+        .map(|(kind, (first, end))| {
+            json!({"kind": kind, "first_bytes_ms": first,
+                   "end_ms": end.as_ref().map(|e| e.1), "state": end.as_ref().map(|e| &e.0)})
+        })
+        .collect();
+    Ok(json!({
+        "file": args.file.display().to_string(),
+        "opened": opened_json(&o),
+        "tab_ms": asked,
+        "analyses": kinds,
+        "vm_hwm_kb": vm_hwm_kb(),
+    }))
+}
+
 fn main() -> ExitCode {
     let result = parse_args().and_then(|args| {
         let j = match args.task {
@@ -1841,6 +2055,8 @@ fn main() -> ExitCode {
             Task::NavWorst => task_nav_worst(&args),
             Task::IndexOnly => task_index_only(&args),
             Task::Passes { nav } => task_passes(&args, nav),
+            Task::Timing { at_s } => task_timing(&args, at_s),
+            Task::AutoWait { late } => task_auto_wait(&args, late),
         }?;
         if let Some(dir) = args.json.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

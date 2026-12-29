@@ -1,5 +1,6 @@
 //! Descripteurs vidéo d'un PMT (ISO/IEC 13818-1 §2.6.64 et §2.6.95, Dolby Vision) : valeurs telles
-//! que déclarées, sans jugement.
+//! que déclarées, sans jugement. Descripteurs de timing (§2.6.2, §2.6.32, §2.6.66, §2.6.97) à part
+//! ([`TimingDescriptors`]).
 
 use crate::hdr::DoviConfig;
 
@@ -50,4 +51,41 @@ pub struct VideoDescriptors {
     pub hevc: Option<HevcDescriptor>,
     /// Étiquette privée 0xB0, prise seulement si son contexte la confirme.
     pub dovi: Option<DoviConfig>,
+}
+
+/// `AVC_timing_and_HRD_descriptor` (étiquette 0x2A) ou `HEVC_timing_and_HRD_descriptor` (étiquette
+/// 0x3F, extension 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingDescriptor {
+    /// `hrd_management_valid_flag` : les octets passent de MB à EB selon le HRD NAL, et non par fuite.
+    pub hrd_management_valid: bool,
+    /// HEVC : `target_schedule_idx` ; `None` s'il est annoncé absent (0 est alors sous-entendu,
+    /// mais seulement si `hrd_management_valid_flag` = 1, §2.6.98), et en AVC, où l'indice est `cpb_cnt_minus1` (§2.6.67).
+    pub target_schedule_idx: Option<u8>,
+}
+
+/// `STD_descriptor` (étiquette 0x11, MPEG-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdDescriptor {
+    /// `leak_valid_flag` : les octets passent de MB à EB par fuite, et non selon `vbv_delay`.
+    pub leak_valid: bool,
+}
+
+/// `video_stream_descriptor` (étiquette 0x02, MPEG-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoStreamDescriptor {
+    /// `still_picture_flag` : que des images fixes. À 0, il peut encore y en avoir (§2.6.3).
+    pub still_picture: bool,
+}
+
+/// Descripteurs de timing d'un flux élémentaire ; `None` : absent ou coupé.
+///
+/// Hors de [`VideoDescriptors`] à dessein : la conformité compare ceux-là, et y verrait une PMT
+/// changée quand seul un descripteur de timing change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimingDescriptors {
+    pub avc: Option<TimingDescriptor>,
+    pub hevc: Option<TimingDescriptor>,
+    pub std: Option<StdDescriptor>,
+    pub stream: Option<VideoStreamDescriptor>,
 }

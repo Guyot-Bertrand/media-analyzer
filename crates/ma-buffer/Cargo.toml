@@ -1,0 +1,23 @@
+[package]
+name = "ma-buffer"
+description = "Buffers du décodeur de référence : modèle T-STD d'un flux de transport (TB, MB, EB)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+
+[dev-dependencies]
+ma-bits = { path = "../ma-bits" }
+ma-conform = { path = "../ma-conform" }
+ma-es = { path = "../ma-es" }
+ma-h264 = { path = "../ma-h264" }
+ma-h265 = { path = "../ma-h265" }
+ma-mpeg2v = { path = "../ma-mpeg2v" }
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }

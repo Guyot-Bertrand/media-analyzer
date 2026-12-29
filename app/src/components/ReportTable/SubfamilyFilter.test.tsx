@@ -16,7 +16,7 @@ beforeEach(() => void vi.spyOn(HTMLElement.prototype, "clientHeight", "get").moc
 afterEach(() => vi.restoreAllMocks());
 
 /** Messages Vidéo par sous-famille du moteur, une erreur chacun. */
-const SUBS = ["order", "profile", "level", "level", "output", "systems", "dvb", "hdr", "index", "mp4", "pass"];
+const SUBS = ["timing", "buffer", "order", "profile", "level", "level", "output", "systems", "dvb", "hdr", "index", "mp4", "pass"];
 const kept = (f: ReportFilter | undefined): string[] => (f?.sub_families === undefined ? SUBS : SUBS.filter((s) => f.sub_families?.includes(s)));
 
 function engine() {
@@ -41,6 +41,15 @@ function open(locale: "fr" | "en" = "fr") {
 const box = (name: string | RegExp): HTMLInputElement => within(screen.getByTestId("report-subfamily-list")).getByRole("checkbox", { name });
 
 describe("sub-families of the Video family", () => {
+  test("sub_family_filter", async () => {
+    covers("UI.TIMING.07");
+    const { button, last } = open();
+    fireEvent.click(button);
+    for (const name of [/^Ordre des/, /^Profil/, /^Niveau/, /^Ordre de sortie/, /^Systèmes/, /^DVB/, /^HDR/, /^Autres/]) fireEvent.click(box(name));
+    await waitFor(() => expect(last("report_page")).toEqual({ families: ["video"], sub_families: ["timing", "buffer"] }));
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("2 messages"));
+  });
+
   test("a menu of check boxes replaces the free field for the Video family only", async () => {
     covers("UI.CONF.REPORT.01");
     const { button } = open();
@@ -48,11 +57,11 @@ describe("sub-families of the Video family", () => {
     expect(plain(button.textContent)).toBe("Toutes");
     fireEvent.click(button);
     const names = within(screen.getByTestId("report-subfamily-list")).getAllByRole("checkbox").map((b) => plain(b.closest("label")?.querySelector(".rp-sub-name")?.textContent));
-    expect(names).toEqual(["Toutes", "Ordre des unités", "Profil", "Niveau", "Ordre de sortie", "Systèmes (AUD et descripteur)", "DVB", "HDR", "Autres"]);
+    expect(names).toEqual(["Toutes", "Timing", "Buffer", "Ordre des unités", "Profil", "Niveau", "Ordre de sortie", "Systèmes (AUD et descripteur)", "DVB", "HDR", "Autres"]);
     fireEvent.change(screen.getByTestId("report-family"), { target: { value: "tr101290" } });
     expect(screen.queryByTestId("report-subfamily-menu")).toBeNull();
     expect(screen.getByTestId("report-subfamily")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("11 messages"));
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("13 messages"));
   });
 
   test("a box unchecked hides its messages, in the list, the counts and the export", async () => {
@@ -62,13 +71,13 @@ describe("sub-families of the Video family", () => {
     fireEvent.click(button);
     fireEvent.click(box(/^Niveau/));
     // Le moteur reçoit ses propres noms ; « Autres » couvre l'indexation, le MP4 et le déroulement du contrôle.
-    const filter = { families: ["video"], sub_families: ["order", "profile", "output", "systems", "dvb", "hdr", "index", "mp4", "pass"] };
+    const filter = { families: ["video"], sub_families: ["timing", "buffer", "order", "profile", "output", "systems", "dvb", "hdr", "index", "mp4", "pass"] };
     await waitFor(() => expect(last("report_page")).toEqual(filter));
-    expect(plain(button.textContent)).toBe("7 / 8");
-    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("9 messages"));
-    expect(screen.getByTestId("report-chip-error")).toHaveTextContent("9");
+    expect(plain(button.textContent)).toBe("9 / 10");
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("11 messages"));
+    expect(screen.getByTestId("report-chip-error")).toHaveTextContent("11");
     fireEvent.click(screen.getByTestId("report-export"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent("9");
+    expect(await screen.findByRole("dialog")).toHaveTextContent("11");
   });
 
   test("each box has the number of messages it holds, checked or not", async () => {
@@ -76,9 +85,9 @@ describe("sub-families of the Video family", () => {
     fireEvent.click(button);
     const count = (name: RegExp): string => plain(box(name).closest("label")?.querySelector(".rp-sub-n")?.textContent);
     await waitFor(() => expect(count(/^Autres/)).toBe("3"));
-    expect([count(/^Niveau/), count(/^DVB/), count(/^Toutes/)]).toEqual(["2", "1", "11"]);
+    expect([count(/^Niveau/), count(/^DVB/), count(/^Toutes/)]).toEqual(["2", "1", "13"]);
     fireEvent.click(box(/^Niveau/));
-    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("9 messages"));
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("11 messages"));
     expect(count(/^Niveau/)).toBe("2");
   });
 
@@ -114,7 +123,7 @@ describe("sub-families of the Video family", () => {
     });
     renderWithApp(<ReportTable />, { transport, state: ready });
     fireEvent.change(screen.getByTestId("report-family"), { target: { value: "video" } });
-    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("11 messages"));
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("13 messages"));
     fireEvent.click(screen.getByTestId("report-subfamily-menu"));
     const reads = (): number => transport.calls.filter((c) => c.method === "report_counts").length;
     // Une case décochée pendant chacune des premières lectures du menu.
@@ -123,9 +132,9 @@ describe("sub-families of the Video family", () => {
       await waitFor(() => expect(reads()).toBeGreaterThan(before));
       fireEvent.click(box(name));
     }
-    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("8 messages"));
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("10 messages"));
     const n = (name: RegExp): string => plain(box(name).closest("label")?.querySelector(".rp-sub-n")?.textContent);
-    await waitFor(() => expect([n(/^Toutes/), n(/^Ordre des/), n(/^Niveau/), n(/^Autres/)]).toEqual(["11", "1", "2", "3"]), { timeout: 4000 });
+    await waitFor(() => expect([n(/^Toutes/), n(/^Ordre des/), n(/^Niveau/), n(/^Autres/)]).toEqual(["13", "1", "2", "3"]), { timeout: 4000 });
     expect(screen.queryByText(/annulée/)).toBeNull();
     // Seules les lectures du menu ont cédé la place.
     expect(cancelled.filter((f) => f.includes('"order","profile"'))).toEqual([]);
@@ -135,7 +144,7 @@ describe("sub-families of the Video family", () => {
     fireEvent.click(screen.getByTestId("report-subfamily-menu"));
     fireEvent.click(screen.getByTestId("report-subfamily-menu"));
     await waitFor(() => expect(steal).toBe(false));
-    await waitFor(() => expect(n(/^Toutes/)).toBe("11"), { timeout: 4000 });
+    await waitFor(() => expect(n(/^Toutes/)).toBe("13"), { timeout: 4000 });
   });
 
   test("no tooltip covers the boxes: none at opening, then beside the list", () => {
@@ -144,7 +153,7 @@ describe("sub-families of the Video family", () => {
     fireEvent.click(button);
     expect(box(/^Toutes/)).toHaveFocus();
     expect(screen.queryByRole("tooltip")).toBeNull();
-    const row = box(/^Ordre des unités/).closest("label") as HTMLElement;
+    const row = box(/^Timing/).closest("label") as HTMLElement;
     row.getBoundingClientRect = () => new DOMRect(100, 200, 260, 24);
     fireEvent.keyDown(box(/^Toutes/), { key: "ArrowDown" });
     const tip = screen.getByRole("tooltip");
@@ -174,8 +183,8 @@ describe("sub-families of the Video family", () => {
     expect(button).toHaveAttribute("aria-expanded", "true");
     expect(box(/^Toutes/)).toHaveFocus();
     fireEvent.keyDown(box(/^Toutes/), { key: "ArrowDown" });
-    expect(box(/^Ordre des unités/)).toHaveFocus();
-    fireEvent.keyDown(box(/^Ordre des unités/), { key: "Escape" });
+    expect(box(/^Timing/)).toHaveFocus();
+    fireEvent.keyDown(box(/^Timing/), { key: "Escape" });
     expect(screen.queryByTestId("report-subfamily-list")).toBeNull();
     expect(button).toHaveFocus();
   });

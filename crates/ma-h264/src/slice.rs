@@ -14,6 +14,7 @@
 use crate::{Context, PocParams, Pps, SliceHeader, Sps, Stage, Unit, labels, rules, sat8};
 use ma_bits::rules::NOT_INTERPRETABLE;
 use ma_bits::{BitError, Fast, Recorder, Syntax, sat32};
+use ma_core::{Marking, Mmco};
 
 /// Début d'une tranche lu sans jeu de paramètres ([`slice_start`]) ; un élément illisible
 /// (unité coupée, Exp-Golomb trop long) vaut `None`, et ceux qui le suivent aussi.
@@ -91,7 +92,7 @@ pub(crate) fn read<R: Recorder>(
     let mut started = false;
     let r = s.group("slice_layer_without_partitioning_rbsp", |s| {
         let cabac = s.group("slice_header", |s| {
-            header(ctx, s, nal_type, ref_idc, &mut h, &mut started)
+            header(ctx, s, (nal_type, ref_idc), &mut h, &mut started, None)
         })?;
         if cabac {
             while !s.bits.is_byte_aligned() {
@@ -108,6 +109,42 @@ pub(crate) fn read<R: Recorder>(
     r
 }
 
+/// En-tête d'une tranche, avec ce qu'il fait des références ([`Context::slice_refs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SliceRefs {
+    pub nal_unit_type: u8,
+    pub nal_ref_idc: u8,
+    pub header: SliceHeader,
+    /// Sûr à l'étape [`Stage::Full`] seulement.
+    pub marking: Marking,
+}
+
+/// En-tête de la tranche `rbsp` (en-tête de NAL compris), entière ou non.
+pub(crate) fn refs(ctx: &Context, rbsp: &[u8]) -> Option<SliceRefs> {
+    let (&first, rest) = rbsp.split_first()?;
+    let (nal_ref_idc, nal_unit_type) = (first >> 5 & 3, first & 31);
+    if !matches!(nal_unit_type, 1 | 5) {
+        return None;
+    }
+    let mut fast = Fast;
+    let mut s = Syntax::partial(rest, &mut fast);
+    let (mut h, mut started, mut marking) = (SliceHeader::default(), false, Marking::Unchanged);
+    let _ = header(
+        ctx,
+        &mut s,
+        (nal_unit_type, nal_ref_idc),
+        &mut h,
+        &mut started,
+        Some(&mut marking),
+    );
+    started.then_some(SliceRefs {
+        nal_unit_type,
+        nal_ref_idc,
+        header: h,
+        marking,
+    })
+}
+
 /// Arrêt faute de jeu de paramètres : le reste de l'unité est une feuille opaque, marquée.
 fn give_up<R: Recorder, T>(
     s: &mut Syntax<'_, '_, R>,
@@ -119,14 +156,14 @@ fn give_up<R: Recorder, T>(
     s.stop(rule, i64::from(value))
 }
 
-/// `slice_header` ; rend `entropy_coding_mode_flag` du PPS.
+/// `slice_header`, sa gestion des références dans `keep` ; rend `entropy_coding_mode_flag` du PPS.
 fn header<R: Recorder>(
     ctx: &Context,
     s: &mut Syntax<'_, '_, R>,
-    nal_type: u8,
-    ref_idc: u8,
+    (nal_type, ref_idc): (u8, u8),
     h: &mut SliceHeader,
     started: &mut bool,
+    keep: Option<&mut Marking>,
 ) -> Result<bool, BitError> {
     let first_mb_bit = s.bits.bit_pos();
     let mut st = SliceStart::default();
@@ -161,7 +198,7 @@ fn header<R: Recorder>(
     if !pps.core_ok {
         return give_up(s, &NOT_INTERPRETABLE, u32::from(pps.id));
     }
-    rest(s, sps, pps, nal_type, ref_idc, h)?;
+    rest(s, (sps, pps), (nal_type, ref_idc), h, keep)?;
     h.stage = Stage::Full;
     Ok(pps.cabac)
 }
@@ -234,11 +271,10 @@ fn chroma_array_type(sps: &Sps) -> u8 {
 /// Étape `Full` : de `redundant_pic_cnt` à `slice_group_change_cycle`.
 fn rest<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
-    sps: &Sps,
-    pps: &Pps,
-    nal_type: u8,
-    ref_idc: u8,
+    (sps, pps): (&Sps, &Pps),
+    (nal_type, ref_idc): (u8, u8),
     h: &mut SliceHeader,
+    keep: Option<&mut Marking>,
 ) -> Result<(), BitError> {
     if pps.redundant_pic_cnt_present {
         h.redundant_pic_cnt = s.ue("redundant_pic_cnt")?;
@@ -274,7 +310,7 @@ fn rest<R: Recorder>(
         })?;
     }
     if ref_idc != 0 {
-        h.has_mmco5 = s.group("dec_ref_pic_marking", |s| marking(s, nal_type == 5))?;
+        h.has_mmco5 = s.group("dec_ref_pic_marking", |s| marking(s, nal_type == 5, keep))?;
     }
     if pps.cabac && inter {
         let idc = s.ue("cabac_init_idc")?;
@@ -389,44 +425,62 @@ fn weights<R: Recorder>(
 /// `H264_MAX_MMCO_COUNT` de `FFmpeg` : au-delà, arrêt.
 const MAX_MMCO: u32 = 66;
 
-/// `dec_ref_pic_marking` (§7.3.3.3) ; rend vrai si une opération MMCO 5 est lue. Les feuilles
-/// répétées ne sont pas indicées, comme chez `trace_headers`.
-fn marking<R: Recorder>(s: &mut Syntax<'_, '_, R>, idr: bool) -> Result<bool, BitError> {
+/// `dec_ref_pic_marking` (§7.3.3.3), rangé dans `keep` ; rend vrai si une opération MMCO 5 est lue. Les
+/// feuilles répétées ne sont pas indicées, comme chez `trace_headers`.
+fn marking<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    idr: bool,
+    keep: Option<&mut Marking>,
+) -> Result<bool, BitError> {
     if idr {
-        s.flag("no_output_of_prior_pics_flag")?;
-        s.flag("long_term_reference_flag")?;
+        let no_output_of_prior = s.flag("no_output_of_prior_pics_flag")?;
+        let long_term = s.flag("long_term_reference_flag")?;
+        if let Some(keep) = keep {
+            *keep = Marking::Idr {
+                no_output_of_prior,
+                long_term,
+            };
+        }
         return Ok(false);
     }
     let mut mmco5 = false;
     if !s.flag("adaptive_ref_pic_marking_mode_flag")? {
+        if let Some(keep) = keep {
+            *keep = Marking::Sliding;
+        }
         return Ok(false);
     }
+    // À l'indexation, rien n'est gardé.
+    let mut ops = keep.is_some().then(Vec::new);
+    let mut note = |op| {
+        if let Some(ops) = &mut ops {
+            ops.push(op);
+        }
+    };
     for i in 0..MAX_MMCO {
         let op = s.ue("memory_management_control_operation")?;
         if i + 1 == MAX_MMCO && op != 0 {
             return s.stop(&rules::SLICE_MMCO, i64::from(op));
         }
         match op {
-            0 => return Ok(mmco5),
-            1 => {
-                s.ue("difference_of_pic_nums_minus1")?;
-            }
-            2 => {
-                s.ue("long_term_pic_num")?;
-            }
+            0 => break,
+            1 => note(Mmco::DropShort(s.ue("difference_of_pic_nums_minus1")?)),
+            2 => note(Mmco::DropLong(s.ue("long_term_pic_num")?)),
             3 => {
-                s.ue("difference_of_pic_nums_minus1")?;
-                s.ue("long_term_frame_idx")?;
+                let short = s.ue("difference_of_pic_nums_minus1")?;
+                note(Mmco::ToLong(short, s.ue("long_term_frame_idx")?));
             }
-            4 => {
-                s.ue("max_long_term_frame_idx_plus1")?;
+            4 => note(Mmco::MaxLong(s.ue("max_long_term_frame_idx_plus1")?)),
+            5 => {
+                mmco5 = true;
+                note(Mmco::DropAll);
             }
-            5 => mmco5 = true,
-            6 => {
-                s.ue("long_term_frame_idx")?;
-            }
+            6 => note(Mmco::KeepLong(s.ue("long_term_frame_idx")?)),
             _ => return s.stop(&rules::SLICE_MMCO, i64::from(op)),
         }
+    }
+    if let (Some(keep), Some(ops)) = (keep, ops) {
+        *keep = Marking::Adaptive(ops);
     }
     Ok(mmco5)
 }

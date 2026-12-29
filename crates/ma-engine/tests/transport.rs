@@ -181,14 +181,14 @@ fn status(t: &Engine, s: SessionId, kind: AnalysisKind) -> AnalysisStatus {
         .expect("genre listé")
 }
 
-/// Tâches de la session hors indexation, par identifiant.
+/// Tâches de la session hors indexation et timing (sa propre décision, `tests/timing.rs`), par identifiant.
 fn analysis_jobs(t: &Engine, s: SessionId) -> Vec<JobInfo> {
     t.jobs(s)
         .expect("tâches")
         .value
         .jobs
         .into_iter()
-        .filter(|j| j.kind != JobKind::Index)
+        .filter(|j| !matches!(j.kind, JobKind::Index | JobKind::Timing))
         .collect()
 }
 
@@ -287,7 +287,10 @@ fn launch_policy_table() {
                 wait_until(WAIT, || statuses(&t, s)[0].auto.is_some()),
                 "{case} : aucune décision"
             );
-            for a in statuses(&t, s).iter().filter(|a| a.available) {
+            // Timing et buffers : leur propre décision (`tests/timing.rs`).
+            let own = [AnalysisKind::Timing, AnalysisKind::Buffers];
+            let ours = |a: &&AnalysisStatus| a.available && !own.contains(&a.kind);
+            for a in statuses(&t, s).iter().filter(ours) {
                 let auto = if a.kind == AnalysisKind::Syntax {
                     syntax
                 } else {
@@ -333,9 +336,13 @@ fn decision_waits_for_the_decode_mode() {
     let s = open_indexed(&t, "ts_ref");
     std::thread::sleep(Duration::from_millis(300));
     for a in statuses(&t, s) {
-        // Le contrôle vidéo n'attend pas le mode de décodage.
-        let auto = (a.kind == AnalysisKind::Syntax).then_some(true);
-        assert_eq!((a.auto, a.wait), (auto, None), "{:?}", a.kind);
+        // Ni le contrôle vidéo, ni le timing n'attendent le mode de décodage ; les buffers, l'onglet.
+        let want = match a.kind {
+            AnalysisKind::Syntax | AnalysisKind::Timing => (Some(true), None),
+            AnalysisKind::Buffers => (Some(false), Some(AnalysisWait::OnDemand)),
+            _ => (None, None),
+        };
+        assert_eq!((a.auto, a.wait), want, "{:?}", a.kind);
     }
     let jobs: Vec<JobKind> = analysis_jobs(&t, s).iter().map(|j| j.kind).collect();
     assert_eq!(jobs, [JobKind::SyntaxCheck]);
@@ -417,15 +424,20 @@ fn syntax_launched_once() {
     }
 }
 
-/// Requêtes reçues par `server` une fois qu'il n'en reçoit plus depuis 300 ms (fin de l'indexation, des
-/// images et des relectures).
+/// Lectures reçues : hors `HEAD`, qui vérifie seulement que le média n'a pas changé.
+fn reads(server: &TestServer) -> usize {
+    let all = server.requests();
+    all.iter().filter(|r| r.0 != "HEAD").count()
+}
+
+/// [`reads`] une fois qu'il n'y en a plus depuis 300 ms (fin de l'indexation, des images et des relectures).
 fn settled_requests(server: &TestServer) -> usize {
-    let (mut seen, mut since) = (server.requests().len(), Instant::now());
+    let (mut seen, mut since) = (reads(server), Instant::now());
     let t0 = Instant::now();
     while since.elapsed() < Duration::from_millis(300) {
         assert!(t0.elapsed() < WAIT, "requêtes sans fin");
         std::thread::sleep(Duration::from_millis(10));
-        let now = server.requests().len();
+        let now = reads(server);
         if now != seen {
             (seen, since) = (now, Instant::now());
         }
@@ -462,13 +474,21 @@ fn hls_fmp4_variant_waits_for_a_request() {
         );
         let syntax = |j: &JobInfo| j.kind == JobKind::SyntaxCheck;
         assert!(!analysis_jobs(&t, s).iter().any(syntax), "variante {v}");
+        // Ni les buffers, onglet Timing ouvert.
+        let video = t.session().file.expect("fichier").video.expect("vidéo");
+        t.timing_view(s, video, true).expect("vue");
+        let a = status(&t, s, AnalysisKind::Buffers);
+        let wait = Some(AnalysisWait::RemoteMedia);
+        assert_eq!((a.wait, a.current), (wait, None), "variante {v}");
+        let buffers = |j: &JobInfo| j.kind == JobKind::Buffers;
+        assert!(!analysis_jobs(&t, s).iter().any(buffers), "variante {v}");
         let job = start(&t, s, &[AnalysisKind::Syntax])[0];
         assert_eq!(
             wait_job(&t.rx, job, WAIT).state,
             JobState::Done,
             "variante {v}"
         );
-        assert_eq!(server.requests().len(), before, "variante {v}");
+        assert_eq!(reads(&server), before, "variante {v}");
     }
 }
 
@@ -497,7 +517,7 @@ fn remote_mp4_waits_for_a_request_and_says_why() {
         // Requêtes de la seule ouverture, réglage `OnDemand` : le témoin.
         let mut opening = None;
         for policy in [OnDemand, Auto, Always] {
-            let asked = server.requests().len();
+            let asked = reads(&server);
             let case = format!("{name} {policy:?}");
             let t = engine_with_hooks(hooked_mode(DecodeModeName::Hardware));
             set_launch(&t, policy);
@@ -524,7 +544,7 @@ fn remote_mp4_waits_for_a_request_and_says_why() {
             assert!(before.rows.iter().all(|r| r.verdict != Verdict::Ok));
             let job = start(&t, s, &[AnalysisKind::Syntax])[0];
             assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done, "{case}");
-            assert!(server.requests().len() > ready, "{case}");
+            assert!(reads(&server) > ready, "{case}");
             assert_eq!(status(&t, s, AnalysisKind::Syntax).wait, None, "{case}");
             let after = sheet();
             assert_eq!((after.pass, after.wait), (PassState::Done, None), "{case}");
@@ -1104,6 +1124,8 @@ fn cancel_fast(t: &TestEngine, s: SessionId, job: JobId, hurry: &AtomicBool) {
                 AnalysisKind::Bitrate => RunKind::Bitrate,
                 AnalysisKind::Syntax => RunKind::Syntax,
                 AnalysisKind::Manifest => RunKind::Manifest,
+                AnalysisKind::Timing => RunKind::Timing,
+                AnalysisKind::Buffers => RunKind::Buffers,
             };
             media
                 .store()
@@ -1354,6 +1376,8 @@ fn raw_es_has_no_transport() {
             (AnalysisKind::Bitrate, false),
             (AnalysisKind::Syntax, true),
             // Pas d'entrée `manifest` : session sans manifeste (M8a, tâche 14).
+            (AnalysisKind::Timing, true),
+            (AnalysisKind::Buffers, true),
         ]
     );
 }
@@ -1614,6 +1638,7 @@ fn stored_counts(t: &Engine, s: SessionId) -> ReportCounts {
                 .into_iter()
                 .filter_map(|k| store.current_run(k)),
         )
+        .chain(store.current_track_runs())
         .collect();
     runs.sort_unstable();
     ReportCounts {

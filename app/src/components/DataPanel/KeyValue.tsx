@@ -60,6 +60,8 @@ export const KeyValue = memo(function KeyValue(p: {
   copyable?: boolean;
   /** Valeur grisée (donnée à venir). */
   dim?: boolean;
+  /** Valeur en erreur ; `lead` porte son voyant, la couleur ne le dit pas seule. */
+  bad?: boolean;
   /** Élément posé avant la valeur (badge du type d'image). */
   lead?: ReactNode;
   /**
@@ -82,7 +84,7 @@ export const KeyValue = memo(function KeyValue(p: {
   const keyText = t(p.keyId);
   const tip = t(p.tipId);
   const copied = copyState.copied?.row === domId && copyState.copied.value === (p.copyValue ?? p.value);
-  const valueClass = `kv-value${mono ? " mono" : ""}${p.dim === true ? " kv-dim" : ""}`;
+  const valueClass = `kv-value${mono ? " mono" : ""}${p.dim === true ? " kv-dim" : ""}${p.bad === true ? " kv-bad" : ""}`;
   const body = (
     <>
       {p.lead}

@@ -446,6 +446,96 @@ pub(crate) const EXPORT_ARRIVAL_ESTIMATED: MsgDef = MsgDef {
     id: "export-arrival-estimated",
     params: &[],
 };
+/// Titre du texte de l'onglet Timing ; `video` : [`EXPORT_TIMING_VIDEO`] rendu, ou vide.
+pub(crate) const EXPORT_VIEW_TITLE_TIMING: MsgDef = MsgDef {
+    id: "export-view-title-timing",
+    params: &["file", "video"],
+};
+/// Vidéo entre parenthèses, espace d'avant compris ; `scope` : `pid` ou `track`.
+pub(crate) const EXPORT_TIMING_VIDEO: MsgDef = MsgDef {
+    id: "export-timing-video",
+    params: &["scope", "video"],
+};
+/// Nombre de défauts.
+pub(crate) const EXPORT_TIMING_COUNT: MsgDef = MsgDef {
+    id: "export-timing-count",
+    params: &["count"],
+};
+/// Contrôle pas fini ; `pass` : `timing` ou `buffers` ; `state` : comme [`EXPORT_REPORT_CHECK`].
+pub(crate) const EXPORT_TIMING_PASS: MsgDef = MsgDef {
+    id: "export-timing-pass",
+    params: &["pass", "video", "state", "percent"],
+};
+/// Le fichier a été réécrit.
+pub(crate) const EXPORT_TIMING_STALE: MsgDef = MsgDef {
+    id: "export-timing-stale",
+    params: &["video"],
+};
+/// Règles coupées, ou qui ne sont plus celles des réglages.
+pub(crate) const EXPORT_TIMING_RULES: MsgDef = MsgDef {
+    id: "export-timing-rules",
+    params: &["part", "video"],
+};
+/// Courbes absentes pour une même raison.
+pub(crate) const EXPORT_TIMING_MISSING: MsgDef = MsgDef {
+    id: "export-timing-missing",
+    params: &["video", "curves", "why"],
+};
+/// Nom d'une courbe ; `curve` : `CurveName`.
+pub(crate) const EXPORT_TIMING_CURVE: MsgDef = MsgDef {
+    id: "export-timing-curve",
+    params: &["curve"],
+};
+/// Règles qui n'ont pas jugé pour une même raison ; `part` : `none` (rien) ou `some`.
+pub(crate) const EXPORT_TIMING_UNJUDGED: MsgDef = MsgDef {
+    id: "export-timing-unjudged",
+    params: &["part", "video", "rules", "count", "why"],
+};
+/// Nom d'une règle de timing ou de buffer, sans verdict ; `rule` : son identifiant.
+pub(crate) const EXPORT_TIMING_RULE: MsgDef = MsgDef {
+    id: "export-timing-rule",
+    params: &["rule"],
+};
+/// Défaut dont le rapport n'a pas gardé le message.
+pub(crate) const EXPORT_TIMING_MUTED: MsgDef = MsgDef {
+    id: "export-timing-muted",
+    params: &["rule"],
+};
+/// Raison ; `reason` : `TimingReason`.
+pub(crate) const EXPORT_TIMING_WHY: MsgDef = MsgDef {
+    id: "export-timing-why",
+    params: &["reason"],
+};
+/// Piste de solution, à la suite d'un message (RPT.HINT.01).
+pub(crate) const EXPORT_HINT: MsgDef = MsgDef {
+    id: "export-hint",
+    params: &["hint"],
+};
+/// Titre de colonne : Début.
+pub(crate) const EXPORT_COL_START: MsgDef = MsgDef {
+    id: "export-col-start",
+    params: &[],
+};
+/// Titre de colonne : Durée.
+pub(crate) const EXPORT_COL_DURATION: MsgDef = MsgDef {
+    id: "export-col-duration",
+    params: &[],
+};
+/// Titre de colonne : première image du défaut.
+pub(crate) const EXPORT_COL_DECODE_INDEX: MsgDef = MsgDef {
+    id: "export-col-decode-index",
+    params: &[],
+};
+/// Titre de colonne : nombre d'images.
+pub(crate) const EXPORT_COL_PICTURES: MsgDef = MsgDef {
+    id: "export-col-pictures",
+    params: &[],
+};
+/// Titre de colonne : Piste possible.
+pub(crate) const EXPORT_COL_HINT: MsgDef = MsgDef {
+    id: "export-col-hint",
+    params: &[],
+};
 /// Titre de colonne : Position.
 pub(crate) const EXPORT_COL_OFFSET: MsgDef = MsgDef {
     id: "export-col-offset",
@@ -1227,6 +1317,24 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_REPORT_ARRIVAL,
     EXPORT_REPORT_CHECK,
     EXPORT_FRAME_TRACK,
+    EXPORT_VIEW_TITLE_TIMING,
+    EXPORT_TIMING_VIDEO,
+    EXPORT_TIMING_COUNT,
+    EXPORT_TIMING_PASS,
+    EXPORT_TIMING_STALE,
+    EXPORT_TIMING_RULES,
+    EXPORT_TIMING_MISSING,
+    EXPORT_TIMING_CURVE,
+    EXPORT_TIMING_UNJUDGED,
+    EXPORT_TIMING_RULE,
+    EXPORT_TIMING_MUTED,
+    EXPORT_TIMING_WHY,
+    EXPORT_HINT,
+    EXPORT_COL_START,
+    EXPORT_COL_DURATION,
+    EXPORT_COL_DECODE_INDEX,
+    EXPORT_COL_PICTURES,
+    EXPORT_COL_HINT,
     EXPORT_FILTER_SEVERITIES,
     EXPORT_FILTER_FAMILIES,
     EXPORT_FILTER_SUB_FAMILIES,

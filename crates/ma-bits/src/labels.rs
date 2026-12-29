@@ -247,7 +247,7 @@ pub fn cpb_size(size: u64, rate: u64) -> Interp {
 /// Délai de `ticks` périodes de `num / den` secondes, en ms arrondies à la µs ; `None` si la
 /// période n'est pas définie.
 #[must_use]
-pub fn delay(ticks: u64, num: u32, den: u32) -> Option<Interp> {
+pub fn delay(ticks: u64, num: u32, den: u64) -> Option<Interp> {
     if num == 0 || den == 0 {
         return None;
     }

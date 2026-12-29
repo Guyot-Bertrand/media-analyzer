@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use ma_core::descriptors::VideoDescriptors;
+use ma_core::descriptors::{TimingDescriptors, VideoDescriptors};
 use ma_core::{Family, Message, MessageSink, Param, Severity};
 
 use crate::messages::{PMT_CHANGED, PSI_CRC, PSI_INVALID, PSI_SECTION_MISSING};
@@ -11,7 +11,7 @@ use crate::psi::{Section, SectionAssembler};
 use crate::scan::ScannedPacket;
 use crate::tables::{
     Pat, Pmt, Sdt, SdtService, StreamKind, is_id3, parse_pat, parse_pmt, parse_sdt, stream_kind,
-    video_descriptors,
+    timing_descriptors, video_descriptors,
 };
 
 const PID_PAT: u16 = 0x0000;
@@ -38,6 +38,8 @@ pub struct EsInfo {
     pub id3: bool,
     /// Descripteurs vidéo de la dernière PMT du programme.
     pub video: VideoDescriptors,
+    /// Descripteurs de timing (STD, HRD) de la même PMT, à part : ils ne sont pas comparés.
+    pub timing: TimingDescriptors,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +391,7 @@ impl StructureBuilder {
                                 analysed: matches!(kind, StreamKind::Video(Some(_))),
                                 id3: is_id3(s.stream_type, &s.descriptors),
                                 video: video_descriptors(s.stream_type, &s.descriptors),
+                                timing: timing_descriptors(&s.descriptors),
                             }
                         })
                         .collect()

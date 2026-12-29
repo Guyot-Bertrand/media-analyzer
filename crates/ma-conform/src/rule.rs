@@ -178,6 +178,11 @@ rule!(
     LEVEL_MV, LEVEL_MV, Level, [FactId::Level], Params, "H.264 §A.3, §E.2.1"
 );
 rule!(
+    /// H.264 : entrelacé, ou vecteurs du mode direct par bloc de 4 × 4, à un niveau qui l'interdit.
+    LEVEL_CODING, LEVEL_CODING, Level, [FactId::Level, FactId::Scan], Params,
+    "H.264 §A.3.3.2, table A-4, §A.3.3.3, table A-5"
+);
+rule!(
     /// HEVC : colonnes ou rangées de tuiles.
     LEVEL_TILES, LEVEL_TILES, Level, [FactId::Tiles, FactId::Level], Params, "H.265 §A.4.1"
 );
@@ -341,6 +346,7 @@ pub const RULES: &[&ConfRule] = &[
     &LEVEL_HRD_RATE,
     &LEVEL_HRD_CPB,
     &LEVEL_MV,
+    &LEVEL_CODING,
     &LEVEL_TILES,
     &LEVEL_SLICES,
     &LEVEL_CTB,
@@ -390,6 +396,7 @@ pub const MESSAGES: &[MsgDef] = &[
     m::LEVEL_HRD_RATE,
     m::LEVEL_HRD_CPB,
     m::LEVEL_MV,
+    m::LEVEL_CODING,
     m::LEVEL_TILES,
     m::LEVEL_SLICES,
     m::LEVEL_CTB,

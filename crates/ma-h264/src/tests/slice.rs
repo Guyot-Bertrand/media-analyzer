@@ -1214,3 +1214,66 @@ fn rule_slice_deblocking() {
     );
     assert!(both(&ctx, &ok, true).0.faults.is_empty());
 }
+
+/// Ce qu'une tranche fait des références, dans l'ordre de ses opérations, sans changer sa lecture.
+#[test]
+fn slice_refs_keeps_every_marking() {
+    use ma_core::{Marking, Mmco};
+    let ctx = with(&[sps_bytes(&high()), pps_bytes(&pps())]);
+    let of = |b: &SliceB| {
+        let nal = slice_bytes(&high(), &pps(), b);
+        let r = ctx.slice_refs(&nal).unwrap();
+        let (p, _, _) = both(&ctx, &nal, true);
+        assert_eq!(p.unit, Unit::Slice(r.header));
+        assert_eq!((r.nal_unit_type, r.nal_ref_idc), (b.nal_type, b.ref_idc));
+        r.marking
+    };
+    let adaptive = SliceB {
+        mmco: Some(vec![
+            (1, vec![4]),
+            (2, vec![1]),
+            (3, vec![2, 3]),
+            (4, vec![7]),
+            (5, vec![]),
+            (6, vec![8]),
+        ]),
+        ..slice(7)
+    };
+    assert_eq!(
+        of(&adaptive),
+        Marking::Adaptive(vec![
+            Mmco::DropShort(4),
+            Mmco::DropLong(1),
+            Mmco::ToLong(2, 3),
+            Mmco::MaxLong(7),
+            Mmco::DropAll,
+            Mmco::KeepLong(8),
+        ])
+    );
+    assert_eq!(of(&slice(7)), Marking::Sliding);
+    let unused = SliceB {
+        ref_idc: 0,
+        ..slice(7)
+    };
+    assert_eq!(of(&unused), Marking::Unchanged);
+    for (no_output, long_term) in [(true, false), (false, true)] {
+        let b = SliceB {
+            no_output,
+            long_term,
+            ..idr()
+        };
+        assert_eq!(
+            of(&b),
+            Marking::Idr {
+                no_output_of_prior: no_output,
+                long_term
+            }
+        );
+    }
+    // Coupée au milieu des opérations : l'étape le dit. Rien d'autre qu'une tranche.
+    let nal = slice_bytes(&high(), &pps(), &adaptive);
+    let cut = ctx.slice_refs(&nal[..5]).unwrap();
+    assert_eq!(cut.header.stage, Stage::Picture);
+    assert_eq!(ctx.slice_refs(&sps_bytes(&high())), None);
+    assert_eq!(ctx.slice_refs(&[]), None);
+}

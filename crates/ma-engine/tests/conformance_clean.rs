@@ -234,6 +234,11 @@ const FAULTY_TESTS: &[(&str, &str, &str)] = &[
         "pq_without_bt2020",
     ),
     (
+        "vid-level-coding",
+        "ma-conform/src/tests/level.rs",
+        "h264_coding_forbidden_by_level",
+    ),
+    (
         "vid-level-ctb",
         "ma-conform/src/tests/level.rs",
         "hevc_ctb_16_from_level_5",

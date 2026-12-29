@@ -21,6 +21,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -51,6 +52,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -110,6 +112,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -146,6 +149,19 @@
               "session": 1,
               "state": "done",
               "step": null
+            },
+            {
+              "error": null,
+              "job": 2,
+              "kind": "timing",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "timing", "run": 2}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
             }
           ]
         }
@@ -166,7 +182,17 @@
               "available": false,
               "current": {"bytes_done": 1000, "bytes_total": 1000, "job": null, "kind": "manifest", "run": 1, "state": "complete"},
               "kind": "manifest"
-            }
+            },
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 2892231, "bytes_total": 2892231, "job": 2, "kind": "timing", "run": 2, "state": "complete"},
+              "kind": "timing"
+            },
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "remote_media"}
+          ],
+          "timings": [
+            {"job": 2, "video": 1}
           ],
           "videos": [
             {
@@ -2767,7 +2793,7 @@
           "errors": 0,
           "infos": 5,
           "muted": 0,
-          "runs": [0, 1],
+          "runs": [0, 1, 2],
           "warnings": 0
         }
       }
@@ -2792,11 +2818,11 @@
         "limit": 5,
         "session": 1
       },
-      "response": {"job": 2, "session": 1, "type": "deferred"}
+      "response": {"job": 3, "session": 1, "type": "deferred"}
     },
     {
       "method": "job_result",
-      "request": {"job": 2, "session": 1},
+      "request": {"job": 3, "session": 1},
       "response": {
         "session": 1,
         "value": {
@@ -2804,7 +2830,7 @@
           "value": {
             "first_row": 0,
             "rows": [],
-            "runs": [0, 1],
+            "runs": [0, 1, 2],
             "total": 0
           }
         }
@@ -2824,6 +2850,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -2853,6 +2880,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -2883,6 +2911,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -2945,7 +2974,7 @@
         "errors": 0,
         "infos": 5,
         "muted": 0,
-        "runs": [0, 1],
+        "runs": [0, 1, 2],
         "warnings": 0
       },
       "session": 1,
@@ -2960,6 +2989,22 @@
         "priority": "background",
         "progress": 1.0,
         "runs": [],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 2,
+        "kind": "timing",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "timing", "run": 2}
+        ],
         "session": 1,
         "state": "done",
         "step": null

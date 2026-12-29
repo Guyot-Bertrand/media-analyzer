@@ -146,14 +146,15 @@ impl Seen {
     }
 }
 
-/// Faits de la séquence en vigueur dans `cx`, activée par une tranche qui cite le PPS `pps_id`.
-fn declared(cx: &SyntaxContext, pps_id: Option<u32>) -> Option<VideoFacts> {
+/// Faits de la séquence en vigueur dans `cx`, activée par une tranche qui cite le PPS `pps_id` ;
+/// `pic_struct` : celui de son image.
+fn declared(cx: &SyntaxContext, pps_id: Option<u32>, pic_struct: Option<u8>) -> Option<VideoFacts> {
     let a = cx.activated_by(pps_id);
     Some(match &cx.ctx {
         Ctx::H264(c) => ma_h264::facts(c.sps(a.sps?)?, c.pps(a.pps?)),
         Ctx::Hevc(c) => {
             let sps = c.sps(a.sps?)?;
-            ma_h265::facts(sps, c.vps(sps.vps_id), c.pps(a.pps?))
+            ma_h265::facts_shown(sps, c.vps(sps.vps_id), c.pps(a.pps?), pic_struct)
         }
         Ctx::Mpeg2(c) => ma_mpeg2v::facts(c.sequence()?),
     })
@@ -188,7 +189,7 @@ pub fn video_facts(
         if is_slice(codec, t) {
             if facts.is_none() {
                 let pps = cx.parse(u, true, &mut Fast).slice_pps();
-                facts = Some(declared(&cx, pps)?);
+                facts = Some(declared(&cx, pps, seen.pic_struct)?);
             }
         } else if facts.is_none() || param_kind(codec, t).is_none() {
             seen.unit(&cx.parse(u, true, &mut Fast), u);
@@ -197,7 +198,7 @@ pub fn video_facts(
     // MPEG-2 : une image sans tranche reste interprétable.
     let mut facts = match facts {
         Some(f) => f,
-        None => declared(&cx, None)?,
+        None => declared(&cx, None, None)?,
     };
     for nal in container.sei.iter().filter(|n| !n.is_empty()) {
         let mut own = Seen::default();

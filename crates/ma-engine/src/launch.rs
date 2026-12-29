@@ -11,9 +11,9 @@
 //!   sa raison sort dans `AnalysisStatus::wait`. Une demande faite avant n'est pas soumise deux fois.
 //! - **Décision du transport**, prise une fois par session, au premier instant où l'indexation est finie (index
 //!   complet, non annulée) **et** où le mode de décodage est connu (décision du contrôleur,
-//!   `decisions.md`) : `Always` lance sans l'attendre ; une session sans piste vidéo, ou avec
-//!   `video.hw_decode = off`, est en `Software` d'emblée (aucune image à attendre) ; sinon, le
-//!   mode effectif du `FrameService` de la piste ouverte (repli compris ; à défaut,
+//!   `decisions.md`) : `Always` lance sans l'attendre ; une session sans piste vidéo, dont la
+//!   vidéo choisie ne se décode pas (chiffrée), ou avec `video.hw_decode = off`, est en `Software`
+//!   d'emblée (aucune image à attendre) ; sinon, le mode effectif du `FrameService` de la piste ouverte (repli compris ; à défaut,
 //!   `TestHooks::decode_mode`), `Hardware` ou `Software` :
 //!
 //!   | `analysis.launch` | `Hardware` | `Software` |
@@ -30,6 +30,8 @@
 //!   `TestHooks::decode_mode`, un fil `ma-launch` relit le crochet toutes les [`LAUNCH_POLL`]
 //!   jusqu'à la décision. Un repli logiciel **après** la décision ne l'annule pas : la barrière
 //!   de navigation (D5) prend le relais.
+//! - **Timing** (M8f) : ne lit que l'index, donc hors de cette table : voir `timing.rs`. **Buffers** : une passe
+//!   de fichier, qui part après les autres et selon son propre réglage : voir `buffers.rs`.
 //! - **Demande** : une tâche par passe (voir `transport.rs`) ; demandée avant la fin de
 //!   l'indexation, elle reste `Pending` (`JobStep::WaitingForIndex`) et est admise à sa fin ;
 //!   l'indexation arrêtée (annulée ou en échec), elle finit `Cancelled`, et toute demande
@@ -58,7 +60,7 @@ use crate::api::{
     Settings, UnsupportedReason, VideoCheck,
 };
 use crate::convert;
-use crate::engine::Core;
+use crate::engine::{Core, decodable};
 use crate::sched::JobSpec;
 use crate::session::{Data, Session};
 use crate::settings;
@@ -132,14 +134,18 @@ impl Core {
             if !d.index_done {
                 return false;
             }
-            (d.frames.clone(), d.video.is_some())
+            (d.frames.clone(), d.video)
+        };
+        let Some(media) = session.media() else {
+            return true;
         };
         // Hors du verrou de la session : réglages, crochet de test, registre des images.
+        let pictures = video.is_some_and(|v| decodable(media.as_ref(), v).is_ok());
         let settings = self.settings.get();
         let policy = settings.analysis.launch;
         let mode = if policy == LaunchPolicy::Always {
             DecodeModeName::Unknown
-        } else if !video || settings.video.hw_decode == HwDecode::Off {
+        } else if !pictures || settings.video.hw_decode == HwDecode::Off {
             // Aucune image à attendre : logiciel d'emblée.
             DecodeModeName::Software
         } else {
@@ -148,10 +154,9 @@ impl Core {
                 None => frames.map_or(DecodeModeName::Unknown, |f| f.mode()),
             }
         };
-        let Some(media) = session.media() else {
-            return true;
-        };
-        let kinds = transport::available(media.as_ref());
+        // Timing et buffers ont leur propre décision (`timing.rs`, `buffers.rs`).
+        let mut kinds = transport::available(media.as_ref());
+        kinds.retain(|k| !matches!(k, AnalysisKind::Timing | AnalysisKind::Buffers));
         let has_syntax = kinds.contains(&AnalysisKind::Syntax);
         let download = media.bmff().is_some_and(BmffMedia::downloaded);
         let off = conformance_off(&settings);
@@ -190,7 +195,7 @@ impl Core {
         {
             d.syntax_auto = Some(syntax);
             // Déjà demandé pendant l'indexation : une 2e tâche remplacerait la 1re.
-            let asked = d.analyses[transport::slot(AnalysisKind::Syntax)].is_some();
+            let asked = d.reflected(AnalysisKind::Syntax).is_some();
             if has_syntax && syntax.is_ok() && !asked {
                 let kinds = [AnalysisKind::Syntax];
                 let _ = self.submit_analyses(session, &mut d, &media, &kinds, off.is_none());
@@ -212,6 +217,9 @@ impl Core {
                 kinds: waiting,
             });
         }
+        drop(d);
+        // Après les passes que cette décision vient de lancer.
+        self.auto_buffers(session);
         true
     }
 
@@ -251,6 +259,7 @@ impl Core {
                     UnsupportedReason::NoTransport
                 }
                 AnalysisKind::Syntax => UnsupportedReason::NoSyntax,
+                AnalysisKind::Timing | AnalysisKind::Buffers => UnsupportedReason::NoVideo,
             }));
         }
         let held = !d.index_done;
@@ -281,7 +290,7 @@ impl Core {
             })?;
             // Genres de la tâche de transport non finie que celle-ci remplace.
             let unfinished = |k: AnalysisKind| {
-                d.analyses[transport::slot(k)].is_some_and(|r| {
+                d.reflected(k).is_some_and(|r| {
                     matches!(
                         self.sched.job_state(r.job),
                         Some(JobState::Pending | JobState::Running)
@@ -300,7 +309,7 @@ impl Core {
                 .sched
                 .submit(spec(JobKind::Transport, "transport"), work);
             for k in wanted {
-                d.analyses[transport::slot(k)] = Some(Reflected::requested(id, bytes_total));
+                d.reflect(k, Reflected::requested(id, bytes_total));
             }
             jobs.push(id);
         }
@@ -315,9 +324,21 @@ impl Core {
             let id = self
                 .sched
                 .submit(spec(JobKind::SyntaxCheck, "syntax"), work);
-            d.analyses[transport::slot(AnalysisKind::Syntax)] =
-                Some(Reflected::requested(id, bytes_total));
+            d.reflect(AnalysisKind::Syntax, Reflected::requested(id, bytes_total));
             jobs.push(id);
+        }
+        if kinds.contains(&AnalysisKind::Timing) {
+            let video = d
+                .video
+                .ok_or_else(|| convert::unsupported(UnsupportedReason::NoVideo))?;
+            let audio = d.timings.get(&video).and_then(|l| l.audio);
+            jobs.push(self.submit_timing(session, d, media, (video, audio))?);
+        }
+        if kinds.contains(&AnalysisKind::Buffers) {
+            let video = d
+                .video
+                .ok_or_else(|| convert::unsupported(UnsupportedReason::NoVideo))?;
+            jobs.push(self.submit_buffers(session, d, media, video)?);
         }
         Ok(jobs)
     }
@@ -420,8 +441,14 @@ impl Core {
             }
             d.index_done = true;
             self.sched.release_held(session.id);
+            if let Some(media) = d.media.clone() {
+                self.auto_timing(session, &mut d, &media);
+            }
         }
-        if self.decide(session) || self.decode_mode.is_none() {
+        let decided = self.decide(session);
+        // Pas décidée : les buffers partent quand même s'ils n'ont pas à l'attendre.
+        self.auto_buffers(session);
+        if decided || self.decode_mode.is_none() {
             return;
         }
         // Crochet de test : relu jusqu'à ce qu'il rende un mode connu.
@@ -452,14 +479,15 @@ impl Core {
             return;
         };
         let mut d = session.lock();
-        let Some(tr) = d.analyses[transport::slot(AnalysisKind::Tr101290)] else {
+        let Some(tr) = d.reflected(AnalysisKind::Tr101290) else {
             return;
         };
         if d.tr_config.as_ref() == Some(&self.settings.get().tr101290.to_config()) {
             return;
         }
-        let with_bitrate =
-            d.analyses[transport::slot(AnalysisKind::Bitrate)].is_some_and(|b| b.job == tr.job);
+        let with_bitrate = d
+            .reflected(AnalysisKind::Bitrate)
+            .is_some_and(|b| b.job == tr.job);
         let kinds: &[AnalysisKind] = if with_bitrate {
             &[AnalysisKind::Tr101290, AnalysisKind::Bitrate]
         } else {

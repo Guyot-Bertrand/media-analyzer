@@ -21,6 +21,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -51,6 +52,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -110,6 +112,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -150,11 +153,24 @@
             {
               "error": null,
               "job": 2,
+              "kind": "timing",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "timing", "run": 1}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
+            },
+            {
+              "error": null,
+              "job": 3,
               "kind": "syntax_check",
               "priority": "background",
               "progress": 1.0,
               "runs": [
-                {"kind": "syntax", "run": 1}
+                {"kind": "syntax", "run": 2}
               ],
               "session": 1,
               "state": "done",
@@ -176,9 +192,19 @@
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 1332091, "bytes_total": 1332091, "job": 2, "kind": "syntax", "run": 1, "state": "complete"},
+              "current": {"bytes_done": 1332091, "bytes_total": 1332091, "job": 3, "kind": "syntax", "run": 2, "state": "complete"},
               "kind": "syntax"
-            }
+            },
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 1332091, "bytes_total": 1332091, "job": 2, "kind": "timing", "run": 1, "state": "complete"},
+              "kind": "timing"
+            },
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "on_demand"}
+          ],
+          "timings": [
+            {"job": 2, "video": 1}
           ],
           "videos": [
             {
@@ -673,6 +699,246 @@
           "tiles": null,
           "video": 1
         }
+      }
+    },
+    {
+      "method": "timing_view",
+      "request": {"opened": true, "session": 1, "video": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "audio": [
+            {"compared": true, "track": 2}
+          ],
+          "breaks": [],
+          "buffers": {"type": "done"},
+          "curves": [
+            {"available": false, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": "no_arrival", "unit": "ticks"},
+            {
+              "available": true,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "cadence",
+              "max": null,
+              "reason": null,
+              "unit": "ticks"
+            },
+            {
+              "available": true,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "av",
+              "max": null,
+              "reason": null,
+              "unit": "ticks"
+            },
+            {"available": false, "cadence": null, "estimated": false, "id": "tb", "max": null, "reason": "no_arrival", "unit": "bytes"},
+            {"available": false, "cadence": null, "estimated": false, "id": "mb", "max": null, "reason": "no_arrival", "unit": "bytes"},
+            {"available": false, "cadence": null, "estimated": false, "id": "eb", "max": null, "reason": "no_arrival", "unit": "bytes"},
+            {
+              "available": false,
+              "cadence": null,
+              "cpb": {"index": 0, "vcl": false},
+              "estimated": false,
+              "id": "cpb",
+              "max": null,
+              "reason": "no_hrd",
+              "unit": "bytes"
+            },
+            {
+              "assumptions": {"declared": false, "rate": 15000000, "size": 15000000, "start_delay": 27000000, "varies": false},
+              "available": true,
+              "cadence": null,
+              "estimated": true,
+              "id": "cpb_estimated",
+              "max": 1875000,
+              "reason": null,
+              "unit": "bytes"
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "dpb", "max": 4, "reason": null, "unit": "pictures"}
+          ],
+          "duration": 270000000,
+          "episodes": [],
+          "episodes_total": 0,
+          "rules": {"buffer": true, "threshold_ms": 40, "timing": true},
+          "stale": false,
+          "timing": {"type": "done"},
+          "unjudged": [],
+          "verdict": "ok",
+          "video": 1
+        }
+      }
+    },
+    {
+      "method": "timing_series",
+      "request": {
+        "query": {
+          "audio": null,
+          "curves": ["margin", "cadence", "av"],
+          "from": 0,
+          "points": 60,
+          "to": 270000000,
+          "video": 1
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "complete_to": null,
+          "from": 0,
+          "series": [
+            {
+              "curve": "margin",
+              "points": [],
+              "stats": null
+            },
+            {
+              "curve": "cadence",
+              "points": [
+                {"idx": 0, "max": 0, "min": 0, "t": 0},
+                {"idx": 3, "max": 0, "min": 0, "t": 2700000},
+                {"idx": 8, "max": 0, "min": 0, "t": 8100000},
+                {"idx": 13, "max": 0, "min": 0, "t": 13500000},
+                {"idx": 15, "max": 0, "min": 0, "t": 16200000},
+                {"idx": 20, "max": 0, "min": 0, "t": 21600000},
+                {"idx": 25, "max": 0, "min": 0, "t": 27000000},
+                {"idx": 28, "max": 0, "min": 0, "t": 29700000},
+                {"idx": 33, "max": 0, "min": 0, "t": 35100000},
+                {"idx": 38, "max": 0, "min": 0, "t": 40500000},
+                {"idx": 40, "max": 0, "min": 0, "t": 43200000},
+                {"idx": 45, "max": 0, "min": 0, "t": 48600000},
+                {"idx": 50, "max": 0, "min": 0, "t": 54000000},
+                {"idx": 53, "max": 0, "min": 0, "t": 56700000},
+                {"idx": 58, "max": 0, "min": 0, "t": 62100000},
+                {"idx": 63, "max": 0, "min": 0, "t": 67500000},
+                {"idx": 65, "max": 0, "min": 0, "t": 70200000},
+                {"idx": 70, "max": 0, "min": 0, "t": 75600000},
+                {"idx": 75, "max": 0, "min": 0, "t": 81000000},
+                {"idx": 78, "max": 0, "min": 0, "t": 83700000},
+                {"idx": 83, "max": 0, "min": 0, "t": 89100000},
+                {"idx": 88, "max": 0, "min": 0, "t": 94500000},
+                {"idx": 90, "max": 0, "min": 0, "t": 97200000},
+                {"idx": 95, "max": 0, "min": 0, "t": 102600000},
+                {"idx": 100, "max": 0, "min": 0, "t": 108000000},
+                {"idx": 103, "max": 0, "min": 0, "t": 110700000},
+                {"idx": 108, "max": 0, "min": 0, "t": 116100000},
+                {"idx": 113, "max": 0, "min": 0, "t": 121500000},
+                {"idx": 115, "max": 0, "min": 0, "t": 124200000},
+                {"idx": 120, "max": 0, "min": 0, "t": 129600000},
+                {"idx": 125, "max": 0, "min": 0, "t": 135000000},
+                {"idx": 128, "max": 0, "min": 0, "t": 137700000},
+                {"idx": 133, "max": 0, "min": 0, "t": 143100000},
+                {"idx": 138, "max": 0, "min": 0, "t": 148500000},
+                {"idx": 140, "max": 0, "min": 0, "t": 151200000},
+                {"idx": 145, "max": 0, "min": 0, "t": 156600000},
+                {"idx": 150, "max": 0, "min": 0, "t": 162000000},
+                {"idx": 153, "max": 0, "min": 0, "t": 164700000},
+                {"idx": 158, "max": 0, "min": 0, "t": 170100000},
+                {"idx": 163, "max": 0, "min": 0, "t": 175500000},
+                {"idx": 165, "max": 0, "min": 0, "t": 178200000},
+                {"idx": 170, "max": 0, "min": 0, "t": 183600000},
+                {"idx": 175, "max": 0, "min": 0, "t": 189000000},
+                {"idx": 178, "max": 0, "min": 0, "t": 191700000},
+                {"idx": 183, "max": 0, "min": 0, "t": 197100000},
+                {"idx": 188, "max": 0, "min": 0, "t": 202500000},
+                {"idx": 190, "max": 0, "min": 0, "t": 205200000},
+                {"idx": 195, "max": 0, "min": 0, "t": 210600000},
+                {"idx": 200, "max": 0, "min": 0, "t": 216000000},
+                {"idx": 203, "max": 0, "min": 0, "t": 218700000},
+                {"idx": 208, "max": 0, "min": 0, "t": 224100000},
+                {"idx": 213, "max": 0, "min": 0, "t": 229500000},
+                {"idx": 215, "max": 0, "min": 0, "t": 232200000},
+                {"idx": 220, "max": 0, "min": 0, "t": 237600000},
+                {"idx": 225, "max": 0, "min": 0, "t": 243000000},
+                {"idx": 228, "max": 0, "min": 0, "t": 245700000},
+                {"idx": 233, "max": 0, "min": 0, "t": 251100000},
+                {"idx": 238, "max": 0, "min": 0, "t": 256500000},
+                {"idx": 240, "max": 0, "min": 0, "t": 259200000},
+                {"idx": 245, "max": 0, "min": 0, "t": 264600000}
+              ],
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": false, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "av",
+              "points": [
+                {"idx": 0, "max": 0, "min": 0, "t": 0},
+                {"idx": 3, "max": 0, "min": 0, "t": 2700000},
+                {"idx": 8, "max": 0, "min": 0, "t": 8100000},
+                {"idx": 13, "max": 0, "min": 0, "t": 13500000},
+                {"idx": 15, "max": 0, "min": 0, "t": 16200000},
+                {"idx": 20, "max": 0, "min": 0, "t": 21600000},
+                {"idx": 25, "max": 0, "min": 0, "t": 27000000},
+                {"idx": 28, "max": 0, "min": 0, "t": 29700000},
+                {"idx": 33, "max": 0, "min": 0, "t": 35100000},
+                {"idx": 38, "max": 0, "min": 0, "t": 40500000},
+                {"idx": 40, "max": 0, "min": 0, "t": 43200000},
+                {"idx": 45, "max": 0, "min": 0, "t": 48600000},
+                {"idx": 50, "max": 0, "min": 0, "t": 54000000},
+                {"idx": 53, "max": 0, "min": 0, "t": 56700000},
+                {"idx": 58, "max": 0, "min": 0, "t": 62100000},
+                {"idx": 63, "max": 0, "min": 0, "t": 67500000},
+                {"idx": 65, "max": 0, "min": 0, "t": 70200000},
+                {"idx": 70, "max": 0, "min": 0, "t": 75600000},
+                {"idx": 75, "max": 0, "min": 0, "t": 81000000},
+                {"idx": 78, "max": 0, "min": 0, "t": 83700000},
+                {"idx": 83, "max": 0, "min": 0, "t": 89100000},
+                {"idx": 88, "max": 0, "min": 0, "t": 94500000},
+                {"idx": 90, "max": 0, "min": 0, "t": 97200000},
+                {"idx": 95, "max": 0, "min": 0, "t": 102600000},
+                {"idx": 100, "max": 0, "min": 0, "t": 108000000},
+                {"idx": 103, "max": 0, "min": 0, "t": 110700000},
+                {"idx": 108, "max": 0, "min": 0, "t": 116100000},
+                {"idx": 113, "max": 0, "min": 0, "t": 121500000},
+                {"idx": 115, "max": 0, "min": 0, "t": 124200000},
+                {"idx": 120, "max": 0, "min": 0, "t": 129600000},
+                {"idx": 125, "max": 0, "min": 0, "t": 135000000},
+                {"idx": 128, "max": 0, "min": 0, "t": 137700000},
+                {"idx": 133, "max": 0, "min": 0, "t": 143100000},
+                {"idx": 138, "max": 0, "min": 0, "t": 148500000},
+                {"idx": 140, "max": 0, "min": 0, "t": 151200000},
+                {"idx": 145, "max": 0, "min": 0, "t": 156600000},
+                {"idx": 150, "max": 0, "min": 0, "t": 162000000},
+                {"idx": 153, "max": 0, "min": 0, "t": 164700000},
+                {"idx": 158, "max": 0, "min": 0, "t": 170100000},
+                {"idx": 163, "max": 0, "min": 0, "t": 175500000},
+                {"idx": 165, "max": 0, "min": 0, "t": 178200000},
+                {"idx": 170, "max": 0, "min": 0, "t": 183600000},
+                {"idx": 175, "max": 0, "min": 0, "t": 189000000},
+                {"idx": 178, "max": 0, "min": 0, "t": 191700000},
+                {"idx": 183, "max": 0, "min": 0, "t": 197100000},
+                {"idx": 188, "max": 0, "min": 0, "t": 202500000},
+                {"idx": 190, "max": 0, "min": 0, "t": 205200000},
+                {"idx": 195, "max": 0, "min": 0, "t": 210600000},
+                {"idx": 200, "max": 0, "min": 0, "t": 216000000},
+                {"idx": 203, "max": 0, "min": 0, "t": 218700000},
+                {"idx": 208, "max": 0, "min": 0, "t": 224100000},
+                {"idx": 213, "max": 0, "min": 0, "t": 229500000},
+                {"idx": 215, "max": 0, "min": 0, "t": 232200000},
+                {"idx": 220, "max": 0, "min": 0, "t": 237600000},
+                {"idx": 225, "max": 0, "min": 0, "t": 243000000},
+                {"idx": 228, "max": 0, "min": 0, "t": 245700000},
+                {"idx": 233, "max": 0, "min": 0, "t": 251100000},
+                {"idx": 238, "max": 0, "min": 0, "t": 256500000},
+                {"idx": 240, "max": 0, "min": 0, "t": 259200000},
+                {"idx": 245, "max": 0, "min": 0, "t": 264600000}
+              ],
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": false, "slope_ms_per_hour": null}
+            }
+          ],
+          "to": 270000000
+        }
+      }
+    },
+    {
+      "method": "timing_picture",
+      "request": {"decode_idx": 0, "session": 1, "video": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"arrival_first": null, "arrival_last": null, "at": 0, "decode_idx": 0, "dts": 0, "dts_derived": false, "eb_delay": null, "margin": null, "margin_reason": "no_arrival", "pes": null, "pts": 2160000, "size": 7785, "video": 1}
       }
     },
     {
@@ -2271,9 +2537,9 @@
         "type": "ready",
         "value": {
           "errors": 0,
-          "infos": 0,
+          "infos": 1,
           "muted": 0,
-          "runs": [0, 1],
+          "runs": [0, 1, 2, 3],
           "warnings": 0
         }
       }
@@ -2298,20 +2564,42 @@
         "limit": 5,
         "session": 1
       },
-      "response": {"job": 3, "session": 1, "type": "deferred"}
+      "response": {"job": 4, "session": 1, "type": "deferred"}
     },
     {
       "method": "job_result",
-      "request": {"job": 3, "session": 1},
+      "request": {"job": 4, "session": 1},
       "response": {
         "session": 1,
         "value": {
           "type": "report_page",
           "value": {
             "first_row": 0,
-            "rows": [],
-            "runs": [0, 1],
-            "total": 0
+            "rows": [
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "buf-no-hrd",
+                  "params": []
+                },
+                "family": "video",
+                "frame": null,
+                "hint": "buf-no-hrd-hint",
+                "indicator": null,
+                "offset": null,
+                "packet": null,
+                "pid": null,
+                "program": null,
+                "run": 3,
+                "seq": 0,
+                "severity": "info",
+                "sub_family": "buffer",
+                "tr_priority": null
+              }
+            ],
+            "runs": [0, 1, 2, 3],
+            "total": 1
           }
         }
       }
@@ -2330,6 +2618,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -2359,6 +2648,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -2389,6 +2679,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -2449,9 +2740,9 @@
     {
       "counts": {
         "errors": 0,
-        "infos": 0,
+        "infos": 1,
         "muted": 0,
-        "runs": [0, 1],
+        "runs": [0, 1, 2, 3],
         "warnings": 0
       },
       "session": 1,
@@ -2476,11 +2767,43 @@
       "job": {
         "error": null,
         "job": 2,
+        "kind": "timing",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "timing", "run": 1}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 3,
         "kind": "syntax_check",
         "priority": "background",
         "progress": 1.0,
         "runs": [
-          {"kind": "syntax", "run": 1}
+          {"kind": "syntax", "run": 2}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 5,
+        "kind": "buffers",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "buffers", "run": 3}
         ],
         "session": 1,
         "state": "done",

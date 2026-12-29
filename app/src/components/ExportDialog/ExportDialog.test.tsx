@@ -1,10 +1,13 @@
 import type { ExportReportRequest, ExportViewRequest, JobInfo } from "@contract";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { describe, expect, test } from "vitest";
 import type { Host } from "../../api/types";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { covers } from "../../test/covers";
+import { TIMING_S, syntheticTimingView, timingEngine } from "../../test/fixtures/syntheticTiming";
+import type { TimingView } from "@contract";
 import { fakeHost, renderWithApp } from "../../test/render";
 import { ExportDialog, withExtension } from "./ExportDialog";
 
@@ -253,5 +256,66 @@ describe("export dialog", () => {
     );
     expect(plain(screen.getByTestId("export-scope").textContent)).toBe("Données de l’image 1 201 (rang de décodage 1 203)");
     expect(screen.getByTestId("export-path")).toHaveValue("/work/logs/one_program-donnees-image.txt");
+  });
+});
+
+describe("export of the timing tab", () => {
+  const open = (view: Partial<TimingView>, window: { from: number; to: number } | Record<string, never> = {}) => {
+    const transport = timingEngine(engine(), (video) => syntheticTimingView({ video, ...view }));
+    transport.on("export_view", (r) => ({ session: r.session, value: { job: 9 } }));
+    renderWithApp(<ExportDialog session={1} source={{ kind: "view", view: { type: "timing", video: 0x0100, ...window } }} onClose={() => {}} />, { state, transport });
+    return transport;
+  };
+  const note = async (): Promise<string> => plain((await screen.findByTestId("export-timing-note")).textContent);
+
+  test("says what it holds, and why the buffer columns stay empty", async () => {
+    covers("EXP.TIMING.01");
+    open({}, { from: 10 * TIMING_S, to: 20 * TIMING_S });
+    expect(plain(screen.getByTestId("export-scope").textContent)).toContain("tous les défauts de la vidéo");
+    expect(screen.getByTestId("export-path")).toHaveValue("/work/logs/one_program-timing.txt");
+    fireEvent.click(screen.getByTestId("export-format-csv"));
+    const scope = plain(screen.getByTestId("export-scope").textContent);
+    expect(scope).toContain("de 00:00:10.000 à 00:00:20.000");
+    expect(await note()).toContain("Buffers pas contrôlés : leurs colonnes resteront vides");
+  });
+
+  test("waits for the running pass, and says it", async () => {
+    open({ buffers: { type: "running", percent: 30 }, buffers_wait: null });
+    fireEvent.click(await screen.findByTestId("export-format-csv"));
+    expect(await note()).toContain("l'export attendra sa fin");
+  });
+
+  test("a pass that cannot run gives the reason, not an advice that would fail", async () => {
+    covers("EXP.TIMING.01");
+    open({ buffers: { type: "off" }, buffers_wait: "index_incomplete" });
+    fireEvent.click(screen.getByTestId("export-format-csv"));
+    const text = await note();
+    expect(text).toContain("l'indexation s'est arrêtée avant la fin");
+    expect(text).not.toContain("Lancez");
+  });
+
+  test("a stopped pass fills its columns up to where it went", async () => {
+    open({ buffers: { type: "cancelled", percent: 30 }, buffers_wait: null });
+    fireEvent.click(screen.getByTestId("export-format-csv"));
+    expect(await note()).toContain("30 %");
+  });
+
+  test("a rewritten file asks to be opened again, whatever its pass", async () => {
+    covers("EXP.TIMING.01");
+    for (const type of ["done", "failed"] as const) {
+      open({ stale: true, buffers: type === "done" ? { type } : { type, percent: 30 }, buffers_wait: null });
+      fireEvent.click(screen.getByTestId("export-format-csv"));
+      const text = await note();
+      expect(text).toContain("Rouvrez-le");
+      expect(text).not.toContain("Relancez");
+      cleanup();
+    }
+  });
+
+  test("a finished pass needs no note", async () => {
+    const transport = open({ buffers: { type: "done" }, buffers_wait: null });
+    fireEvent.click(screen.getByTestId("export-format-csv"));
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "timing_view")).toBe(true));
+    expect(screen.queryByTestId("export-timing-note")).toBeNull();
   });
 });

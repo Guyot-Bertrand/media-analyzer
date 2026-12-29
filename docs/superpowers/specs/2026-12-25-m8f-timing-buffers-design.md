@@ -61,13 +61,13 @@ Une courbe sans objet est nommée avec sa raison ; elle ne disparaît pas en sil
 ### 5.2 Dérive
 - **Marge avant décodage** (TS) : DTS − arrivée du dernier octet de l'AU. Négative : l'image arrive trop tard.
 - **Écart à la cadence** : PTS − PTS attendu, à partir de la première image du tronçon et de la cadence déclarée. `pic_struct` et `repeat_first_field` sont pris en compte. Cadence non déclarée : cadence moyenne du tronçon, rapportée à la cadence normalisée la plus proche (24000/1001, 25, 30000/1001, 50…) si l'écart est d'au plus 200 ppm, et dite « reconnue » ; sinon la moyenne sert de référence, dite « mesurée », et la pente n'est pas affichée (elle serait nulle par construction). Jamais de médiane : les PTS à 90 kHz de 23,976 im/s alternent entre 3 753 et 3 754. Cadence variable déclarée : courbe sans objet.
-- **Écart audio/vidéo** : variation, depuis le début du tronçon, de l'écart entre la durée audio portée par les trames et les PTS audio, comparée à la même mesure en vidéo. Une valeur constante est normale ; c'est la pente qui compte. Piste audio au choix, la première du programme par défaut. Calculée depuis les unités audio déjà indexées, sans décodage.
-- Pour chaque courbe : minimum, maximum, **pente en ms par heure**, plus grande marche.
+- **Écart audio/vidéo** : variation, depuis le début du tronçon, de l'écart entre la durée audio portée par les trames et les PTS audio, comparée à la même mesure en vidéo. Une valeur constante est normale ; c'est la pente qui compte. Piste audio au choix, la première du programme par défaut. Calculée depuis les unités audio déjà indexées, sans décodage. Cadence variable ou seulement « mesurée » : courbe sans objet, avec sa raison ; contre sa propre moyenne, l'écart de la vidéo est nul par construction, et la courbe inventerait une dérive ou en cacherait une (relecture de la Tâche 4, 2026-12-27 ; décision du coordinateur, réversible).
+- Pour chaque courbe : minimum, maximum, **pente en ms par heure**, plus grande marche. Pas de pente si aucun tronçon ne dure 10 s dans la fenêtre : l'arrondi des horodatages y paraîtrait comme une dérive.
 
 ### 5.3 Buffers
 - **T-STD** : TB = 512 octets ; Rx, MB, EB et Rbx selon H.222.0 §2.4.2 (MPEG-2), §2.14.3.1 (H.264) et §2.17.2 (HEVC). Pour H.264, les limites sont 1200 × MaxBR et 1200 × MaxCPB **quel que soit le profil**, High compris : plus strictes que l'annexe A. Méthode par fuite par défaut ; méthode HRD si le descripteur de timing a `hrd_management_valid_flag` = 1 ; méthode `vbv_delay` en MPEG-2 si le descripteur STD a `leak_valid` = 0. Retrait au DTS, ou selon le HRD si `low_delay_hrd_flag` = 1.
 - **CPB** : annexe C, un test par `SchedSelIdx`, pour NAL et VCL ; l'interface montre un test à la fois, le plus défavorable d'abord.
-- **DPB** : occupation en images, sortie au PTS ou selon le HRD ; taille d'après `max_dec_frame_buffering` ou le niveau.
+- **DPB** : occupation en images, sortie selon le HRD, ou au PTS dans un TS (H.222.0 §2.14.3.1 et §2.17.2) ; ailleurs, sans HRD, aucune norme ne donne d'instant au DPB : ordre de sortie seul (H.264 §C.4, H.265 §C.5). Taille d'après `max_dec_frame_buffering` (HEVC : `sps_max_dec_pic_buffering_minus1` + 1) ou le niveau.
 - **VBV** : H.262 annexe C ; `vbv_delay` = 0xFFFF : entrée des données selon §C.3.2.
 - **CPB estimé** : modèle NAL (tous les octets) ; débit et taille déclarés, sinon ceux du niveau ; arrivée au débit maximal, suspendue quand le buffer est plein (débit variable) ; retrait au DTS ou à la cadence ; délai de départ = remplissage du buffer au débit maximal, borné à 1 s. Ce modèle **ne déborde jamais** : un pic de débit se lit comme un creux, et un buffer vide veut dire que le flux demande plus que le débit supposé. Ces hypothèses sont affichées à côté de la courbe.
 - Calcul par événements (entrée de paquet, retrait d'AU), en entiers, sans échantillonnage : un dépassement d'un octet est vu.
@@ -87,7 +87,7 @@ Famille `Video`, sous-familles `timing` et `buffer`. Règle de M8e : obligation 
 | Marge avant décodage positive mais sous le seuil réglable (40 ms par défaut) | avertissement (exception décidée par le porteur) | sans exigence normative |
 | CPB déborde, ou se vide hors `low_delay_hrd_flag` = 1 ; `initial_cpb_removal_delay` incohérent ; DPB déborde | erreur | H.264 §C.3 ; H.265 §C.4 |
 | VBV déborde, ou se vide hors `low_delay` = 1 | erreur | H.262 annexe C |
-| Instants de sortie du HRD irréguliers alors que la cadence est déclarée fixe (jugé avec les SEI de timing seulement) | erreur | H.264 E.2.1, H.265 E.3.1 |
+| Instants de sortie du HRD irréguliers alors que la cadence est déclarée fixe (jugé avec les SEI de timing seulement) | erreur | H.264 E.2.1, H.265 E.3.2 |
 | Écart à la cadence ou écart A/V dont la valeur absolue, depuis le début du tronçon, dépasse un seuil réglable (40 ms par défaut) ; saut ou irrégularité de PTS. | information | sans exigence normative |
 | Buffer estimé vidé | information, « estimation » | — |
 | HRD ou SEI de timing absents ; élément non jugé | information | — |

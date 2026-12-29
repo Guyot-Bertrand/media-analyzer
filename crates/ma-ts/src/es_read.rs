@@ -781,6 +781,9 @@ mod tests {
                     captions: false,
                     random_access: None,
                     ends: ma_es::AuEnds::default(),
+                    stamps: ma_core::StampFlags::NONE,
+                    display_fields: 0,
+                    packet_span: 0,
                 };
                 read_entry(
                     &src,
@@ -829,6 +832,9 @@ mod tests {
                 captions: false,
                 random_access: None,
                 ends: ma_es::AuEnds::default(),
+                stamps: ma_core::StampFlags::NONE,
+                display_fields: 0,
+                packet_span: 0,
             }
         };
         read_entry(
@@ -879,6 +885,9 @@ mod tests {
             captions: false,
             random_access: None,
             ends: ma_es::AuEnds::default(),
+            stamps: ma_core::StampFlags::NONE,
+            display_fields: 0,
+            packet_span: 0,
         };
         let read = |data: Vec<u8>| {
             let src = MemSource::new(data);
@@ -933,6 +942,9 @@ mod tests {
             captions: false,
             random_access: None,
             ends: ma_es::AuEnds::default(),
+            stamps: ma_core::StampFlags::NONE,
+            display_fields: 0,
+            packet_span: 0,
         };
         (au, e, loss, last.1)
     }

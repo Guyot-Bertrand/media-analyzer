@@ -51,6 +51,46 @@ fn declared_rate(h: Option<&Hrd>) -> Option<DeclaredRate> {
     })
 }
 
+/// HRD qui donne les longueurs des délais des SEI non imbriquées, sous `sps` et son VPS ; faux si
+/// elles ne sont pas sûres (un délai peut alors être là sans pouvoir être lu).
+///
+/// Celui du SPS, sinon celui du VPS (`CpbDpbDelaysPresentFlag` vient de l'un ou de l'autre,
+/// §E.3.2). Le HRD gardé du VPS est celui de l'ensemble de couches 0, à la dernière sous-couche :
+/// il ne vaut que
+/// - si le flux n'a qu'un calque : sinon, ces SEI suivent le HRD du point de fonctionnement qui
+///   contient tous les calques (§D.3.1) ;
+/// - si le SPS déclare autant de sous-couches : `cpb_cnt_minus1` peut différer de l'une à l'autre.
+pub(crate) fn sei_hrd<'a>(sps: &'a Sps, vps: Option<&'a Vps>) -> (Option<&'a Hrd>, bool) {
+    let present = |h: &&Hrd| h.nal || h.vcl;
+    let own = sps.vui.as_ref().and_then(|v| v.hrd.as_ref());
+    if let Some(h) = own.filter(present) {
+        return (Some(h), h.complete);
+    }
+    // Un SPS coupé avait peut-être son propre HRD ; un VPS perdu ou coupé, le sien.
+    let Some(vps) = vps.filter(|_| sps.complete) else {
+        return (None, false);
+    };
+    let single_layer = vps.max_layers_minus1 == 0;
+    match vps.hrd.as_ref() {
+        Some(h) if present(&h) => {
+            let usable = single_layer && h.complete && vps.max_sub_layers == sps.max_sub_layers;
+            (usable.then_some(h), usable)
+        }
+        // Avec plusieurs calques, seul le HRD de l'ensemble 0 est gardé : un autre peut exister.
+        _ => (own, single_layer && vps.complete),
+    }
+}
+
+/// Les infos de trame (`pic_struct`, `source_scan_type`, `duplicate_flag`) sont dans
+/// `pic_timing` : `frame_field_info_present_flag` ou, sans VUI, sa valeur déduite (§E.3.1).
+#[must_use]
+pub fn frame_field_info(sps: &Sps) -> bool {
+    match &sps.vui {
+        Some(v) => v.frame_field_info_present,
+        None => sps.complete && sps.ptl.progressive_source && sps.ptl.interlaced_source,
+    }
+}
+
 /// Taille d'affichage (largeur, hauteur) et rognage (gauche, droite, haut, bas), en échantillons de
 /// luminance.
 fn window(sps: &Sps) -> (u32, u32, [u32; 4]) {
@@ -91,35 +131,57 @@ fn vui_facts(f: &mut VideoFacts, v: &Vui) {
 }
 
 /// Cadence des images codées, puis des images affichées (deux trames codées si `field_seq_flag` = 1).
-fn rates(vui: Option<&Vui>, vps: Option<&Vps>) -> (Option<Ratio>, Option<Ratio>) {
+///
+/// À cadence fixe, une image entière affichée en deux ou trois trames (`pic_struct` 3 à 6) dure deux
+/// durées élémentaires, sans compter la trame répétée (tableau E.7). Si le SPS annonce `pic_struct`
+/// sans que l'appelant le connaisse, la durée de l'image est inconnue : aucune cadence.
+fn rates(sps: &Sps, vps: Option<&Vps>, pic_struct: Option<u8>) -> (Option<Ratio>, Option<Ratio>) {
+    let vui = sps.vui.as_ref();
     // Une horloge et le HRD qui la suit.
     let (timing, hrd) = match vui {
         Some(v) if v.timing.is_some() => (v.timing, v.hrd.as_ref()),
         _ => (vps.and_then(|v| v.timing), vps.and_then(|v| v.hrd.as_ref())),
     };
+    let fixed = hrd.filter(|h| h.complete).and_then(|h| h.picture_ticks);
+    let fields = vui.is_some_and(|v| v.field_seq);
+    let units = match pic_struct {
+        _ if fixed.is_none() || fields || !frame_field_info(sps) => Some(1),
+        Some(0 | 7 | 8) => Some(1),
+        Some(3..=6) => Some(2),
+        _ => None,
+    };
     // Sans cadence fixe déclarée, un tic par image.
-    let ticks = hrd
-        .filter(|h| h.complete)
-        .and_then(|h| h.picture_ticks)
-        .unwrap_or(1);
+    let ticks = fixed.unwrap_or(1);
     let rate = |pictures: u64| {
         let t = timing?;
-        let ticks = pictures * u64::from(ticks) * u64::from(t.num_units_in_tick);
+        let ticks = units? * pictures * u64::from(ticks) * u64::from(t.num_units_in_tick);
         Ratio::reduced(u64::from(t.time_scale), ticks)
     };
-    let fields = vui.is_some_and(|v| v.field_seq);
     (rate(1), rate(if fields { 2 } else { 1 }))
 }
 
 /// Faits déclarés par le SPS, le VPS et le PPS actifs, avec leur origine ; ceux des SEI et de
 /// l'image restent absents (`ma_es::video_facts` les ajoute). Débit : HRD du SPS, sinon du VPS.
+/// Aucune cadence si elle est fixe et dépend de `pic_struct` ([`facts_shown`]).
 #[must_use]
 pub fn facts(sps: &Sps, vps: Option<&Vps>, pps: Option<&Pps>) -> VideoFacts {
+    facts_shown(sps, vps, pps, None)
+}
+
+/// [`facts`], avec le `pic_struct` d'une image de la séquence : il dit si les images y durent une ou
+/// deux durées élémentaires, la même chose pour toutes (§D.3.3).
+#[must_use]
+pub fn facts_shown(
+    sps: &Sps,
+    vps: Option<&Vps>,
+    pps: Option<&Pps>,
+    pic_struct: Option<u8>,
+) -> VideoFacts {
     let (width, height, crop) = window(sps);
     let vui = sps.vui.as_ref();
     let field_seq = vui.is_some_and(|v| v.field_seq);
     let sps_timing = vui.and_then(|v| v.timing);
-    let (picture_rate, frame_rate) = rates(vui, vps);
+    let (picture_rate, frame_rate) = rates(sps, vps, pic_struct);
     let sar = vui
         .and_then(|v| v.sar)
         .and_then(|(n, d)| Ratio::reduced(u64::from(n), u64::from(d)));
@@ -198,7 +260,14 @@ pub fn facts(sps: &Sps, vps: Option<&Vps>, pps: Option<&Pps>) -> VideoFacts {
             FactUnit::Vps
         },
     };
-    f.bit_rate = sps_rate.or_else(|| declared_rate(vps.and_then(|v| v.hrd.as_ref())));
+    let vps_hrd = vps.and_then(|v| v.hrd.as_ref());
+    let hrd = if sps_rate.is_some() {
+        vui.and_then(|v| v.hrd.as_ref())
+    } else {
+        vps_hrd
+    };
+    f.bit_rate = sps_rate.or_else(|| declared_rate(vps_hrd));
+    f.low_delay_hrd = hrd.filter(|_| f.bit_rate.is_some()).map(|h| h.low_delay);
     sources(&mut f, &units, pps);
     f
 }
@@ -338,6 +407,7 @@ mod tests {
                     cpb_cnt: 2,
                     nal_rates: vec![hrd_rate(11), hrd_rate(12)],
                     vcl_rates: vec![hrd_rate(13), hrd_rate(14)],
+                    low_delay: true,
                     complete: true,
                     ..Hrd::default()
                 }),
@@ -394,6 +464,7 @@ mod tests {
                 nal: vec![hrd_rate(11), hrd_rate(12)],
                 vcl: vec![hrd_rate(13), hrd_rate(14)],
             }),
+            low_delay_hrd: Some(true),
             sources: f.sources,
             ..VideoFacts::new(seq_info(&sps, None))
         };
@@ -458,6 +529,53 @@ mod tests {
         };
         assert_eq!(rates(&uhd(), Some(&vps)), (r(50, 1), r(50, 1)));
         assert_eq!(rates(&sps(50, None, false), Some(&vps)).0, r(50, 1));
+    }
+
+    /// Tableau E.7 : une image de deux trames (`pic_struct` 3 à 6) dure deux fois la durée élémentaire.
+    /// Le SPS seul ne dit pas `pic_struct` : aucune cadence plutôt qu'une fausse.
+    #[test]
+    fn rate_of_frames_shown_as_fields() {
+        let sps = |fixed: bool, present| Sps {
+            ptl: Ptl {
+                interlaced_source: true,
+                ..Ptl::default()
+            },
+            vui: Some(Vui {
+                timing: Some(Timing {
+                    num_units_in_tick: 1,
+                    time_scale: 50,
+                }),
+                hrd: Some(Hrd {
+                    picture_ticks: fixed.then_some(1),
+                    complete: true,
+                    ..Hrd::default()
+                }),
+                frame_field_info_present: present,
+                ..Vui::default()
+            }),
+            ..uhd()
+        };
+        let rates = |s: &Sps, pic_struct| {
+            let f = facts_shown(s, None, None, pic_struct);
+            let named = f.source(FactId::FrameRate).is_some();
+            assert_eq!(named, f.seq.frame_rate.is_some());
+            (f.seq.frame_rate, f.picture_rate)
+        };
+        let both = |n| (r(n, 1), r(n, 1));
+        for fields in 3..=6 {
+            assert_eq!(rates(&sps(true, true), Some(fields)), both(25));
+            // Sans cadence fixe, le tableau ne vaut pas : un tic par image (x265 entrelacé).
+            assert_eq!(rates(&sps(false, true), Some(fields)), both(50));
+        }
+        for frame in [0, 7, 8] {
+            assert_eq!(rates(&sps(true, true), Some(frame)), both(50));
+            assert_eq!(rates(&sps(false, true), Some(frame)), both(50));
+        }
+        for unknown in [None, Some(1), Some(13)] {
+            assert_eq!(rates(&sps(true, true), unknown), (None, None));
+            assert_eq!(rates(&sps(false, true), unknown), both(50));
+        }
+        assert_eq!(rates(&sps(true, false), None), both(50));
     }
 
     /// Le balayage vient des indicateurs de source, même codé en trames : son origine aussi.

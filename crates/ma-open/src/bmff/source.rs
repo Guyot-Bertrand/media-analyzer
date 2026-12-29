@@ -124,6 +124,14 @@ impl BmffAuSource {
         self.health.revalidate_until(self.io.source(), stop)
     }
 
+    /// [`Self::check_file_until`], une troncature comprise.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file_until`] ; `Truncated`.
+    pub fn check_intact_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.intact_until(self.io.source(), stop)
+    }
+
     /// AU de l'échantillon `s` (détail déjà lu), comme `read_au` ; rend la plage de `buf`
     /// occupée par les jeux insérés.
     ///

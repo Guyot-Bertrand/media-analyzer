@@ -28,8 +28,8 @@
 use ma_bits::{End, Fast, Faults, Rbsp, Recorder, TreeRecorder, UnitTree, rbsp_into};
 use ma_core::facts::VideoFacts;
 use ma_core::{
-    Codec, ParamKind, PicInfo, PicStructure, PictureType, Ratio, Scan, SeqInfo, SliceGrid,
-    TileGrid, Timecode,
+    Codec, ParamKind, PicInfo, PicStructure, PictureType, Ratio, Scan, SeiTiming, SeqInfo,
+    SliceGrid, TileGrid, Timecode,
 };
 
 use crate::startcode::unit_type;
@@ -132,6 +132,24 @@ impl SyntaxContext {
         }
     }
 
+    /// En-tête de la tranche H.264 `unit`, avec sa gestion des références.
+    pub(crate) fn h264_refs(&mut self, unit: &[u8]) -> Option<ma_h264::SliceRefs> {
+        rbsp_into(unit, &mut self.rbsp);
+        match &self.ctx {
+            Ctx::H264(c) => c.slice_refs(&self.rbsp.data),
+            _ => None,
+        }
+    }
+
+    /// En-tête du segment de tranche HEVC `unit`, avec son ensemble de références.
+    pub(crate) fn hevc_refs(&mut self, unit: &[u8]) -> Option<ma_h265::SliceRefs> {
+        rbsp_into(unit, &mut self.rbsp);
+        match &self.ctx {
+            Ctx::Hevc(c) => c.slice_refs(&self.rbsp.data),
+            _ => None,
+        }
+    }
+
     pub(crate) fn parse<R: Recorder>(&mut self, unit: &[u8], whole: bool, rec: &mut R) -> Parsed {
         match &mut self.ctx {
             Ctx::H264(c) => {
@@ -158,6 +176,17 @@ impl SyntaxContext {
         }
     }
 
+    /// Délais de l'unité SEI `unit` sous le SPS de l'image ([`Self::set_sei_sps`]) ; aucun en
+    /// MPEG-2.
+    pub(crate) fn sei_timing(&mut self, unit: &[u8]) -> SeiTiming {
+        rbsp_into(unit, &mut self.rbsp);
+        match &self.ctx {
+            Ctx::H264(c) => c.sei_timing(&self.rbsp.data),
+            Ctx::Hevc(c) => c.sei_timing(&self.rbsp.data),
+            Ctx::Mpeg2(_) => SeiTiming::default(),
+        }
+    }
+
     /// Arbre détaillé de l'unité, avec sa correspondance bits/octets.
     pub fn tree(&mut self, unit: &[u8]) -> UnitTree {
         self.tree_of(unit, true).1
@@ -181,7 +210,7 @@ impl SyntaxContext {
     }
 
     /// Lit chaque unité d'un jeu stocké en mode rapide.
-    fn read_set(&mut self, p: &StoredParam<'_>) {
+    pub(crate) fn read_set(&mut self, p: &StoredParam<'_>) {
         for_each_set_unit(self.codec(), p, |u, whole| {
             self.read(u, whole, &mut Fast);
         });
@@ -227,7 +256,7 @@ impl SyntaxContext {
 
     /// Règle d'interprétabilité d'une image ([`AuSyntax::interpretable`]) : H.264 et HEVC, jeux
     /// qu'active sa 1re tranche reçus et `core_ok` ; MPEG-2, séquence reçue.
-    fn interpretable(&self, activated: &Activated) -> bool {
+    pub(crate) fn interpretable(&self, activated: &Activated) -> bool {
         match &self.ctx {
             Ctx::Mpeg2(c) => c.sequence().is_some(),
             _ => activated.usable,
@@ -235,7 +264,7 @@ impl SyntaxContext {
     }
 
     /// SPS avec lequel lire les SEI qui en dépendent (D10) ; sans effet en MPEG-2.
-    fn set_sei_sps(&mut self, id: Option<u8>) {
+    pub(crate) fn set_sei_sps(&mut self, id: Option<u8>) {
         match &mut self.ctx {
             Ctx::H264(c) => c.set_sei_sps(id),
             Ctx::Hevc(c) => c.set_sei_sps(id),
@@ -530,7 +559,7 @@ pub fn au_syntax(
 }
 
 /// Contexte qui a lu les jeux `params` dans l'ordre de leur réception (`serial`).
-fn context(codec: Codec, params: &[StoredParam<'_>]) -> SyntaxContext {
+pub(crate) fn context(codec: Codec, params: &[StoredParam<'_>]) -> SyntaxContext {
     let mut sorted: Vec<&StoredParam<'_>> = params.iter().collect();
     sorted.sort_by_key(|p| p.serial);
     let mut cx = SyntaxContext::new(codec);
@@ -565,7 +594,10 @@ pub(crate) fn prepare(codec: Codec, au: &[u8], before: &[StoredParam<'_>]) -> Pr
         let t = unit_type(codec, u[0]);
         if startcode::is_slice(codec, t) {
             if codec != Codec::Mpeg2 {
-                first_pps = at_first.parse(u, true, &mut Fast).slice_pps();
+                // L'identifiant du PPS est au début : le reste de la tranche n'est pas désemballé.
+                let head = &u[..u.len().min(crate::MAX_SLICE_HEADER_BYTES)];
+                let whole = head.len() == u.len();
+                first_pps = at_first.parse(head, whole, &mut Fast).slice_pps();
             }
             break;
         }
@@ -617,7 +649,7 @@ pub(crate) fn param_kind(codec: Codec, unit_type: u8) -> Option<ParamKind> {
 
 /// La tranche `u` n'est sûrement pas la 1re de son image, d'après ses premiers bits : inutile de
 /// la lire pour savoir que [`picture_start`] est faux.
-fn continues(codec: Codec, u: &[u8]) -> bool {
+pub(crate) fn continues(codec: Codec, u: &[u8]) -> bool {
     match (codec, u) {
         // `first_mb_in_slice` = 0 s'écrit `1` ; 7 zéros au plus : le code tient dans l'unité.
         (Codec::H264, [_, b, _, _, ..]) => (1..0x80).contains(b),
@@ -668,6 +700,8 @@ struct Collected {
     sei: bool,
     timecode: Option<Timecode>,
     afd: Option<u8>,
+    /// HEVC : `pic_struct` de la 1re `pic_timing` lisible.
+    pic_struct: Option<u8>,
     /// 1re tranche (H.264, HEVC) ou en-tête d'image (MPEG-2) de la 1re image.
     first: Option<Parsed>,
     /// MPEG-2 : extension de codage de la 1re image.
@@ -696,7 +730,10 @@ impl Collected {
             Parsed::Hevc(ma_h265::Parsed {
                 unit: ma_h265::Unit::Sei(i),
                 ..
-            }) => self.extras(i.timecode, i.afd),
+            }) => {
+                self.pic_struct = self.pic_struct.or(i.pic_struct);
+                self.extras(i.timecode, i.afd);
+            }
             Parsed::Mpeg2(m) => match m.unit {
                 ma_mpeg2v::Unit::Gop { timecode, .. } => self.extras(Some(timecode), None),
                 ma_mpeg2v::Unit::UserData { afd, .. } => self.extras(None, afd),
@@ -758,6 +795,7 @@ pub fn au_data(
         sei: false,
         timecode: None,
         afd: None,
+        pic_struct: None,
         first: None,
         coding_ext: None,
     };
@@ -883,7 +921,7 @@ fn hevc_data(
         .map(|(pps, sps)| ma_h265::tile_grid(sps, pps).count())
         .filter(|&n| n > 0);
     sps.filter(|_| interpretable)
-        .map(|s| ma_h265::facts(s, ctx.vps(s.vps_id), None))
+        .map(|s| ma_h265::facts_shown(s, ctx.vps(s.vps_id), None, c.pic_struct))
 }
 
 /// Type d'une image MPEG-2 d'après `picture_coding_type` ; D (4, MPEG-1, intra seulement en
@@ -904,6 +942,7 @@ fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Opt
             ma_mpeg2v::Unit::Picture {
                 temporal_reference,
                 picture_coding_type,
+                ..
             },
         ..
     })) = &c.first

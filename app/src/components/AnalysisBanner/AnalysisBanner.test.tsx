@@ -1,4 +1,4 @@
-import type { Analyses, AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, RunState, Session, StartAnalysisRequest } from "@contract";
+import type { Analyses, AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, RunState, Session, Settings, StartAnalysisRequest } from "@contract";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
@@ -285,6 +285,64 @@ describe("reason given by the engine", () => {
     r.unmount();
     setupWith([waiting("syntax", "remote_media")]);
     expect(plain((await screen.findByTestId("analysis-banner")).textContent)).toContain("Contenu distant");
+  });
+
+  describe("buffers, checked when the Timing tab is opened", () => {
+    const waiting = (kind: AnalysisKind, wait: AnalysisWait): AnalysisStatus => ({ ...status(kind, null, false), wait });
+    const done = (["tr101290", "bitrate", "syntax", "timing"] as const).map((k) => status(k, "complete", true));
+    const TAB = "buffers : contrôlés à l'ouverture de l'onglet Timing";
+    const settingsOf = (launch: "auto" | "always" | "on_demand", buffers: "on_open" | "after_index"): Settings => {
+      const s = syntheticSettings();
+      return { ...s, analysis: { ...s.analysis, launch }, timing: { drift_threshold_ms: 40, timing: true, buffer: true, buffers } };
+    };
+
+    test("waiting for the tab is no proposal and no change of settings", async () => {
+      covers("BUF.PASS.01");
+      for (const launch of ["always", "auto"] as const) {
+        const r = setupWith([...done, waiting("buffers", "on_demand")]);
+        act(() => r.store.setState({ settings: settingsOf(launch, "on_open") }));
+        const line = plain((await screen.findByTestId("analysis-status")).textContent);
+        expect(line).toMatch(/^Analyses terminées : /);
+        expect(line.endsWith(` · ${TAB}`), line).toBe(true);
+        expect(screen.queryByTestId("analysis-banner")).toBeNull();
+        expect(line).not.toContain("réglages ont changé");
+        r.unmount();
+      }
+    });
+
+    test("alone, they are said alone, never as awaiting the end of the indexing", async () => {
+      const r = setupWith([status("tr101290", null, false, false), waiting("buffers", "on_demand")]);
+      act(() => r.store.setState({ settings: settingsOf("auto", "on_open") }));
+      expect(plain((await screen.findByTestId("analysis-status")).textContent)).toBe(TAB);
+    });
+
+    test("analyses run on demand: the others are proposed without them", async () => {
+      covers("BUF.PASS.01");
+      const r = setupWith([waiting("tr101290", "on_demand"), waiting("timing", "on_demand"), waiting("buffers", "on_demand")]);
+      act(() => r.store.setState({ settings: settingsOf("on_demand", "on_open") }));
+      r.transport.on("start_analysis", (q) => ({ session: q.session, value: { jobs: [3] } }));
+      const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+      expect(text).toContain("Analyses lancées à la demande (réglages).");
+      expect(text).not.toContain("buffers");
+      fireEvent.click(screen.getByTestId("analysis-launch"));
+      await waitFor(() => expect(startCalls(r.transport)).toEqual([{ session: 1, kinds: ["tr101290", "timing"] }]));
+    });
+
+    test("asked for after the indexing, or on remote content, they stay proposed with their own reason", async () => {
+      covers("BUF.PASS.01");
+      const demand = setupWith([...done, waiting("buffers", "on_demand")]);
+      act(() => demand.store.setState({ settings: settingsOf("on_demand", "after_index") }));
+      const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+      expect(text).toContain("Analyses lancées à la demande (réglages). À lancer : buffers");
+      demand.unmount();
+      const remote = setupWith([...done, waiting("buffers", "remote_media")]);
+      act(() => remote.store.setState({ settings: settingsOf("auto", "on_open") }));
+      const far = plain((await screen.findByTestId("analysis-banner")).textContent);
+      expect(far).toContain("À lancer : buffers");
+      // Le sujet est ce qui est proposé, pas le contrôle de la vidéo.
+      expect(far).toContain("Contenu distant : ces analyses doivent relire tout le média");
+      expect(far).not.toContain("contrôle de la vidéo");
+    });
   });
 
   test("a reason the settings no longer give: the video check is named only when it alone is concerned", async () => {

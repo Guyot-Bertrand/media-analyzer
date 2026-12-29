@@ -306,6 +306,14 @@ impl TsAuSource {
         self.health.revalidate_until(self.io.source(), stop)
     }
 
+    /// [`Self::check_file_until`], une troncature comprise.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file_until`] ; `Truncated`.
+    pub fn check_intact_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.intact_until(self.io.source(), stop)
+    }
+
     /// Octets de l'entrée dont `au` est le détail (lu par l'appelant, [`TsAuSource::au_info`]),
     /// lus comme par `read_au` (même contrôle du fichier) : une requête qui a déjà le détail ne
     /// le relit pas en base.

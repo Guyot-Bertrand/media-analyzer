@@ -1101,6 +1101,13 @@ mod tests {
 
     use super::*;
 
+    /// La fiche compte la conformité seule : timing et buffers, de la même famille, ont leur onglet.
+    #[test]
+    fn counts_leave_timing_and_buffers_out() {
+        let mut all = SubFamily::ALL.iter().map(|s| s.as_str());
+        assert!(all.all(|s| s != "timing" && s != "buffer"));
+    }
+
     /// H.264 High 4.0, 1920 × 1080 à 25 images par seconde.
     fn facts() -> VideoFacts {
         let mut f = VideoFacts::new(SeqInfo {

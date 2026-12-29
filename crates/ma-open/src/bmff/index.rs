@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use ma_core::{Codec, FrameEntry, Leading, PictureType, Progress, Signal};
 use ma_es::{
-    AuMeta, MAX_RECOVERY_FRAMES, NalLeading, ParamSet, RapClass, RecoverySearch, rap_kind,
+    AuMeta, Field, MAX_RECOVERY_FRAMES, NalLeading, ParamSet, RapClass, RecoverySearch, rap_kind,
 };
 use ma_store::{Detail, FrameIndex, ReadLane, Store, StoreError};
 
@@ -43,7 +43,7 @@ use super::head::EntryConf;
 use super::reader::BmffKind;
 
 /// Octets d'une ligne de détail en base ([`BmffSample`] sérialisé, petit-boutiste).
-pub const BMFF_RECORD_BYTES: usize = 40;
+pub const BMFF_RECORD_BYTES: usize = 41;
 
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 pub(crate) const MAX_PENDING: usize = 4096;
@@ -65,7 +65,8 @@ const PARAM_BITS: [ParamSet; 8] = [
 /// `flags` : bit 0, synchrone d'après les tables (`stss`) ; bit 1, chiffré (`sinf`) ; bit 2,
 /// jeux de l'entrée insérés devant l'AU (échantillon synchrone dont l'entrée a des jeux : la
 /// lecture de l'AU et l'analyse des têtes à l'indexation voient les mêmes octets) ; bit 3, sous-titres CEA-608/708 ; bit 4, des échantillons manquent
-/// juste avant lui ([`BmffSample::AFTER_GAP`]) ; bits 8 à 15, unités de paramètres portées
+/// juste avant lui ([`BmffSample::AFTER_GAP`]) ; bit 5, image HEVC affichée trame par trame
+/// ([`BmffSample::AS_FIELDS`]) ; bits 8 à 15, unités de paramètres portées
 /// ([`BmffSample::params`]) ; bits 16 à 31, `sample_description_index` ([`BmffSample::entry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BmffSample {
@@ -82,6 +83,9 @@ pub struct BmffSample {
     /// Morceau (`stco`) ou fragment (rang dans le fichier) de l'échantillon, à partir de 1.
     pub chunk_or_fragment: u32,
     pub flags: u32,
+    /// Durée affichée en trames ([`AuMeta::display_fields`]) ; 0 : inconnue (piste chiffrée, ou
+    /// champ seul en tête de l'échantillon, dont la suite n'est pas lue).
+    pub display_fields: u8,
 }
 
 impl BmffSample {
@@ -92,6 +96,8 @@ impl BmffSample {
     /// fMP4 : trou dans les temps de décodage devant l'échantillon (échantillons écartés, coupés
     /// par une borne, ou fragment absent).
     pub const AFTER_GAP: u32 = 1 << 4;
+    /// Comme [`ma_core::StampFlags::AS_FIELDS`].
+    pub const AS_FIELDS: u32 = 1 << 5;
 
     /// Synchrone d'après les tables (`stss`).
     #[must_use]
@@ -165,6 +171,7 @@ impl BmffSample {
         out.extend_from_slice(&self.period.to_le_bytes());
         out.extend_from_slice(&self.chunk_or_fragment.to_le_bytes());
         out.extend_from_slice(&self.flags.to_le_bytes());
+        out.push(self.display_fields);
     }
 
     /// Inverse de `to_bytes` ; `None` si la ligne n'a pas la bonne taille.
@@ -177,7 +184,10 @@ impl BmffSample {
         let (cts, rest) = rest.split_first_chunk::<4>()?;
         let (period, rest) = rest.split_first_chunk::<4>()?;
         let (chunk, rest) = rest.split_first_chunk::<4>()?;
-        let (flags, _) = rest.split_first_chunk::<4>()?;
+        let (flags, rest) = rest.split_first_chunk::<4>()?;
+        let &[display_fields] = rest else {
+            return None;
+        };
         Some(BmffSample {
             offset: u64::from_le_bytes(*offset),
             size: u32::from_le_bytes(*size),
@@ -187,6 +197,7 @@ impl BmffSample {
             period: u32::from_le_bytes(*period),
             chunk_or_fragment: u32::from_le_bytes(*chunk),
             flags: u32::from_le_bytes(*flags),
+            display_fields,
         })
     }
 }
@@ -562,6 +573,33 @@ impl BmffIndex {
             })
     }
 
+    /// Détail des images publiées `range` de `track`, dans l'ordre, lu d'un bloc sur la voie `lane`.
+    ///
+    /// # Errors
+    /// Celles de [`BmffIndex::sample_on`].
+    pub(crate) fn samples_on(
+        &self,
+        lane: ReadLane,
+        track: u32,
+        range: std::ops::Range<u32>,
+    ) -> Result<Vec<BmffSample>, StoreError> {
+        let range = range.start..range.end.min(self.published(track));
+        let rows = self.store.frame_rows_on(lane, track, range.clone())?;
+        let mut out = Vec::with_capacity(range.len());
+        for row in &rows {
+            let sample = BmffSample::from_bytes(row);
+            out.push(sample.ok_or(StoreError::BadRowLength {
+                len: row.len(),
+                row_len: BMFF_RECORD_BYTES,
+            })?);
+        }
+        // Fin pas encore validée en base : dans la traîne.
+        for i in range.skip(rows.len()) {
+            out.extend(self.sample_on(lane, track, i)?);
+        }
+        Ok(out)
+    }
+
     /// Ajoute une piste vidéo (table vide).
     pub(crate) fn add_track(&self, conf: Arc<TrackConf>) {
         let track = conf.track_id;
@@ -856,6 +894,12 @@ impl EntryBuilder {
             }
         }
         sample.set_params(params);
+        if meta.field == Field::Frame {
+            sample.display_fields = meta.display_fields;
+        }
+        if matches!(meta.pic_struct, Some(3..=6)) {
+            sample.flags |= BmffSample::AS_FIELDS;
+        }
         if meta.captions {
             sample.flags |= BmffSample::CAPTIONS;
         }
@@ -1097,6 +1141,7 @@ mod tests {
             period: 0,
             chunk_or_fragment: 1,
             flags: u32::from(sync) | (1 << 16),
+            display_fields: 0,
         }
     }
 
@@ -1106,6 +1151,7 @@ mod tests {
         s.dts_raw = -5;
         s.cts_offset = -7;
         s.set_params(ParamSet::SPS);
+        s.display_fields = 3;
         let mut row = Vec::new();
         s.to_bytes(&mut row);
         assert_eq!(row.len(), BMFF_RECORD_BYTES);
@@ -1168,6 +1214,33 @@ mod tests {
         assert_eq!(batch.by_pres, [0, 2, 3, 1]);
         let pres: Vec<u32> = batch.entries.iter().map(|e| e.pres_idx).collect();
         assert_eq!(pres, [0, 3, 1, 2]);
+    }
+
+    /// Durée affichée reprise du flux ; inconnue pour un champ seul en tête (l'autre champ de
+    /// l'échantillon n'est pas lu) et sans AU lue.
+    #[test]
+    fn display_fields_are_unknown_without_a_whole_picture() {
+        let shown = |field, display_fields| {
+            let m = AuMeta {
+                field,
+                display_fields,
+                ..meta(PictureType::I, RapClass::Idr)
+            };
+            Some(m)
+        };
+        let metas = [shown(Field::Frame, 3), shown(Field::Top, 1), None];
+        let mut b = EntryBuilder::new(Codec::H264);
+        for (i, m) in (0u32..).zip(&metas) {
+            b.resolve(sample(i, i == 0), i64::from(i), m.as_ref(), false, None);
+        }
+        let got: Vec<u8> = b
+            .take(true)
+            .unwrap()
+            .rows
+            .chunks(BMFF_RECORD_BYTES)
+            .map(|r| BmffSample::from_bytes(r).unwrap().display_fields)
+            .collect();
+        assert_eq!(got, [3, 0, 0]);
     }
 
     /// Nouveau codec dans la même période : rangs continus, dernier point d'accès oublié (une image

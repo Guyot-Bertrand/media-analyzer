@@ -2136,3 +2136,303 @@ fn ends_are_kept_per_access_unit() {
         }
     }
 }
+
+// ---------------------------------------------------------------- durée affichée
+
+/// SPS H.264 (profil Main) dont le VUI porte un HRD NAL aux délais de `cpb` et `dpb` bits.
+fn h264_sps_timed(
+    id: u32,
+    frame_mbs_only: bool,
+    hrd: Option<(u64, u64)>,
+    present: bool,
+) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(24, 0x4D_0028);
+    w.ue(id);
+    w.ue(0);
+    w.ue(0);
+    w.ue(2);
+    w.ue(1);
+    w.u(1, 0);
+    w.ue(79);
+    w.ue(44);
+    w.u(1, u64::from(frame_mbs_only));
+    if !frame_mbs_only {
+        w.u(1, 0);
+    }
+    w.u(1, 1); // direct_8x8_inference_flag
+    w.u(1, 0); // frame_cropping_flag
+    w.u(1, 1); // vui_parameters_present_flag
+    w.u(5, 0); // aspect, overscan, video_signal, chroma_loc, timing_info
+    w.u(1, u64::from(hrd.is_some()));
+    if let Some((cpb, dpb)) = hrd {
+        w.ue(0); // cpb_cnt_minus1
+        w.u(8, 0);
+        w.ue(1000);
+        w.ue(1000);
+        w.u(1, 1);
+        w.u(5, 23);
+        w.u(5, cpb - 1);
+        w.u(5, dpb - 1);
+        w.u(5, 24);
+    }
+    w.u(1, 0); // vcl_hrd_parameters_present_flag
+    if hrd.is_some() {
+        w.u(1, 0); // low_delay_hrd_flag
+    }
+    w.u(1, u64::from(present));
+    w.u(1, 0); // bitstream_restriction_flag
+    nal(&[0x67], w)
+}
+
+/// SEI d'en-tête `header` : données utilisateur, puis `pic_timing` de charge `payload`.
+fn timing_sei(header: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut rbsp = vec![5, 17];
+    rbsp.extend([0xAA; 17]);
+    rbsp.extend([1, payload.len() as u8]);
+    rbsp.extend(payload);
+    rbsp.push(0x80);
+    [header, &escape(&rbsp)[..]].concat()
+}
+
+/// `pic_timing` H.264 : délais nuls de `delays` bits en tout, puis `pic_struct`.
+fn h264_pic_timing(delays: u32, pic_struct: u64) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    for _ in 0..delays {
+        w.u(1, 0);
+    }
+    w.u(4, pic_struct);
+    w.u(3, 0);
+    timing_sei(&[0x06], &w.finish())
+}
+
+fn fields_of(codec: Codec, nals: &[Vec<u8>]) -> Vec<u8> {
+    let (data, _) = es(nals);
+    let full = run(codec, &data);
+    let (index, _) = run_level(codec, &data, SyntaxLevel::IndexOnly);
+    assert_eq!(full, index);
+    full.iter().map(|a| a.meta.display_fields).collect()
+}
+
+/// Table D-1 et E-6 de H.264 : durée d'après `pic_struct`, sinon 2, 1 pour un champ seul.
+#[test]
+fn pic_struct_fields() {
+    let slice = || h264_slice(IDR);
+    // Délais de 23 et 18 bits, puis de 32 et 32 : `pic_struct` hors d'un octet, puis au bout.
+    for (cpb, dpb) in [(23, 18), (32, 32)] {
+        for (ps, want) in [
+            (0, 2),
+            (3, 2),
+            (4, 2),
+            (5, 3),
+            (6, 3),
+            (7, 4),
+            (8, 6),
+            (9, 0),
+            (1, 0),
+        ] {
+            let nals = [
+                h264_sps_timed(0, true, Some((cpb, dpb)), true),
+                h264_pps(0, 0),
+                h264_pic_timing((cpb + dpb) as u32, ps),
+                slice(),
+            ];
+            assert_eq!(fields_of(Codec::H264, &nals), [want], "pic_struct {ps}");
+        }
+    }
+    let first = |sps: Vec<u8>, sei: Option<Vec<u8>>| {
+        let mut nals = vec![sps, h264_pps(0, 0)];
+        nals.extend(sei);
+        nals.push(slice());
+        fields_of(Codec::H264, &nals)
+    };
+    // Sans indicateur, le message n'est pas lu ; annoncé mais absent ou coupé, inconnu.
+    let five = || Some(h264_pic_timing(0, 5));
+    assert_eq!(first(h264_sps_timed(0, true, None, true), five()), [3]);
+    assert_eq!(first(h264_sps_timed(0, true, None, false), five()), [2]);
+    assert_eq!(first(h264_sps(MAIN), five()), [2]);
+    assert_eq!(first(h264_sps_timed(0, true, None, true), None), [0]);
+    let cut = Some(h264_pic_timing(0, 5));
+    assert_eq!(
+        first(h264_sps_timed(0, true, Some((24, 24)), true), cut),
+        [0]
+    );
+    // Jeux inconnus.
+    assert_eq!(
+        fields_of(Codec::H264, &[h264_pic_timing(0, 5), slice()]),
+        [0]
+    );
+}
+
+/// Le SPS est celui de la tranche, même s'il n'est pas le dernier reçu ; le message d'une image ne
+/// sert pas à la suivante.
+#[test]
+fn pic_struct_is_read_with_the_active_sps() {
+    let nals = [
+        h264_sps_timed(1, true, Some((16, 16)), true),
+        h264_pps(1, 1),
+        h264_sps_timed(0, true, None, true),
+        h264_pps(0, 0),
+        h264_pic_timing(32, 5),
+        h264_slice(Slice { pps_id: 1, ..IDR }),
+        h264_pic_timing(0, 7),
+        h264_slice(IDR),
+        aud(),
+        h264_slice(IDR),
+    ];
+    assert_eq!(fields_of(Codec::H264, &nals), [3, 4, 0]);
+}
+
+/// Un champ seul dure une trame, même si son `pic_timing` manque.
+#[test]
+fn a_field_picture_lasts_one_field() {
+    let field = |bottom| {
+        h264_slice(Slice {
+            coding: Coding::Field { bottom },
+            ..IDR
+        })
+    };
+    let nals = [
+        h264_sps_timed(0, false, None, true),
+        h264_pps(0, 0),
+        h264_pic_timing(0, 1),
+        field(false),
+        field(true),
+    ];
+    assert_eq!(fields_of(Codec::H264, &nals), [1, 1]);
+}
+
+/// SPS HEVC minimal, avec `field_seq_flag` et `frame_field_info_present_flag` s'il a un VUI.
+fn hevc_sps_timed(vui: Option<(bool, bool)>) -> Vec<u8> {
+    hevc_sps_source(vui, (true, false))
+}
+
+/// `source` : `general_progressive_source_flag` et `general_interlaced_source_flag`.
+fn hevc_sps_source(vui: Option<(bool, bool)>, source: (bool, bool)) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(8, 1); // VPS 0, une sous-couche, sps_temporal_id_nesting_flag
+    w.u(8, 1); // profil Main
+    w.u(32, 0x6000_0000);
+    w.u(1, u64::from(source.0));
+    w.u(1, u64::from(source.1));
+    w.u(30, 0x1000_0000); // general_frame_only_constraint_flag
+    w.u(16, 0);
+    w.u(8, 93);
+    w.ue(0);
+    w.ue(1);
+    w.ue(640);
+    w.ue(360);
+    w.u(1, 0);
+    for v in [0, 0, 4] {
+        w.ue(v);
+    }
+    w.u(1, 1);
+    for v in [4, 0, 0, 0, 3, 0, 3, 0, 0] {
+        w.ue(v);
+    }
+    w.u(4, 0); // listes, AMP, SAO, PCM
+    w.ue(0);
+    w.u(3, 0);
+    w.u(1, u64::from(vui.is_some()));
+    if let Some((field_seq, info)) = vui {
+        w.u(5, 0); // aspect, overscan, video_signal, chroma_loc, neutral_chroma
+        w.u(1, u64::from(field_seq));
+        w.u(1, u64::from(info));
+        w.u(3, 0); // fenêtre, timing_info, bitstream_restriction
+    }
+    w.u(1, 0);
+    hevc_nal(33, w)
+}
+
+/// Table D.2 de H.265.
+#[test]
+fn hevc_pic_struct_fields() {
+    let fields = |vui, ps: Option<u8>| {
+        let mut nals = vec![hevc_sps_timed(vui), hevc_pps(0, 0)];
+        nals.extend(ps.map(|p| timing_sei(&[39 << 1, 1], &[p << 4 | 0b0100])));
+        nals.push(hevc_slice(19, true, 0, 0, 2));
+        let got = fields_of(Codec::Hevc, &nals);
+        assert_eq!(got.len(), 1);
+        got[0]
+    };
+    for (ps, want) in [
+        (0, 2),
+        (3, 2),
+        (4, 2),
+        (5, 3),
+        (6, 3),
+        (7, 4),
+        (8, 6),
+        (1, 0),
+        (13, 0),
+    ] {
+        assert_eq!(
+            fields(Some((false, true)), Some(ps)),
+            want,
+            "pic_struct {ps}"
+        );
+    }
+    for ps in [1, 2, 9, 10, 11, 12] {
+        assert_eq!(fields(Some((true, true)), Some(ps)), 1, "pic_struct {ps}");
+    }
+    assert_eq!(fields(None, None), 2);
+    assert_eq!(fields(Some((false, false)), Some(5)), 2);
+    assert_eq!(fields(Some((false, true)), None), 0);
+    assert_eq!(fields(Some((true, false)), None), 1);
+}
+
+/// Sans VUI, `frame_field_info_present_flag` vaut 1 si la source est dite à la fois progressive et entrelacée
+/// (H.265 §E.3.1) : l'image dure ce que dit `pic_struct`.
+#[test]
+#[ma_trace::covers("TIME.CADENCE.01")]
+fn hevc_pic_struct_is_read_when_inferred_without_vui() {
+    for source in [(true, true), (true, false), (false, true), (false, false)] {
+        for (ps, fields) in [(Some(5), 3), (Some(7), 4), (Some(0), 2), (None, 0)] {
+            let mut nals = vec![hevc_sps_source(None, source), hevc_pps(0, 0)];
+            nals.extend(ps.map(|p| timing_sei(&[39 << 1, 1], &[p << 4 | 0b0100])));
+            nals.push(hevc_slice(19, true, 0, 0, 2));
+            let want = if source == (true, true) { fields } else { 2 };
+            assert_eq!(fields_of(Codec::Hevc, &nals), [want], "{source:?} {ps:?}");
+        }
+    }
+}
+
+/// H.262 C.9 à C.12 : `repeat_first_field`, `top_field_first`, `progressive_sequence`.
+#[test]
+fn mpeg2_repeated_fields() {
+    let coding = |structure: u64, tff: u64, rff: u64| {
+        let mut w = BitWriter::new();
+        w.u(4, 8);
+        w.u(16, 0xFFFF);
+        w.u(2, 0);
+        w.u(2, structure);
+        w.u(1, tff);
+        w.u(5, 0);
+        w.u(1, rff);
+        w.u(1, 0);
+        w.u(2, 0b10); // progressive_frame, composite_display_flag
+        [vec![0xB5], w.finish()].concat()
+    };
+    let fields = |progressive: bool, pce: Vec<u8>| {
+        let mut ext = SEQ_EXT.to_vec();
+        ext[2] = if progressive { 0x8A } else { 0x82 };
+        let nals = [SH.to_vec(), ext, picture(1), pce, SLICE.to_vec()];
+        let (data, _) = mpeg2(&nals);
+        run(Codec::Mpeg2, &data)[0].meta.display_fields
+    };
+    assert_eq!(fields(false, coding(3, 1, 0)), 2);
+    assert_eq!(fields(false, coding(3, 1, 1)), 3);
+    assert_eq!(fields(false, coding(3, 0, 1)), 3);
+    assert_eq!(fields(false, coding(1, 0, 0)), 1);
+    assert_eq!(fields(true, coding(3, 0, 0)), 2);
+    assert_eq!(fields(true, coding(3, 0, 1)), 4);
+    assert_eq!(fields(true, coding(3, 1, 1)), 6);
+    // MPEG-1 : une image par période ; MPEG-2 sans `picture_coding_extension` : inconnu.
+    let of = |nals: &[Vec<u8>]| run(Codec::Mpeg2, &mpeg2(nals).0)[0].meta.display_fields;
+    assert_eq!(of(&[SH.to_vec(), picture(1), SLICE.to_vec()]), 2);
+    let bare = [SH.to_vec(), SEQ_EXT.to_vec(), picture(1), SLICE.to_vec()];
+    assert_eq!(of(&bare), 0);
+    // Sans en-tête de séquence, une répétition ne dit pas combien de trames.
+    assert_eq!(of(&[picture(1), coding(3, 1, 1), SLICE.to_vec()]), 0);
+    assert_eq!(of(&[picture(1), coding(3, 1, 0), SLICE.to_vec()]), 2);
+}

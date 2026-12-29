@@ -1,7 +1,10 @@
 //! Tables PAT, PMT, SDT, descripteurs et classification des flux élémentaires.
 
 use ma_core::Codec;
-use ma_core::descriptors::{AvcDescriptor, HevcDescriptor, VideoDescriptors};
+use ma_core::descriptors::{
+    AvcDescriptor, HevcDescriptor, StdDescriptor, TimingDescriptor, TimingDescriptors,
+    VideoDescriptors, VideoStreamDescriptor,
+};
 use ma_core::hdr::DoviConfig;
 
 use crate::psi::Section;
@@ -461,6 +464,82 @@ pub fn video_descriptors(stream_type: u8, descriptors: &[Descriptor]) -> VideoDe
     }
 }
 
+/// `video_stream_descriptor` (H.222.0 §2.6.2).
+const TAG_VIDEO_STREAM: u8 = 0x02;
+/// `STD_descriptor` (H.222.0 §2.6.32).
+const TAG_STD: u8 = 0x11;
+/// `AVC_timing_and_HRD_descriptor` (§2.6.66).
+const TAG_AVC_TIMING: u8 = 0x2A;
+/// `extension_descriptor` (§2.6.90) et son `HEVC_timing_and_HRD_descriptor` (§2.6.97).
+const TAG_MPEG_EXTENSION: u8 = 0x3F;
+const EXT_HEVC_TIMING: u8 = 0x03;
+
+/// Descripteurs de timing d'un flux élémentaire : le 1er lisible de chaque sorte.
+#[must_use]
+pub fn timing_descriptors(descriptors: &[Descriptor]) -> TimingDescriptors {
+    TimingDescriptors {
+        avc: descriptors.iter().find_map(avc_timing_descriptor),
+        hevc: descriptors.iter().find_map(hevc_timing_descriptor),
+        std: descriptors.iter().find_map(std_descriptor),
+        stream: descriptors.iter().find_map(video_stream_descriptor),
+    }
+}
+
+fn video_stream_descriptor(d: &Descriptor) -> Option<VideoStreamDescriptor> {
+    let (TAG_VIDEO_STREAM, &[flags, ..]) = (d.tag, &d.data[..]) else {
+        return None;
+    };
+    Some(VideoStreamDescriptor {
+        still_picture: flags & 1 != 0,
+    })
+}
+
+fn std_descriptor(d: &Descriptor) -> Option<StdDescriptor> {
+    let (TAG_STD, &[flags, ..]) = (d.tag, &d.data[..]) else {
+        return None;
+    };
+    Some(StdDescriptor {
+        leak_valid: flags & 1 != 0,
+    })
+}
+
+/// Octets de `picture_and_timing_info` au début de `data` : drapeau 90 kHz, N et K (32 bits
+/// chacun) s'il est à 0, `num_units_in_tick` (32 bits).
+fn picture_and_timing_len(data: &[u8]) -> Option<usize> {
+    let ninety_khz = data.first()? & 0x80 != 0;
+    Some(if ninety_khz { 5 } else { 13 })
+}
+
+fn avc_timing_descriptor(d: &Descriptor) -> Option<TimingDescriptor> {
+    let (TAG_AVC_TIMING, [flags, rest @ ..]) = (d.tag, &d.data[..]) else {
+        return None;
+    };
+    let timing = match flags & 1 {
+        0 => 0,
+        _ => picture_and_timing_len(rest)?,
+    };
+    // `fixed_frame_rate_flag`, `temporal_poc_flag`, `picture_to_display_conversion_flag` : 1 octet.
+    (rest.len() > timing).then_some(TimingDescriptor {
+        hrd_management_valid: flags & 0x80 != 0,
+        target_schedule_idx: None,
+    })
+}
+
+fn hevc_timing_descriptor(d: &Descriptor) -> Option<TimingDescriptor> {
+    let (TAG_MPEG_EXTENSION, [EXT_HEVC_TIMING, flags, rest @ ..]) = (d.tag, &d.data[..]) else {
+        return None;
+    };
+    let timing = match flags & 1 {
+        0 => 0,
+        _ => picture_and_timing_len(rest)?,
+    };
+    // `target_schedule_idx_not_present_flag` (bit 6), puis `target_schedule_idx` (5 bits).
+    (rest.len() >= timing).then_some(TimingDescriptor {
+        hrd_management_valid: flags & 0x80 != 0,
+        target_schedule_idx: (flags & 0x40 == 0).then_some(flags >> 1 & 0x1F),
+    })
+}
+
 /// Codec d'une vidéo Dolby Vision sans couche de base compatible, d'après son profil : 0, 1 et 9,
 /// H.264 ; 2 à 8 et 20, HEVC ; un autre (AV1…) n'est pas analysé.
 fn dovi_codec(c: DoviConfig) -> Option<Codec> {
@@ -741,6 +820,62 @@ mod tests {
         assert_eq!(read(0xB0, &[1, 0, 0x10]), None);
         assert_eq!(read(0xB0, &[]), None);
         assert_eq!(read(0xB1, &[1, 0, 0x10, 0x35, 0x1F]), None);
+    }
+
+    /// STD (17), AVC timing and HRD (42) et HEVC timing and HRD (63, extension 3) ; coupés à chaque
+    /// octet : absents.
+    #[test]
+    fn timing_descriptors_parsed() {
+        let one = |tag, data: &[u8]| timing_descriptors(&d(tag, data));
+        let none = TimingDescriptors::default();
+        // STD : 7 bits réservés, puis `leak_valid_flag`.
+        for (byte, leak_valid) in [(0xFF, true), (0xFE, false), (0x01, true)] {
+            let std = Some(StdDescriptor { leak_valid });
+            assert_eq!(one(17, &[byte]), TimingDescriptors { std, ..none });
+        }
+        assert_eq!(one(17, &[]), none);
+        // `video_stream_descriptor` : `still_picture_flag` est le dernier bit, avec ou sans la suite.
+        for (data, still_picture) in [(&[0x1F, 0x48, 0x5F][..], true), (&[0xFE], false)] {
+            let stream = Some(VideoStreamDescriptor { still_picture });
+            assert_eq!(one(2, data), TimingDescriptors { stream, ..none });
+        }
+        assert_eq!(one(2, &[]), none);
+        let hrd = |hrd_management_valid, target_schedule_idx| {
+            Some(TimingDescriptor {
+                hrd_management_valid,
+                target_schedule_idx,
+            })
+        };
+        // AVC : sans horloge, à 90 kHz (`num_units_in_tick` seul), avec N et K.
+        let ninety = [&[0xFF, 0xFF][..], &[0; 4], &[0x1F]].concat();
+        let nk = [&[0x7F, 0x7F][..], &[0; 12], &[0x1F]].concat();
+        for (data, valid) in [(&[0xFE, 0x1F][..], true), (&ninety, true), (&nk, false)] {
+            let avc = hrd(valid, None);
+            assert_eq!(one(42, data), TimingDescriptors { avc, ..none });
+            for n in 0..data.len() {
+                assert_eq!(one(42, &data[..n]), none, "{n}");
+            }
+        }
+        // HEVC : `target_schedule_idx` 5 ; annoncé absent, ses 5 bits ne disent rien.
+        let ninety = [&[3, 0b1000_1011, 0xFF][..], &[0; 4]].concat();
+        let nk = [&[3, 0b0111_1111, 0x7F][..], &[0; 12]].concat();
+        for (data, want) in [
+            (&[3, 0b1000_1010][..], hrd(true, Some(5))),
+            (&[3, 0b1100_1010], hrd(true, None)),
+            (&ninety, hrd(true, Some(5))),
+            (&nk, hrd(false, None)),
+        ] {
+            assert_eq!(one(63, data), TimingDescriptors { hevc: want, ..none });
+            for n in 0..data.len() {
+                assert_eq!(one(63, &data[..n]), none, "{n}");
+            }
+        }
+        // Autre extension, autre étiquette ; le premier lisible gagne.
+        assert_eq!(one(63, &[4, 0x80]), none);
+        assert_eq!(one(43, &[0xFE, 0x1F]), none);
+        let two = [d(17, &[]), d(17, &[0xFF]), d(17, &[0xFE])].concat();
+        let std = Some(StdDescriptor { leak_valid: true });
+        assert_eq!(timing_descriptors(&two), TimingDescriptors { std, ..none });
     }
 
     /// 0x28, 0x38 et 0xB0 lus champ par champ ; coupés à chaque octet : `None`.

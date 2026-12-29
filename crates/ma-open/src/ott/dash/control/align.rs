@@ -70,11 +70,16 @@ pub(super) fn measured_offset(s: &Start, base: &Start, said: Option<i64>) -> Opt
     (!confirmed).then_some(offset)
 }
 
-/// Suite de segments décalés du même écart.
+/// Suite de segments décalés du même côté.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Shift {
     pub(super) rank: u64,
+    /// Écart du premier.
     pub(super) offset: i64,
+    /// Le plus grand.
+    pub(super) worst: i64,
+    /// Le même tout du long ; sinon, il dérive.
+    pub(super) steady: bool,
     pub(super) count: u64,
 }
 
@@ -86,14 +91,20 @@ impl Shifts {
     /// Écart du segment `rank` (`None` : aligné ou inconnu) ; rend la suite qu'il termine.
     pub(super) fn push(&mut self, rank: u64, offset: Option<i64>) -> Option<Shift> {
         if let (Some(s), Some(o)) = (&mut self.0, offset)
-            && s.offset.abs_diff(o) <= SAME.unsigned_abs()
+            && s.offset.signum() == o.signum()
         {
             s.count += 1;
+            s.steady &= s.offset.abs_diff(o) <= SAME.unsigned_abs();
+            if o.unsigned_abs() > s.worst.unsigned_abs() {
+                s.worst = o;
+            }
             return None;
         }
         let next = offset.map(|offset| Shift {
             rank,
             offset,
+            worst: offset,
+            steady: true,
             count: 1,
         });
         std::mem::replace(&mut self.0, next)
@@ -152,16 +163,35 @@ mod tests {
 
     #[covers("DASH.CHECK.06")]
     #[test]
-    fn equal_offsets_make_one_fault() {
+    fn a_run_of_offsets_makes_one_fault() {
         let mut s = Shifts::default();
-        let offsets = [None, Some(900), Some(950), None, Some(900), Some(1_800)];
+        let offsets = [
+            None,
+            Some(900),
+            Some(950),
+            None,
+            Some(900),
+            Some(1_800),
+            Some(2_700),
+            Some(1_000),
+            Some(-900),
+            Some(-300),
+        ];
         let mut got: Vec<_> = (0..)
             .zip(offsets)
             .filter_map(|(k, o)| s.push(k, o))
             .collect();
         got.extend(s.end());
-        let got: Vec<_> = got.iter().map(|s| (s.rank, s.offset, s.count)).collect();
-        assert_eq!(got, [(1, 900, 2), (4, 900, 1), (5, 1_800, 1)]);
+        let got: Vec<_> = got
+            .iter()
+            .map(|s| (s.rank, s.offset, s.worst, s.steady, s.count))
+            .collect();
+        let want = [
+            (1, 900, 950, true, 2),
+            (4, 900, 2_700, false, 4),
+            (8, -900, -900, false, 2),
+        ];
+        assert_eq!(got, want);
     }
 
     /// Un écart déjà dit d'après les instants déclarés ne l'est pas une seconde fois ; un

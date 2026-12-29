@@ -489,6 +489,7 @@ fn events_never_cross_period() {
         time_kind: ma_core::TimeKind::Pts,
         pts33: None,
         raw_time: Some(t),
+        samples: None,
         duration: None,
         time: Some(t),
         seg: Some(period),

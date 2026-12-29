@@ -102,14 +102,14 @@ fn data<R: Recorder>(
         s.fault(&rules::SPS_REF_FRAMES, i64::from(refs));
     }
     sps.max_num_ref_frames = sat8(refs);
-    s.flag("gaps_in_frame_num_value_allowed_flag")?;
+    sps.gaps_in_frame_num_allowed = s.flag("gaps_in_frame_num_value_allowed_flag")?;
     sps.width_mbs = s.ue("pic_width_in_mbs_minus1")?.saturating_add(1);
     sps.height_map_units = s.ue("pic_height_in_map_units_minus1")?.saturating_add(1);
     sps.frame_mbs_only = s.flag("frame_mbs_only_flag")?;
     if !sps.frame_mbs_only {
         sps.mbaff = s.flag("mb_adaptive_frame_field_flag")?;
     }
-    s.flag("direct_8x8_inference_flag")?;
+    sps.direct_8x8_inference = Some(s.flag("direct_8x8_inference_flag")?);
     if s.flag("frame_cropping_flag")? {
         for (k, name) in [
             "frame_crop_left_offset",
@@ -128,7 +128,9 @@ fn data<R: Recorder>(
         s.interp(cropped_size(width, height));
     }
     sps.core_ok = true;
-    if s.flag("vui_parameters_present_flag")? {
+    let vui = s.flag("vui_parameters_present_flag")?;
+    sps.vui_known = true;
+    if vui {
         vui::read(s, &mut sps.vui)?;
     }
     Ok(())

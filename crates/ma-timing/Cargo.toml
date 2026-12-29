@@ -1,0 +1,19 @@
+[package]
+name = "ma-timing"
+description = "Timing d'un flux : instants d'arrivée tirés des PCR, tronçons, marge avant décodage, écarts de cadence et audio/vidéo"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+
+[dev-dependencies]
+ma-io = { path = "../ma-io" }
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
+ma-ts = { path = "../ma-ts" }

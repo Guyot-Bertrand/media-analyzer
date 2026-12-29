@@ -142,8 +142,10 @@ fn body<R: Recorder>(
         }
         sps.num_long_term_ref_pics_sps = sat8(lt);
         for i in 0..lt {
-            s.at(&[i])
+            let lsb = s
+                .at(&[i])
                 .u("lt_ref_pic_poc_lsb_sps", u32::from(sps.log2_max_poc_lsb))?;
+            sps.lt_ref_pic_poc_lsb_sps.push(ma_bits::sat32(lsb));
             if s.at(&[i]).flag("used_by_curr_pic_lt_sps_flag")? {
                 sps.used_by_curr_pic_lt_sps |= 1 << i;
             }
@@ -152,7 +154,9 @@ fn body<R: Recorder>(
     sps.temporal_mvp = s.flag("sps_temporal_mvp_enabled_flag")?;
     s.flag("strong_intra_smoothing_enabled_flag")?;
     sps.core_ok = true;
-    if s.flag("vui_parameters_present_flag")? {
+    let vui = s.flag("vui_parameters_present_flag")?;
+    sps.vui_known = true;
+    if vui {
         vui::read(s, msl, &mut sps.vui)?;
     }
     if s.flag("sps_extension_present_flag")? {

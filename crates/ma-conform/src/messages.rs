@@ -112,6 +112,10 @@ msg!(
     LEVEL_MV, "vid-level-mv", ["value", "limit", "level", "clause"]
 );
 msg!(
+    /// `field` : `frame_mbs_only_flag` ou `direct_8x8_inference_flag`, à 0 alors que le niveau exige 1.
+    LEVEL_CODING, "vid-level-coding", ["field", "level", "clause"]
+);
+msg!(
     /// `what` : `columns` ou `rows`.
     LEVEL_TILES, "vid-level-tiles", ["what", "value", "limit", "level", "clause"]
 );

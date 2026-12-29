@@ -14,10 +14,10 @@ use common::{
     wait_job, wait_state,
 };
 use ma_engine::api::{
-    AnalysisKind, ApiError, Event, FamilyName, FrameRef, JobKind, JobResult, JobState, Language,
-    MAX_PAGE, NotReadyReason, ParamValue, PidFilter, Reply, ReportCounts, ReportFilter, ReportFrom,
-    ReportGroup, ReportPage, ReportRow, RequestField, SessionId, SessionState, Severity,
-    TrIndicatorCode,
+    AnalysisKind, ApiError, Event, FamilyName, FrameRef, JobInfo, JobKind, JobResult, JobState,
+    Language, MAX_PAGE, NotReadyReason, ParamValue, PidFilter, Reply, ReportCounts, ReportFilter,
+    ReportFrom, ReportGroup, ReportPage, ReportRow, RequestField, SessionId, SessionState,
+    Severity, TrIndicatorCode,
 };
 use ma_engine::{Engine, TestHooks};
 use ma_store::ReadLane;
@@ -41,6 +41,13 @@ fn analyse(t: &TestEngine, s: SessionId, kinds: &[AnalysisKind]) {
     for job in jobs {
         let end = wait_job(&t.rx, job, WAIT * 2);
         assert_eq!(end.state, JobState::Done, "{end:?}");
+    }
+    // L'analyse du timing part seule après l'indexation : finie aussi, le rapport ne change plus.
+    let deadline = Instant::now() + WAIT;
+    let live = |j: &JobInfo| matches!(j.state, JobState::Pending | JobState::Running);
+    while t.jobs(s).expect("tâches").value.jobs.iter().any(live) {
+        assert!(Instant::now() < deadline, "tâches sans fin");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -166,7 +173,8 @@ fn check_six_columns(name: &str) -> usize {
     let rows = all_rows(&t, s, &ReportFilter::default());
     assert_eq!(p.total, u64::try_from(rows.len()).unwrap(), "{name}");
     assert_eq!(p.first_row, Some(0));
-    assert!(p.runs.contains(&0) && p.runs.len() == 4, "{:?}", p.runs);
+    // Indexation, timing, et les trois demandées.
+    assert!(p.runs.contains(&0) && p.runs.len() == 5, "{:?}", p.runs);
     for row in &rows {
         assert!(!row.sub_family.is_empty(), "{row:?}");
         // Indicateur : celui d'une occurrence TR 101 290, jamais pour une autre famille ; la

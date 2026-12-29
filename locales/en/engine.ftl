@@ -329,6 +329,7 @@ syn-mpeg2-seq-changed = Sequence header differs from the previous one without a 
 syn-mpeg2-top-field = top field
 syn-mpeg2-bottom-field = bottom field
 syn-mpeg2-frame-picture = frame picture
+syn-mpeg2-vbv-delay-none = no delay given: VBV buffer filled at the maximum rate until full
 
 # Engine API errors (ma-engine)
 api-no-session = No file is open.
@@ -1035,7 +1036,10 @@ dash-segment-misaligned = Segment alignment fault: segment { $segment } starts {
    *[false] {""}
 }{ $count ->
     [1] {""}
-   *[other] {" "}(same offset over { $count } consecutive segments)
+   *[other] {" "}({ $steady ->
+        [false] offset of up to { $worst_ms } ms
+       *[true] same offset
+    } over { $count } consecutive segments)
 }.
 dash-segment-not-sap = Segment { $segment } starts with { $measured ->
     [0] a picture that is not an access point
@@ -1249,6 +1253,10 @@ vid-level-hrd-cpb = Declared buffer size ({ $hrd ->
    *[other] { " " }in { $profile } profile
 } ({ $clause }).
 vid-level-mv = The SPS announces vertical motion vectors up to { $value } samples (log2_max_mv_length_vertical), while level { $level } limits them to { $limit }. This is only an upper bound: the stream still conforms if its actual vectors, not measured here, fit the level ({ $clause }).
+vid-level-coding = Level { $level }: { $field ->
+    [direct_8x8_inference_flag] direct_8x8_inference_flag is 0, while this level requires 1: direct mode must take its vectors per 8 × 8 block
+   *[frame_mbs_only_flag] interlaced coding allowed by the SPS (frame_mbs_only_flag is 0), while this level only allows whole frames
+} ({ $clause }).
 vid-level-tiles = Level { $level }: { $value } tile { $what ->
     [rows] rows
    *[columns] columns
@@ -1365,3 +1373,422 @@ vid-dvb-chroma-loc = { $reason ->
     }
    *[type] Chroma location of type { $top } (top field) and { $bottom } (bottom field): DVB recommends type { $advised }
 }. The receiver may shift colours slightly ({ $clause }, { $edition }).
+
+# Video timing and buffers (ma-timing); `-hint`: suggested fix
+tim-margin-low = { $side ->
+    [late] Picture arrived too late: the last byte of picture { $picture } (decoding order, from 0) arrives { $worst }.{ $frac } ms after its decoding instant (DTS, or PTS if the DTS is absent), for a wanted margin of { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } pictures under this threshold in { $duration } ms)
+    }. The picture may be skipped or frozen.
+   *[early] Low margin before decoding: { $worst }.{ $frac } ms at its lowest, at picture { $picture } (decoding order, from 0), for a threshold of { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } pictures in { $duration } ms)
+    }. No standard sets this threshold, but if the margin keeps falling, pictures will reach the decoder too late.
+}
+tim-margin-low-hint = The multiplexer delay may be too short, or its bitrate too tight for this video. If the margin falls slowly, the encoder clock might not follow the multiplexer clock.
+tim-pts-before-dts = PTS lower than DTS: picture { $picture } (decoding order, from 0) should be displayed { $worst }.{ $frac } ms before it is decoded{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder cannot display it in time ({ $clause }).
+tim-pts-before-dts-hint = The offset between DTS and PTS may be too small for the B pictures of the stream. It might have to be increased in the encoder or the multiplexer.
+tim-dts-not-increasing = DTS not increasing: at picture { $picture } (decoding order, from 0), the decoding time (DTS, or PTS without a DTS) { $change ->
+    [same] is the same as that of the previous timed picture
+   *[back] goes back by { $worst }.{ $frac } ms from the previous timed picture
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder may skip pictures or resynchronise ({ $clause }).
+tim-dts-not-increasing-hint = A splice or an encoder restart may not be signalled as a discontinuity. If the stream has B pictures and no DTS at all, the multiplexer should probably write the DTS.
+tim-dts-without-pts = DTS announced without a PTS on picture { $picture } (decoding order, from 0): PTS_DTS_flags = 01, a forbidden value{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder may not know when to display the picture ({ $clause }).
+tim-dts-without-pts-hint = The multiplexer may not have received the PTS of the picture, or the PES header might have been damaged before multiplexing.
+tim-dts-redundant = DTS present on picture { $picture } (decoding order, from 0) although it equals the PTS{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It shall only be written when it differs ({ $clause }).
+tim-dts-redundant-hint = The multiplexer may always write both timestamps. A setting might be enough to write only the PTS when they are equal. Playback should not suffer.
+tim-pts-missing = PTS missing { $place ->
+    [start] on the first picture of the video
+   *[break] on the first picture after a decoding discontinuity
+}, where it is mandatory. The decoder may not know when to display it ({ $clause }).
+tim-pts-missing-hint = If the file is an extract or an edit, the cut may have been made between two timed pictures. Otherwise, the multiplexer might not time the picture that follows a splice.
+tim-cadence-drift = Frame rate drift: picture { $picture } (decoding order, from 0) is displayed { $worst }.{ $frac } ms too { $side ->
+    [late] late
+   *[early] early
+} compared with the reference frame rate, counted from the start of the section (threshold: { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}.
+tim-cadence-drift-hint = Pictures may have been repeated or lost before encoding, or the source clock might differ slightly from the announced frame rate. An undeclared variable frame rate would have the same effect.
+tim-cadence-step = PTS jump: picture { $picture } (decoding order, from 0) is displayed { $worst }.{ $frac } ms { $side ->
+    [late] later
+   *[early] earlier
+} than the frame rate implies after the picture displayed just before{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}.
+tim-cadence-step-hint = A picture may have been repeated or lost here, during capture, encoding or editing. A frame rate change would have the same effect.
+tim-av-drift = Gap between audio and video: at picture { $picture } (decoding order, from 0), the audio is { $worst }.{ $frac } ms { $side ->
+    [late] behind
+   *[early] ahead of
+} the video since the start of the section (threshold: { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Each track is compared with its theoretical duration: this does not prove an audible offset.
+tim-av-drift-hint = Audio and video may not follow the same clock, or pictures or audio frames might be missing. Listening near the end of the file might confirm it.
+buf-late = Picture received too late: the last byte of picture { $picture } (decoding order, from 0) arrives { $worst }.{ $frac } ms after its decoding time (DTS, or PTS without a DTS){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder buffer (EB) does not hold the whole picture in time: it may be skipped or frozen ({ $clause }).
+buf-late-hint = The multiplexer delay may be too short, or the transport bitrate too low during a video bitrate peak. Increasing either, or reducing the peaks at encoding, might be enough. If the lateness starts at a clock (PCR) jump, even an announced one, the timestamps (PTS and DTS) may not have followed it: set them again on the new clock.
+buf-tb-overflow = Transport buffer (TB) overflow: { $worst } bytes for { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The receiver may lose video packets ({ $clause }).
+buf-tb-overflow-hint = The video packets may be sent in bursts. The multiplexer could spread them more evenly.
+buf-mb-overflow = Multiplexing buffer (MB) overflow: { $worst } bytes for { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The receiver may lose video data ({ $clause }).
+buf-mb-overflow-hint = The video may arrive too early: when the next buffer (EB) is full, data pile up here. Reducing the multiplexer delay or smoothing the output might be enough. If the transport buffer (TB) overflows on the same pictures, the cause is probably the same: pictures sent in one block.
+buf-eb-overflow = Video buffer (EB) overflow: { $worst } bytes for { $size }, before picture { $picture } (decoding order, from 0) is decoded{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder may lose data ({ $clause }).
+buf-eb-overflow-hint = The delays declared in the video (HRD or vbv_delay) may not match the DTS, or the encoder might exceed the buffer size it declares.
+buf-eb-underflow = Picture incomplete when decoded: the last byte of picture { $picture } (decoding order, from 0) is received in time, but enters the video buffer (EB) { $worst }.{ $frac } ms after the decoding time{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The picture may be skipped or frozen ({ $clause }).
+buf-eb-underflow-hint = The picture may arrive just too late, still held in the previous buffers: a slightly longer multiplexer delay, or lower bitrate peaks at encoding, might be enough. If the stream declares its delays (HRD or vbv_delay), they may end after the DTS: the encoder would then be the one to correct.
+buf-mb-underflow = Data missing from the multiplexing buffer (MB): a byte of picture { $picture } (decoding order, from 0) arrives there { $worst }.{ $frac } ms after the time at which the stream declares that it leaves{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that follows the declared delays may run out of data ({ $clause }).
+buf-mb-underflow-hint = The multiplexer may not send the video according to the delays it declares (HRD or vbv_delay). If it does not follow them, it should probably announce the leak method in the descriptor.
+buf-tb-not-empty = Transport buffer (TB) never empty for { $worst }.{ $frac } ms, up to picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It shall empty at least once every second ({ $clause }).
+buf-tb-not-empty-hint = The video bitrate in the transport may exceed for a long time what the declared bitrate (HRD) or the level allows. Lowering it, or declaring a higher bitrate or level, might be enough.
+buf-mb-not-empty = Multiplexing buffer (MB) never empty for { $worst }.{ $frac } ms, up to picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It shall empty at least once every second ({ $clause }).
+buf-mb-not-empty-hint = The video may arrive too early, and the next buffer (EB) stays full. Reducing the multiplexer delay might be enough.
+buf-delay = Too long in the buffers: the first byte of picture { $picture } (decoding order, from 0) arrives { $worst }.{ $frac } ms before its decoding, for { $limit } s at most{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A receiver may run out of memory ({ $clause }).
+buf-delay-hint = The multiplexer delay may be too long, or the video bitrate very low for the buffer size used. Reducing this delay might be enough.
+buf-au-too-large = Picture larger than the video buffer (EB): { $worst } bytes for { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It cannot fit there whole when decoded ({ $clause }).
+buf-au-too-large-hint = The encoder may not limit the size of pictures, or the declared buffer size or level might be too small for this stream.
+buf-cpb-overflow = CPB overflow (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): { $worst } bits for a declared size of { $size }, just before the removal of picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may lose data ({ $clause }).
+buf-cpb-overflow-hint = The HRD size or bit rate may be wrongly declared, or the rate control of the encoder might not take it into account. Remultiplexing that removes filler data would also give this kind of deviation.
+buf-cpb-underflow = CPB underflow (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), the last bit arrives { $worst }.{ $frac } ms after the declared removal time{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that follows these times does not have the whole picture yet ({ $clause }).
+buf-cpb-underflow-hint = The picture may be too large for the declared bit rate, or the SEI delays might no longer match the stream. If pictures may be late by design (low delay), low_delay_hrd_flag should probably be 1.
+buf-cpb-initial-delay = Inconsistent initial CPB delay (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), initial_cpb_removal_delay is { $worst }.{ $frac } ms too { $side ->
+    [short] short
+   *[long] long
+} for what the stream has already transmitted{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that starts there does not get the same times as one that has read from the beginning ({ $clause }).
+buf-cpb-initial-delay-hint = Data may have been added or removed after encoding without computing the SEI again, or the actual bit rate might differ from the declared one. At constant bit rate, checking the filler data might help.
+buf-cpb-initial-range = Initial CPB delay out of range (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), initial_cpb_removal_delay { $kind ->
+    [zero] is zero, which is forbidden
+   *[long] is { $worst }.{ $frac } ms, more than the { $max }.{ $max_frac } ms that the CPB holds at the declared bit rate
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-range-hint = The declared CPB size may be too small, or the delay might have been computed for another bit rate.
+buf-cpb-initial-alt-range = Alternative initial CPB delay out of range (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), initial_alt_cpb_removal_delay { $kind ->
+    [zero] is zero, which is forbidden
+   *[long] is { $worst }.{ $frac } ms, more than the { $max }.{ $max_frac } ms that the CPB holds at the declared bit rate
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-alt-range-hint = The declared CPB size may be too small, or the delay might have been computed for another bit rate.
+tim-hrd-dts = DTS in disagreement with the HRD: at picture { $picture } (decoding order, from 0), the DTS is { $found }.{ $found_frac } s, whereas the SEI give { $expected }.{ $expected_frac } s, which is { $worst }.{ $frac } ms too { $side ->
+    [early] early
+   *[late] late
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Depending on the clock it follows, a decoder does not decode this picture at the same time ({ $clause }).
+tim-hrd-dts-hint = The multiplexer may have computed the DTS again without regard to the SEI, or pictures might have been removed or duplicated after encoding.
+tim-hrd-pts = PTS in disagreement with the HRD: at picture { $picture } (decoding order, from 0), the PTS is { $found }.{ $found_frac } s, whereas the SEI give { $expected }.{ $expected_frac } s, which is { $worst }.{ $frac } ms too { $side ->
+    [early] early
+   *[late] late
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Depending on the clock it follows, a decoder does not display this picture at the same time ({ $clause }).
+tim-hrd-pts-hint = The output delay of this picture (dpb_output_delay) may be wrong in its SEI, or the multiplexer might have changed its PTS.
+tim-hrd-output = Irregular output according to the HRD: the frame rate is declared fixed, but picture { $picture } (decoding order, from 0) is output { $worst }.{ $frac } ms too { $side ->
+    [early] early
+   *[late] late
+} after the previous one{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that follows these times may judder ({ $clause }).
+tim-hrd-output-hint = The output delay of a picture (dpb_output_delay) may be wrong, or a picture might have been removed after encoding. If the frame rate really varies, it should probably not be declared fixed.
+buf-estimated-underflow = Estimated buffer empty too soon: at picture { $picture } (decoding order, from 0), the last bit would arrive { $worst }.{ $frac } ms after decoding{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Estimate with a bit rate of { $rate } bit/s and a buffer of { $size } bits, { $source ->
+    [declared] declared by the stream
+   *[level] default values of the level, as the stream does not declare a NAL HRD
+}.
+buf-estimated-underflow-hint = This is not an error: the actual input bit rate is not known. A picture or a scene may be too large for delivery at this bit rate.
+buf-no-hrd = Declared CPB not applicable: the stream does not declare a HRD. This is not an error.
+buf-no-hrd-hint = For delivery at a constant or controlled bit rate, enabling the HRD in the encoder (for example nal-hrd with x264) might allow this check.
+buf-hrd-no-sei = Declared CPB not simulated: the stream declares a HRD, but at least one of the two SEI that give its times, buffering_period and pic_timing, is missing. The standard requires both of them in the stream, unless they are sent by some other means ({ $clause }).
+buf-hrd-no-sei-hint = The encoder should probably write these SEI, or not declare a HRD. A remultiplexing tool may have removed them.
+buf-dpb-overflow = Too many pictures to keep in the DPB: { $worst } for a size of { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may lose pictures, or show them too early ({ $clause }).
+buf-dpb-overflow-hint = The DPB size (max_dec_frame_buffering or sps_max_dec_pic_buffering_minus1), or the level if it sets it, may be too small for this stream. Output times that are too late (dpb_output_delay or PTS) would also give this kind of deviation.
+buf-vbv-overflow = VBV overflow: { $worst } bits for a buffer of { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may lose data ({ $clause }).
+buf-vbv-overflow-hint = The rate control of the encoder may not take vbv_buffer_size into account, or the vbv_delay values might be wrong. Remultiplexing that removes stuffing would also give this kind of deviation.
+buf-vbv-underflow = VBV underflow: at picture { $picture } (decoding order, from 0), the last bit arrives { $worst }.{ $frac } ms after the removal{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may miss this picture ({ $clause }).
+buf-vbv-underflow-hint = A picture or a scene may be too large for the declared bit rate and buffer. Limiting the size of pictures in the encoder, or increasing vbv_buffer_size, might be enough.
+buf-vbv-rate = VBV input bit rate too high: the vbv_delay values require { $worst } bit/s for { $limit } bit/s declared, from picture { $picture } on (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+} ({ $clause }).
+buf-vbv-rate-hint = The bit rate of the sequence may be underestimated, or the vbv_delay values were not computed again after the stream was changed. Editing without re-encoding might explain it.
+buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe the next ones: { $reason ->
+    [backlog] too much data waiting in the simulation, restarted from an empty buffer
+    [clock-break] the program clock goes back or jumps here. The buffers restart without their previous contents, and the DPB judges nothing until the next access point
+    [no-schedule] the stream announces delays (HRD or vbv_delay), but they are missing or unreadable
+    [damaged] data of the picture are missing
+    [before-buffering] the stream starts before the first buffering_period SEI, which sets the HRD times
+    [buffering-late] the first buffering_period SEI, which sets the HRD times, comes more than 10 s after the start, or at an unknown time
+    [unknown-size] the exact size of the pictures is unknown in this container (length prefixes instead of start codes), and the result depends on it
+    [hrd-delay] the removal delay (cpb_removal_delay) does not advance or starts again from 0, or the HRD values are out of all proportion
+    [decoding-unit] the HRD is declared per decoding unit, and only the one per picture is simulated
+    [unknown-duration] the display duration of the previous picture is unknown (reserved pic_struct)
+    [loss] packets are lost, and the delays no longer follow on
+    [no-stamp] pictures have no timestamp
+    [stream-edge] first or last pictures of the stream: the picture before or after them is unknown, and the result depends on it
+    [sequence-edge] a sequence starts or ends at this picture, or the check restarts after a loss: the picture before or after it is not known, and the result depends on it
+    [unreadable] the header of the picture, or the parameters it refers to, are missing or unreadable
+    [unknown-refs] the picture changes what becomes of reference pictures from before the start or before a loss, which are unknown
+    [mixed-delays] vbv_delay gives a delay for some pictures and none (0xFFFF) for others
+    [removal-late] in low delay, a picture is removed from the VBV later than planned, and the times after it are no longer certain
+    [unknown-fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full: the picture may not be complete in it
+    [before-access] the stream starts before the first access point: these pictures cannot be decoded on their own
+    [access-late] the first access point comes more than 10 s after the start of the stream
+    [before-pcr] the first PCR has not arrived yet: the arrival time of the packets is unknown
+    [after-last-pcr] the last PCR has passed: the arrival time of the packets is only estimated
+    [pcr-absent] more than one second of the stream has no PCR: the arrival time of the packets is unknown
+    [too-many-segments] the program clock has too many breaks: the analysis no longer dates the packets after this point
+    [unknown-byte] the end of the picture is known only to the packet, and the result depends on it
+    [second-field] the picture is the second field of a pair, and its decoding time is not declared
+    [picture-24h] the stream announces 24-hour pictures, without PTS: this one may be one of them
+    [variable-rate] the frame rate is variable and not declared
+    [unknown-rate] the frame rate is not declared, only measured
+    [low-delay] the stream is declared low delay: a picture may arrive late
+    [trick-mode] the stream is in trick mode (fast forward or reverse): the normal rules do not apply
+    [level-limit] the bit rate or buffer limit of the declared level cannot be used
+    [nothing-declared] the declared bit rate or buffer size is zero
+    [rate-too-high] the declared bit rate is more than ten times that of the level: the value is probably wrong
+    [buffer-too-large] the declared buffer is larger than the maximum of the level, and the model of the standard is then not defined
+    [unknown-schedule] the descriptor points to a CPB (target_schedule_idx) that the stream does not declare
+    [several-cpbs] the stream declares several CPBs, and nothing says which one the transport follows
+    [no-clock] the HRD is declared without its clock (num_units_in_tick and time_scale): its delays have no duration
+    [extreme] the HRD values are out of all proportion, and cannot be computed exactly
+    [unknown-level] the level is missing or unknown, and the size or bit rate it sets is not declared
+    [dpb-too-large] the declared DPB is larger than 16 pictures, the maximum of the standard
+    [no-rate] neither timestamps nor a declared frame rate: the pictures have no time
+    [encrypted] the video is encrypted: its headers and delays cannot be read
+    [unknown-profile] the analysis knows no bit rate and buffer limits for this profile
+    [mpeg1] the video is MPEG-1, whose buffer is not simulated
+    [maybe-still] the picture may be a still picture, allowed 60 s in the buffers, but the PMT does not declare it
+   *[other] unknown reason
+}.
+buf-unjudged-hint = The rest of the stream may be judged normally. If the cause repeats, checking the timestamps and the packet losses first might help.
+
+# Text export of the Timing tab, and timing and buffer checks not finished (ma-engine)
+export-view-title-timing = Timing and buffer defects{ $video }: { $file }
+export-timing-video = { $scope ->
+    [pid] {" "}(PID { $video })
+   *[track] {" "}(track { $video })
+}
+export-timing-count = Defects found: { $count }
+export-timing-pass = { $pass ->
+    [timing] Timing analysis
+   *[buffers] Buffer check
+}{ $video }: { $state ->
+    [remote_media] not run (remote content: started on demand)
+    [on_demand] not run (started on demand)
+    [index_incomplete] not run (indexing stopped before the end)
+    [decode_mode] not run yet (waits for the first decoded picture)
+    [waiting] not run yet
+    [running] running at export time ({ $percent }%)
+    [cancelled] stopped at { $percent }%, defects not searched for
+    [failed] failed at { $percent }%, defects not searched for
+   *[off] not run
+}
+export-timing-stale = File rewritten since it was opened{ $video }: the timing and buffer results no longer hold. Open it again to analyse it.
+export-timing-rules = { $part ->
+    [timing] Timing rules turned off in the settings{ $video }
+    [buffer] Buffer rules turned off in the settings{ $video }
+    [threshold] Drift threshold at 0{ $video }: low margin, cadence offset and audio/video offset not checked
+   *[changed] Rules changed since the buffer check{ $video }: its defects are those of the old rules
+}
+export-timing-missing = Not measured{ $video }: { $curves } ({ $why })
+export-timing-curve = { $curve ->
+    [margin] margin before decoding
+    [cadence] cadence offset
+    [av] audio/video offset
+    [tb] TB
+    [mb] MB
+    [eb] EB
+    [cpb] CPB
+    [dpb] DPB
+    [vbv] VBV
+    [cpb_estimated] estimated CPB
+   *[other] other curve
+}
+export-timing-unjudged = { $part ->
+    [none] Not judged
+   *[some] Judged in part
+}{ $video }: { $rules }, { $count ->
+    [one] { $count } picture not judged
+   *[other] { $count } pictures not judged
+} ({ $why })
+export-timing-rule = { $rule ->
+    [tim-margin-low] Margin before decoding below the threshold
+    [tim-pts-before-dts] Display set before decoding (PTS before DTS)
+    [tim-dts-not-increasing] Decoding times (DTS) that do not move forward
+    [tim-dts-without-pts] DTS written without PTS
+    [tim-dts-redundant] DTS written although equal to the PTS
+    [tim-pts-missing] PTS missing where it is expected
+    [tim-cadence-drift] Gradual offset from the cadence
+    [tim-cadence-step] PTS step
+    [tim-av-drift] Changing audio/video offset
+    [buf-late] Picture arrived after its decoding time (DTS)
+    [buf-tb-overflow] Transport buffer (TB) overflow
+    [buf-mb-overflow] Multiplexing buffer (MB) overflow
+    [buf-eb-overflow] Video buffer (EB) overflow
+    [buf-eb-underflow] Picture incomplete in the video buffer (EB) when decoded
+    [buf-mb-underflow] Data missing from the multiplexing buffer (MB)
+    [buf-tb-not-empty] Transport buffer (TB) never empty for more than one second
+    [buf-mb-not-empty] Multiplexing buffer (MB) never empty for more than one second
+    [buf-delay] Too much time spent in the buffers
+    [buf-au-too-large] Picture larger than the video buffer (EB)
+    [buf-cpb-overflow] Declared CPB overflow
+    [buf-cpb-underflow] Declared CPB underflow
+    [buf-cpb-initial-delay] Inconsistent CPB initial delay
+    [buf-cpb-initial-range] CPB initial delay out of range
+    [buf-cpb-initial-alt-range] Alternative CPB initial delay out of range
+    [tim-hrd-dts] DTS disagrees with the HRD
+    [tim-hrd-pts] PTS disagrees with the HRD
+    [tim-hrd-output] Uneven output according to the HRD
+    [buf-estimated-underflow] Estimated buffer empty too early
+    [buf-dpb-overflow] Too many pictures to keep in the DPB
+    [buf-vbv-overflow] VBV overflow
+    [buf-vbv-underflow] VBV underflow
+    [buf-vbv-rate] VBV input rate too high
+   *[other] { $rule }
+}
+export-timing-muted = Above the mute threshold: counted, not listed in the report ({ $rule })
+export-hint = Possible fix: { $hint }
+export-col-start = Start
+export-col-duration = Duration (s)
+export-col-decode-index = Picture (decoding order)
+export-col-pictures = Pictures
+export-col-hint = Possible fix
+export-timing-why = { $reason ->
+    [no_arrival] this format has no arrival time (it comes from the PCR of a transport stream)
+    [no_timestamps] the pictures have no timestamps
+    [too_few_pictures] too few pictures to measure
+    [variable_rate] variable cadence, picture missing earlier in the sequence or strong jitter
+    [no_audio] no audio track to compare
+    [unknown_level] the level of the stream is unknown
+    [unknown_rate] the cadence is neither declared nor recognised
+    [encrypted] the content is encrypted
+    [loss] packets may be lost, or a splice is not announced
+    [damaged] bytes of the picture are lost
+    [before_access] before the first access point, as at the start of any capture
+    [access_late] no access point in the first 10 seconds
+    [before_pcr] before the first clock value (PCR), the arrival time is unknown
+    [after_last_pcr] after the last clock value (PCR), the arrival time is estimated
+    [pcr_absent] the clock (PCR) is missing for more than one second
+    [clock_break] the clock jumps at this point
+    [too_many_segments] the clock is cut too often to date the pictures
+    [no_stamp] some pictures have no timestamp of their own
+    [unknown_duration] the display duration of an earlier picture is unknown
+    [unknown_byte] the exact end of the picture in its packet is not known
+    [second_field] the decoding time of the second field is not written in the stream
+    [picture24h] the stream announces 24-hour pictures, which may go without a timestamp
+    [low_delay] the stream declares low delay, which allows a picture to arrive after its decoding time
+    [trick_mode] the stream is in trick mode (slow motion, fast forward), which allows a picture to arrive after its decoding time
+    [backlog] too much data was waiting in the simulation, which restarted from an empty buffer
+    [no_schedule] the stream announces delays (HRD or vbv_delay), but they are missing or unreadable
+    [before_buffering] before the first buffering_period SEI, which sets the HRD times, as at the start of any capture
+    [buffering_late] the first buffering_period SEI, which sets the HRD times, comes more than 10 s after the start, or at an unknown time
+    [hrd_delay] the HRD removal delay (cpb_removal_delay) does not advance or starts again from 0, or the HRD values are out of all proportion
+    [decoding_unit] the HRD is declared per decoding unit, and only the one per picture is simulated
+    [unknown_size] the exact size of the pictures is unknown in this container, and the result depends on it
+    [stream_edge] the picture before the first one, or after the last one, is unknown
+    [sequence_edge] a sequence starts or ends in the middle of the stream, or the check restarts after a loss
+    [unreadable] picture headers, or the parameters they refer to, are missing or unreadable
+    [unknown_refs] pictures depend on references from before the start or before a loss
+    [mixed_delays] vbv_delay gives a delay for some pictures and none (0xFFFF) for others
+    [removal_late] in low delay, a picture leaves the VBV later than planned, and the times after it are no longer certain
+    [level_limit] the bit rate or buffer limit of the declared level cannot be used
+    [nothing_declared] the declared bit rate or buffer size is zero
+    [rate_too_high] the declared bit rate is more than ten times that of the level, so it is probably wrong
+    [buffer_too_large] the declared buffer is larger than the maximum of the level, and the standard no longer defines the model
+    [unknown_schedule] the descriptor points to a CPB (target_schedule_idx) that the stream does not declare
+    [several_cpbs] the stream declares several CPBs, and nothing says which one the transport follows
+    [no_clock] the HRD is declared without its clock (num_units_in_tick and time_scale)
+    [extreme] the HRD values are out of all proportion, and cannot be computed exactly
+    [dpb_too_large] the declared DPB is larger than 16 pictures, the maximum of the standard
+    [no_rate] neither timestamps nor a declared frame rate, so the pictures have no time
+    [unknown_profile] the analysis does not know the bit rate and buffer limits of this profile
+    [mpeg1] the video is MPEG-1, whose buffer is not simulated
+    [maybe_still] a picture may be a still picture, allowed 60 s in the buffers, but the PMT does not say so
+    [no_hrd] the stream declares no HRD, which is not an error
+    [no_sei] the stream declares a HRD, but not the SEI that give its times
+    [unknown_fill] the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full
+   *[other] reason this version cannot name
+}

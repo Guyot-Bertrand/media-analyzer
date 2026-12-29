@@ -40,7 +40,8 @@ pub(crate) fn index(tx: &Transaction<'_>, seq: u64, text: &str) -> rusqlite::Res
     Ok(())
 }
 
-/// Vide l'index et le reconstruit avec `renderer` pour tous les messages enregistrés.
+/// Vide l'index et le reconstruit avec `renderer` pour tous les messages enregistrés, ceux qu'une analyse
+/// masque compris : ils peuvent revenir.
 pub(crate) fn rebuild(
     tx: &Transaction<'_>,
     renderer: &Arc<dyn TextRenderer>,
@@ -50,7 +51,8 @@ pub(crate) fn rebuild(
         [],
     )?;
     let mut st = tx.prepare(&format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages ORDER BY seq"
+        "SELECT {MESSAGE_COLUMNS} FROM messages
+         UNION ALL SELECT {MESSAGE_COLUMNS} FROM masked_messages ORDER BY seq"
     ))?;
     let mut rows = st.query([])?;
     while let Some(row) = rows.next()? {

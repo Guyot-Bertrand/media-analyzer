@@ -142,6 +142,7 @@ use super::reader::{BmffKind, BmffReader};
 use super::report::{TrackNames, to_message};
 use super::source::BmffAuSource;
 use super::tracks::{EventTrack, Follower, OtherPlan, classify};
+use crate::buffers::BuffersAnalysis;
 use crate::check::SyntaxAnalysis;
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
@@ -158,6 +159,7 @@ use crate::registry::{
     AlignError, FormatKind, FrameInfo, Input, Location, MediaFile, OpenError, VideoTrack,
 };
 use crate::syntax::SyntaxAccess;
+use crate::timing::TimingAnalysis;
 
 /// Images du 1er lot publié.
 pub(crate) const FIRST_BATCH: u32 = 64;
@@ -1026,6 +1028,7 @@ impl TrackPass {
                 | if encrypted { BmffSample::ENCRYPTED } else { 0 }
                 | if after_gap { BmffSample::AFTER_GAP } else { 0 }
                 | (entry << 16),
+            display_fields: 0,
         }
     }
 
@@ -1053,6 +1056,7 @@ impl TrackPass {
             decode_idx: d,
             nal_type: au.map_or(0, |a| a.meta.first_vcl_type),
             in_fragment: u64::from(p.sample.sample) > self.tables_end,
+            pic_struct: au.and_then(|a| a.meta.pic_struct),
         });
         self.builder
             .resolve(p.sample, p.pts, au.map(|a| &a.meta), p.params, p.ahead_min);
@@ -2578,6 +2582,7 @@ impl Pass<'_> {
             decode_idx: d,
             nal_type: 0,
             in_fragment: k >= tp.tables_end,
+            pic_struct: None,
         });
         tp.builder
             .resolve(sample, pts, Some(&meta), params, ahead_min);
@@ -3668,6 +3673,8 @@ pub struct BmffMedia {
     background: Arc<dyn ReadAt>,
     /// Contrôle de syntaxe et de conformité à la demande.
     syntax: Arc<SyntaxAnalysis>,
+    timing: Arc<TimingAnalysis>,
+    buffers: Arc<BuffersAnalysis>,
     /// Segments et décomptes des pistes lus par l'alignement.
     facts: ma_align::FactsCache,
     fragments: Arc<FragmentList>,
@@ -3844,6 +3851,8 @@ impl BmffMedia {
             worker: Mutex::new(worker),
             closed: AtomicBool::new(false),
             background,
+            timing: Arc::new(syntax.timing()),
+            buffers: Arc::new(syntax.buffers()),
             syntax,
             facts: ma_align::FactsCache::default(),
             fragments,
@@ -4053,6 +4062,8 @@ impl MediaFile for BmffMedia {
         }
         // Avant la suppression de la base : le fil du contrôle s'arrête à l'entrée suivante.
         self.syntax.stop();
+        self.timing.stop();
+        self.buffers.stop();
         self.index.store().discard();
     }
 
@@ -4124,6 +4135,14 @@ impl MediaFile for BmffMedia {
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         let empty = self.index.pass_ended() && self.index.videos().is_empty();
         (!empty).then(|| Arc::clone(&self.syntax))
+    }
+
+    fn buffers_analysis(&self) -> Option<Arc<BuffersAnalysis>> {
+        Some(Arc::clone(&self.buffers))
+    }
+
+    fn timing_analysis(&self) -> Option<Arc<TimingAnalysis>> {
+        Some(Arc::clone(&self.timing))
     }
 
     fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {

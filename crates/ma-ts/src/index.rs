@@ -113,10 +113,10 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ma_core::descriptors::VideoDescriptors;
+use ma_core::descriptors::{TimingDescriptors, VideoDescriptors};
 use ma_core::{
     Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
-    Param, PictureType, Progress, RapKind, Severity, Signal, TsUnwrapper,
+    Param, PictureType, Progress, RapKind, Severity, Signal, StampFlags, TsUnwrapper,
 };
 use ma_es::{
     AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
@@ -133,14 +133,15 @@ use crate::clock::ArrivalClock;
 use crate::epochs::{Epoch, Epochs};
 use crate::es_read::{EsMap, read_entry, read_es_across};
 use crate::file::{BaseGuard, WeakGuard};
+use crate::loss::{Loss, LossTracker};
 use crate::messages::{
     AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CC_GAP, FORCED_PUBLISH, PTS_DISCONTINUITY,
 };
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
 use crate::packet::{AdaptationField, PacketFormat};
-use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
+use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler, PesStart};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
-use crate::structure::{StructureBuilder, TsStructure};
+use crate::structure::{EsInfo, StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
 use crate::tracks::Units;
@@ -165,6 +166,8 @@ const MAX_PENDING_BYTES: u64 = 64 << 20;
 const MAX_PCR_PENDING: usize = 4096;
 /// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
 pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
+/// Changements de PID du PCR suivis au plus par vidéo ([`TsIndex::pcr_pids`]).
+pub const MAX_PCR_PIDS: usize = MAX_EPOCHS_PER_PROGRAM;
 /// Recul du PTS d'un RAP sous le maximum du segment qui ouvre un nouveau segment (1 s).
 pub(crate) const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
@@ -208,6 +211,17 @@ pub struct AuInfo {
     pub random_access: Option<bool>,
     /// Fins de séquence et de flux portées par l'entrée ([`AuMeta::ends`], d'un des champs).
     pub ends: AuEnds,
+    /// Horodatages que porte le PES de l'entrée, dont elle est la 1re AU. `pts()` équivaut à
+    /// `!pts_estimated` : pour une paire de champs dont seul le 2e est daté, ce sont les siens.
+    /// Ni `own_pes()` ni horodatage : l'entrée suit une autre AU dans son PES, ou une perte la sépare
+    /// du début de ce PES.
+    /// Dans ce 2e cas elle n'est pas `damaged` ; c'est en général l'entrée d'avant qui l'est.
+    pub stamps: StampFlags,
+    /// Durée affichée en trames ([`AuMeta::display_fields`], somme de deux champs) ; 0 : inconnue.
+    pub display_fields: u8,
+    /// Paquets du TS, de `packet_index` à celui qui porte le dernier octet : ce dernier a le numéro
+    /// `packet_index + packet_span`.
+    pub packet_span: u32,
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).
@@ -274,7 +288,7 @@ fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
 
 /// Octets d'une ligne de détail en base : `Record` (privé) sérialisé, petit-boutiste, dans
 /// l'ordre de ses champs.
-pub const RECORD_BYTES: usize = 79;
+pub const RECORD_BYTES: usize = 85;
 
 /// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
 const PARAM_BITS: [ParamSet; 8] = [
@@ -288,7 +302,7 @@ const PARAM_BITS: [ParamSet; 8] = [
     ParamSet::GOP_HEADER,
 ];
 
-/// Entrée stockée, compacte (80 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
+/// Entrée stockée, compacte (88 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Record {
     start_packet: u64,
@@ -303,6 +317,7 @@ struct Record {
     size: u32,
     pres_idx: u32,
     pres_span: u32,
+    packet_span: u32,
     start_skip: u16,
     end_skip: u16,
     flags: u8,
@@ -312,6 +327,8 @@ struct Record {
     picture: PictureType,
     rap: RapTag,
     leading: Leading,
+    stamps: StampFlags,
+    display_fields: u8,
 }
 
 /// Lecteur petit-boutiste d'une ligne de détail (aucune panique : `None` en fin de ligne).
@@ -357,7 +374,7 @@ impl Record {
         for v in [self.pes_packet, self.packet_index] {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        for v in [self.size, self.pres_idx, self.pres_span] {
+        for v in [self.size, self.pres_idx, self.pres_span, self.packet_span] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for v in [self.start_skip, self.end_skip] {
@@ -398,6 +415,8 @@ impl Record {
             picture,
             rap,
             leading,
+            self.stamps.bits(),
+            self.display_fields,
         ]);
     }
 
@@ -411,7 +430,8 @@ impl Record {
         let (start_packet, end_packet) = (r.u64()?, r.u64()?);
         let (pts, pts_raw, dts) = (r.i64()?, r.i64()?, r.i64()?);
         let (pes_packet, packet_index) = (r.u64()?, r.u64()?);
-        let (size, pres_idx, pres_span) = (r.u32()?, r.u32()?, r.u32()?);
+        let (size, pres_idx) = (r.u32()?, r.u32()?);
+        let (pres_span, packet_span) = (r.u32()?, r.u32()?);
         let (start_skip, end_skip) = (r.u16()?, r.u16()?);
         let (flags, bits, nal_type, fields) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
         let mut params = ParamSet::EMPTY;
@@ -445,6 +465,7 @@ impl Record {
             2 => Leading::Decodable,
             _ => return None,
         };
+        let (stamps, display_fields) = (StampFlags::from_bits(r.u8()?), r.u8()?);
         Some(Record {
             start_packet,
             end_packet,
@@ -456,6 +477,7 @@ impl Record {
             size,
             pres_idx,
             pres_span,
+            packet_span,
             start_skip,
             end_skip,
             flags,
@@ -465,6 +487,8 @@ impl Record {
             picture,
             rap,
             leading,
+            stamps,
+            display_fields,
         })
     }
 
@@ -496,6 +520,9 @@ impl Record {
                 end_of_seq: self.flags & FLAG_END_OF_SEQ != 0,
                 end_of_stream: self.flags & FLAG_END_OF_STREAM != 0,
             },
+            stamps: self.stamps,
+            display_fields: self.display_fields,
+            packet_span: self.packet_span,
         }
     }
 
@@ -686,7 +713,13 @@ struct Shared {
     /// position (`TsIndex::program_of_video_at`, alignement).
     declarations: Declarations,
     /// Descripteurs vidéo de chaque PID selon la position.
-    descriptors: DescriptorHistory,
+    descriptors: DescriptorHistory<VideoDescriptors>,
+    /// À part : un descripteur de timing qui change ne fait pas changer les descripteurs vidéo.
+    timing_descriptors: DescriptorHistory<TimingDescriptors>,
+    /// PID du PCR de chaque vidéo selon la position ([`TsIndex::pcr_pids`]).
+    pcr_pids: BTreeMap<u16, Vec<(u64, Option<u16>)>>,
+    /// Pertes de paquets ([`TsIndex::losses`]).
+    losses: Vec<Loss>,
 }
 
 /// Flux déclarés par une version de PMT (ou de PAT) appliquée, à partir du paquet qui la
@@ -827,35 +860,35 @@ impl Declarations {
 /// Positions d'access units écartées gardées par vidéo (512 Kio).
 const MAX_SKIPPED: usize = 1 << 16;
 
-/// Changements de descripteurs vidéo gardés au plus, tous PID confondus (quelques Mio).
+/// Changements de descripteurs gardés au plus par historique, tous PID confondus (quelques Mio).
 const MAX_DESCRIPTOR_CHANGES: usize = 1 << 16;
 
-/// Descripteurs vidéo de chaque PID analysé, selon la position : une entrée par changement, à
+/// Descripteurs (vidéo, ou de timing) de chaque PID analysé, selon la position : une entrée par changement, à
 /// partir du paquet qui complète la PMT ; `None` : le PID n'est plus déclaré.
 ///
 /// Au-delà de [`MAX_DESCRIPTOR_CHANGES`] (PMT qui change sans cesse), plus rien n'est noté : les
 /// descripteurs sont alors inconnus à partir du 1er changement non noté.
 #[derive(Debug, Default)]
-struct DescriptorHistory {
-    by_pid: BTreeMap<u16, Vec<(u64, Option<VideoDescriptors>)>>,
+struct DescriptorHistory<D> {
+    by_pid: BTreeMap<u16, Vec<(u64, Option<D>)>>,
     stored: usize,
     /// Position du 1er changement non noté.
     unknown_from: Option<u64>,
 }
 
-impl DescriptorHistory {
-    /// Structure appliquée au paquet d'offset `offset`.
-    fn follow(&mut self, structure: &TsStructure, offset: u64) {
+impl<D: Copy + PartialEq> DescriptorHistory<D> {
+    /// Structure appliquée au paquet d'offset `offset` ; `of` : descripteurs suivis.
+    fn follow(&mut self, structure: &TsStructure, offset: u64, of: impl Fn(&EsInfo) -> D) {
         let mut now = BTreeMap::new();
         for s in structure.programs.iter().flat_map(|p| &p.streams) {
             if s.analysed {
-                now.entry(s.pid).or_insert(s.video);
+                now.entry(s.pid).or_insert_with(|| of(s));
             }
         }
         self.apply(&now, offset);
     }
 
-    fn apply(&mut self, now: &BTreeMap<u16, VideoDescriptors>, offset: u64) {
+    fn apply(&mut self, now: &BTreeMap<u16, D>, offset: u64) {
         let known: Vec<u16> = self.by_pid.keys().copied().collect();
         for pid in known {
             if !now.contains_key(&pid) {
@@ -867,7 +900,7 @@ impl DescriptorHistory {
         }
     }
 
-    fn push(&mut self, pid: u16, offset: u64, d: Option<VideoDescriptors>) {
+    fn push(&mut self, pid: u16, offset: u64, d: Option<D>) {
         let list = self.by_pid.entry(pid).or_default();
         if list.last().is_some_and(|l| l.1 == d) {
             return;
@@ -881,12 +914,7 @@ impl DescriptorHistory {
     }
 
     /// États en vigueur de `from` à `to` compris (celui de la 1re déclaration avant elle).
-    fn between(
-        &self,
-        pid: u16,
-        from: u64,
-        to: u64,
-    ) -> impl Iterator<Item = Option<VideoDescriptors>> + '_ {
+    fn between(&self, pid: u16, from: u64, to: u64) -> impl Iterator<Item = Option<D>> + '_ {
         let list = self.by_pid.get(&pid).map_or(&[][..], Vec::as_slice);
         let end = list.partition_point(|d| d.0 <= to).max(1).min(list.len());
         let start = list[..end].partition_point(|d| d.0 <= from);
@@ -894,7 +922,7 @@ impl DescriptorHistory {
     }
 
     /// Voir [`TsIndex::video_descriptors_between`].
-    fn only(&self, pid: u16, from: u64, to: u64) -> Option<VideoDescriptors> {
+    fn only(&self, pid: u16, from: u64, to: u64) -> Option<D> {
         if self.unknown_from.is_some_and(|u| u <= to) {
             return None;
         }
@@ -1014,6 +1042,9 @@ impl TsIndex {
                 ts_rate_bps: None,
                 declarations: Declarations::default(),
                 descriptors: DescriptorHistory::default(),
+                timing_descriptors: DescriptorHistory::default(),
+                pcr_pids: BTreeMap::new(),
+                losses: Vec::new(),
             }),
         }
     }
@@ -1110,6 +1141,18 @@ impl TsIndex {
         self.read().descriptors.only(pid, from, to)
     }
 
+    /// Descripteurs de timing (STD, HRD) que la PMT donne au PID `pid` entre les offsets `from` et
+    /// `to` compris, dans les conditions de [`TsIndex::video_descriptors_between`].
+    #[must_use]
+    pub fn timing_descriptors_between(
+        &self,
+        pid: u16,
+        from: u64,
+        to: u64,
+    ) -> Option<TimingDescriptors> {
+        self.read().timing_descriptors.only(pid, from, to)
+    }
+
     /// Des images de la vidéo `pid` manquent peut-être à l'index entre les offsets `from` et `to`
     /// compris : la PMT a cessé de la déclarer, ou des access units ont été écartées (trop grandes,
     /// non situées). Vrai aussi si rien ne dit le contraire.
@@ -1176,6 +1219,56 @@ impl TsIndex {
         Record::from_bytes(&row)
             .map(|r| Some(r.au()))
             .ok_or_else(|| bad_row(row.len()))
+    }
+
+    /// Entrées publiées `range` du PID `pid`, dans l'ordre, lues d'un bloc sur la voie `lane` ; moins
+    /// que demandé à la fin de l'index.
+    ///
+    /// # Errors
+    /// Celles de [`TsIndex::au`].
+    pub fn aus_on(
+        &self,
+        lane: ReadLane,
+        pid: u16,
+        range: std::ops::Range<u32>,
+    ) -> Result<Vec<AuInfo>, StoreError> {
+        let end = self
+            .with_video(pid, VideoIndex::published)
+            .unwrap_or(0)
+            .min(range.end);
+        let range = range.start.min(end)..end;
+        let rows = self
+            .store
+            .frame_rows_on(lane, u32::from(pid), range.clone())?;
+        let mut out = Vec::with_capacity(range.len());
+        for row in &rows {
+            out.push(
+                Record::from_bytes(row)
+                    .map(|r| r.au())
+                    .ok_or_else(|| bad_row(row.len()))?,
+            );
+        }
+        // Fin pas encore validée en base : lue une à une, dans la traîne.
+        let stored = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        for i in range.start.saturating_add(stored)..range.end {
+            out.extend(self.au_on(lane, pid, i)?);
+        }
+        Ok(out)
+    }
+
+    /// PID du PCR du programme de la vidéo `pid` : offset du paquet à partir duquel il vaut, dans
+    /// l'ordre du fichier ; `None` : le programme n'en a pas. Retirée de la PMT, la vidéo garde le
+    /// dernier. Au plus [`MAX_PCR_PIDS`] entrées : à la dernière, `None`, l'index ne le suit plus.
+    #[must_use]
+    pub fn pcr_pids(&self, pid: u16) -> Vec<(u64, Option<u16>)> {
+        self.read().pcr_pids.get(&pid).cloned().unwrap_or_default()
+    }
+
+    /// Pertes de paquets, sur tous les PID, dans l'ordre du fichier. Au-delà de 65 536, plus aucune
+    /// n'est notée.
+    #[must_use]
+    pub fn losses(&self) -> Vec<Loss> {
+        self.read().losses.clone()
     }
 
     /// Segments de PTS publiés du PID vidéo `pid`, dans l'ordre (vide pour un autre PID).
@@ -1636,9 +1729,12 @@ struct ResolvedAu {
     start: EsPos,
     end: EsPos,
     packet_index: u64,
+    /// Numéro du paquet qui porte le dernier octet.
+    last_packet: u64,
     pes_packet: u64,
     pts: Option<u64>,
     dts: Option<u64>,
+    stamps: StampFlags,
     /// Voir [`AuInfo::random_access`].
     random_access: Option<bool>,
     /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu sur le PID après son
@@ -2368,10 +2464,31 @@ impl EntryBuilder {
         let damaged = loss.is_some();
         let mut captions = meta.captions;
         let mut ends = meta.ends;
+        let mut stamps = first.stamps;
+        if matches!(meta.pic_struct, Some(3..=6)) {
+            stamps = stamps.with(StampFlags::AS_FIELDS);
+        }
+        let mut display_fields = meta.display_fields;
         if let Some(s) = second {
             params.insert(s.meta.params);
             captions |= s.meta.captions;
             ends = ends.or(s.meta.ends);
+            // Horodatages du 2e champ : ceux de l'entrée si le 1er n'en a pas (`timestamps`).
+            let dated = !stamps.pts();
+            for (on, flag) in [
+                (dated && s.stamps.pts(), StampFlags::PTS),
+                (dated && s.stamps.dts(), StampFlags::DTS),
+                (s.stamps.forbidden(), StampFlags::FORBIDDEN),
+                (s.stamps.trick(), StampFlags::TRICK),
+            ] {
+                if on {
+                    stamps = stamps.with(flag);
+                }
+            }
+            display_fields = match (display_fields, s.meta.display_fields) {
+                (0, _) | (_, 0) => 0,
+                (a, b) => a + b,
+            };
         }
         // Les événements de syntaxe situés avant la fin de l'entrée en prennent l'image ; une
         // entrée endommagée leur donne la perte pour cause.
@@ -2394,6 +2511,8 @@ impl EntryBuilder {
             size: u32::try_from(last.es_end - first.es_start).unwrap_or(u32::MAX),
             pres_idx: 0,
             pres_span: 0,
+            packet_span: u32::try_from(last.last_packet.saturating_sub(first.packet_index))
+                .unwrap_or(u32::MAX),
             start_skip: first.start.skip,
             end_skip: last.end.skip,
             flags,
@@ -2403,6 +2522,8 @@ impl EntryBuilder {
             picture: meta.picture,
             rap,
             leading,
+            stamps,
+            display_fields,
         };
         self.pending_bytes += u64::from(rec.size);
         self.pending.push(PendingEntry {
@@ -2850,10 +2971,25 @@ struct PesRec {
     es_start: u64,
     pts: Option<u64>,
     dts: Option<u64>,
+    /// Présence des horodatages, `OWN_PES` compris (vaut pour la 1re AU du PES).
+    stamps: StampFlags,
     packet_offset: u64,
     random_access: bool,
     /// Une AU commence déjà dans ce PES.
     taken: bool,
+}
+
+/// Horodatages du PES `s`, tels que les a sa 1re AU.
+fn stamps_of(s: &PesStart) -> StampFlags {
+    [
+        (s.pts.is_some(), StampFlags::PTS),
+        (s.dts.is_some(), StampFlags::DTS),
+        (s.forbidden_stamps, StampFlags::FORBIDDEN),
+        (s.trick_mode, StampFlags::TRICK),
+    ]
+    .into_iter()
+    .filter(|&(on, _)| on)
+    .fold(StampFlags::OWN_PES, |acc, (_, flag)| acc.with(flag))
 }
 
 /// Indexation d'un PID vidéo.
@@ -2917,6 +3053,7 @@ impl Track {
                 es_start: self.es_total,
                 pts: s.pts,
                 dts: s.dts,
+                stamps: stamps_of(&s),
                 packet_offset: s.packet_offset,
                 random_access: s.random_access,
                 taken: false,
@@ -3114,11 +3251,18 @@ impl Track {
         let i = usize::try_from(owner.checked_sub(front)?).ok()?;
         let pes = self.pes.get_mut(i)?;
         let mut timing = (None, None, None);
+        // Le mode « trick » vaut pour toutes les images du PES, les horodatages pour la 1re.
+        let mut stamps = if pes.stamps.trick() {
+            StampFlags::TRICK
+        } else {
+            StampFlags::NONE
+        };
         if !pes.taken {
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
             if !self.gaps.iter().any(|&(g, _)| g > from && g <= to) {
                 timing = (pes.pts, pes.dts, Some(pes.random_access));
+                stamps = pes.stamps;
             }
         }
         Some(ResolvedAu {
@@ -3127,9 +3271,11 @@ impl Track {
             start,
             end,
             packet_index: first.packet_index,
+            last_packet: last.carrier.packet.unwrap_or(last.packet_index),
             pes_packet: pes.packet_offset,
             pts: timing.0,
             dts: timing.1,
+            stamps,
             random_access: timing.2,
             loss,
             meta: b.meta,
@@ -3183,6 +3329,9 @@ struct PcrTrack {
     /// Une discontinuité déclarée attend le PCR suivant de ce PID : il amorce la nouvelle base
     /// sans rien ouvrir d'autre, même s'il porte `discontinuity_indicator`.
     declared: bool,
+    /// Un paquet sans PCR du PID a porté `discontinuity_indicator` depuis le dernier PCR : le suivant
+    /// est dans une nouvelle base ([`PcrRow::discontinuity`]).
+    announced: bool,
 }
 
 /// Lot publié en mémoire, à envoyer à l'écrivain hors du verrou : (PID, 1re entrée, lignes).
@@ -3215,6 +3364,8 @@ struct Indexer<'o> {
     /// Lignes `param_sets` prêtes, envoyées avant toute image (D3 : avant les lots qui les
     /// citent).
     rows: Vec<ParamSetRow>,
+    /// Pertes de paquets, tous PID.
+    losses: LossTracker,
     /// Par PID : compteur de continuité du dernier paquet lu ; [`NO_CC`] pour un PID jamais vu.
     last_cc: Vec<u8>,
     /// Discontinuités déclarées hors bande (`IndexOptions::discontinuities`).
@@ -3248,6 +3399,28 @@ impl MessageSink for SoftSink<'_> {
             self.inner.push(m.at_soft_boundary());
         } else {
             self.inner.push(m);
+        }
+    }
+}
+
+/// Note le PID du PCR du programme (le 1er qui la déclare) de chaque vidéo analysée, s'il change.
+fn follow_pcr_pids(
+    known: &mut BTreeMap<u16, Vec<(u64, Option<u16>)>>,
+    structure: &TsStructure,
+    offset: u64,
+) {
+    let mut done = BTreeSet::new();
+    for prog in &structure.programs {
+        for es in prog.streams.iter().filter(|e| e.analysed) {
+            if !done.insert(es.pid) {
+                continue;
+            }
+            let list = known.entry(es.pid).or_default();
+            if list.last().is_some_and(|l| l.1 == prog.pcr_pid) || list.len() == MAX_PCR_PIDS {
+                continue;
+            }
+            let capped = list.len() + 1 == MAX_PCR_PIDS;
+            list.push((offset, prog.pcr_pid.filter(|_| !capped)));
         }
     }
 }
@@ -3292,6 +3465,7 @@ impl<'o> Indexer<'o> {
             frame_steps: Vec::new(),
             syntax_msgs: Vec::new(),
             rows: Vec::new(),
+            losses: LossTracker::new(),
             last_cc: vec![NO_CC; PID_COUNT],
             disc: disc.cursor(),
             declared: 0,
@@ -3344,10 +3518,13 @@ impl<'o> Indexer<'o> {
     /// des compteurs de continuité est oublié (`pid_declared` : un PID pas encore revu depuis la
     /// déclaration n'a plus de dernier compteur). Coût indépendant du nombre de PID vus, hors
     /// pistes et PID de PCR.
-    fn declare(&mut self, offset: u64) {
+    fn declare(&mut self, offset: u64, packet: u64) {
         self.declared = self.declared.wrapping_add(1);
+        self.losses.restart();
         if self.disc.lost() {
             self.declared_lost = self.declared;
+            self.losses
+                .note(None, packet.saturating_sub(1), packet, offset);
         }
         for t in self.pcr.values_mut() {
             t.unwrap = TsUnwrapper::new(33);
@@ -3470,7 +3647,7 @@ impl<'o> Indexer<'o> {
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
         if self.disc.hit(p.offset) {
-            self.declare(p.offset);
+            self.declare(p.offset, p.index);
         }
         let h = p.packet.header;
         if self.soft_first(p.offset, h.pid, h.afc & 1 != 0) {
@@ -3541,12 +3718,21 @@ impl<'o> Indexer<'o> {
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
         self.last_cc[usize::from(p.packet.header.pid)] = p.packet.header.cc;
+        self.losses.see(p);
         self.structure.push(p, sink);
         if self.structure.generation() != self.generation {
             self.generation = self.structure.generation();
             self.follow_structure(p.offset, sink)?;
         }
         let pid = usize::from(p.packet.header.pid);
+        if let Some(af) = p.packet.adaptation
+            && af.discontinuity
+            && af.pcr.is_none()
+            && self.pcr_slot.get(pid) == Some(&true)
+            && let Some(t) = self.pcr.get_mut(&p.packet.header.pid)
+        {
+            t.announced = true;
+        }
         if self.pcr_slot.get(pid) == Some(&true)
             && let Some(pcr) = p.packet.adaptation.and_then(|a| a.pcr.map(|v| (v, a)))
             && let Some(t) = self.pcr.get_mut(&p.packet.header.pid)
@@ -3555,6 +3741,7 @@ impl<'o> Indexer<'o> {
             // 1er PCR après une discontinuité déclarée : il amorce la base qu'elle a ouverte
             // (une rupture, une époque, un segment), même avec `discontinuity_indicator`.
             let declared = std::mem::take(&mut t.declared);
+            let announced = std::mem::take(&mut t.announced);
             if af.discontinuity && !declared {
                 // Nouvelle base de temps : le déroulement repart, le prochain RAP des vidéos
                 // du programme ouvre un segment de PTS.
@@ -3584,7 +3771,7 @@ impl<'o> Indexer<'o> {
                 packet_index: p.index,
                 offset: p.offset,
                 pcr: ticks,
-                discontinuity: af.discontinuity,
+                discontinuity: af.discontinuity || declared || announced,
             });
             // Tampon borné quelle que soit la période de publication.
             if t.buf.len() >= MAX_PCR_PENDING {
@@ -3695,6 +3882,7 @@ impl<'o> Indexer<'o> {
                     videos: Vec::new(),
                     programs: Vec::new(),
                     declared: false,
+                    announced: false,
                 });
                 t.programs.push(prog.number);
                 t.videos
@@ -3708,8 +3896,11 @@ impl<'o> Indexer<'o> {
                 .iter()
                 .filter_map(|&(p, v)| Some((p, v?)))
                 .collect();
+            follow_pcr_pids(&mut sh.pcr_pids, &structure, offset);
             sh.declarations.follow(&structure, offset);
-            sh.descriptors.follow(&structure, offset);
+            sh.descriptors.follow(&structure, offset, |s| s.video);
+            sh.timing_descriptors
+                .follow(&structure, offset, |s| s.timing);
             sh.structure = structure.clone();
             sh.generations.structure += 1;
         }
@@ -3875,11 +4066,13 @@ impl<'o> Indexer<'o> {
             .map(|v| (v.pid, self.store().committed_frames(u32::from(v.pid))))
             .collect();
         let epochs = self.epochs.take_delta();
+        let mut losses = self.losses.take();
         let rate = self.clock.median_rate_bps();
         let outgoing = self.publish_in_memory(batches, |sh| {
             release(sh, &committed);
             sh.progress.bytes_done = done;
             sh.epochs.apply(epochs);
+            sh.losses.append(&mut losses);
             sh.ts_rate_bps = rate;
         })?;
         self.send(outgoing)?;
@@ -4392,7 +4585,12 @@ fn index_pass(
                         index: *index,
                         raw: **raw,
                     }),
-                    ScanEvent::BadAdaptation { .. } | ScanEvent::Resync { .. } => held.clear(),
+                    ScanEvent::BadAdaptation { .. } => held.clear(),
+                    ScanEvent::Resync { resumed, index, .. } => {
+                        held.clear();
+                        ix.losses
+                            .note(None, index.saturating_sub(1), *index, *resumed);
+                    }
                 }
                 if observed {
                     obs.event(&ev);
@@ -4781,6 +4979,48 @@ mod tests {
         assert!(h.dropped(PID, end, end));
     }
 
+    /// Descripteurs de timing : suivis à part, un changement n'en fait pas un des descripteurs vidéo.
+    #[test]
+    fn timing_descriptors_follow_apart() {
+        use ma_core::descriptors::StdDescriptor;
+        const PID: u16 = 0x100;
+        let std = |leak_valid| TimingDescriptors {
+            std: Some(StdDescriptor { leak_valid }),
+            ..TimingDescriptors::default()
+        };
+        let table = |timing| TsStructure {
+            format: PacketFormat::Ts188,
+            ts_id: None,
+            has_cat: false,
+            programs: vec![crate::Program {
+                number: 1,
+                pmt_pid: 0x1000,
+                pcr_pid: None,
+                service: None,
+                streams: vec![EsInfo {
+                    pid: PID,
+                    stream_type: 2,
+                    kind: crate::StreamKind::Video(Some(Codec::Mpeg2)),
+                    carries_pcr: false,
+                    analysed: true,
+                    id3: false,
+                    video: VideoDescriptors::default(),
+                    timing,
+                }],
+            }],
+        };
+        let mut video = DescriptorHistory::default();
+        let mut timing = DescriptorHistory::default();
+        for (at, d) in [(100, std(true)), (300, std(false))] {
+            video.follow(&table(d), at, |s| s.video);
+            timing.follow(&table(d), at, |s| s.timing);
+        }
+        assert_eq!(video.only(PID, 0, 400), Some(VideoDescriptors::default()));
+        assert_eq!(timing.only(PID, 0, 400), None);
+        assert_eq!(timing.only(PID, 0, 299), Some(std(true)));
+        assert_eq!(timing.only(PID, 300, 400), Some(std(false)));
+    }
+
     fn unit(bytes: &[u8]) -> Vec<u8> {
         let mut v = vec![0, 0, 1];
         v.extend_from_slice(bytes);
@@ -4913,11 +5153,34 @@ mod tests {
 
     #[test]
     fn au_info_is_compact() {
-        assert!(size_of::<AuInfo>() <= 96, "{}", size_of::<AuInfo>());
-        // Entrée stockée (AuInfo + FrameEntry compactés) : sous 96 octets aussi.
+        // Rendu à la demande, jamais gardé par image : seule l'entrée stockée compte.
+        assert!(size_of::<AuInfo>() <= 104, "{}", size_of::<AuInfo>());
+        // Entrée stockée (AuInfo + FrameEntry compactés) : sous 96 octets.
         assert!(size_of::<Record>() <= 96, "{}", size_of::<Record>());
-        // Tailles citées par 07 §6.5 (croissance de l'index avec la durée).
-        assert_eq!(size_of::<Record>(), 80);
+        // Entrée en attente de publication (07 §6.5 : 80 octets avant M8f).
+        assert_eq!(size_of::<Record>(), 88);
+    }
+
+    /// En-tête PES réparti sur deux paquets : l'AU est ancrée au 1er, son dernier octet est dans le
+    /// 2e ou le 3e.
+    #[test]
+    fn packet_span_with_a_split_pes_header() {
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        let short = au(1, 3)[..120].to_vec();
+        ts.pes(PID, 3600, &short, 5);
+        ts.pes(PID, 7200, &au(1, 3)[..300], 5);
+        ts.pes(PID, 10800, &short, 184);
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        let e = all(&idx, PID);
+        // (paquets jusqu'au dernier octet, écart des positions de début et de fin).
+        let got: Vec<(u32, u64)> = e
+            .iter()
+            .map(|(_, a)| (a.packet_span, a.end.packet_offset - a.start.packet_offset))
+            .collect();
+        assert_eq!(got, [(1, 0), (2, 2 * 188), (0, 0)]);
     }
 
     #[test]
@@ -4946,6 +5209,8 @@ mod tests {
         let e = all(&idx, PID);
         let fields: Vec<u8> = e.iter().map(|(_, a)| a.fields).collect();
         assert_eq!(fields, [2, 1, 2, 1, 1, 2]);
+        let shown: Vec<u8> = e.iter().map(|(_, a)| a.display_fields).collect();
+        assert_eq!(shown, [2, 2, 2, 1, 2, 2]);
         let pts: Vec<i64> = e.iter().map(|(f, _)| f.pts).collect();
         assert_eq!(pts, [3600, 7200, 10800, 14400, 18000, 21600]);
         let closed = RapKind::Intra { closed_gop: true };
@@ -5110,9 +5375,11 @@ mod tests {
                 skip: 100,
             },
             packet_index: i,
+            last_packet: i,
             pes_packet: i * 188,
             pts,
             dts: None,
+            stamps: StampFlags::NONE,
             random_access: None,
             loss: None,
             meta,
@@ -5778,6 +6045,7 @@ mod tests {
             size: u32::MAX,
             pres_idx: 3,
             pres_span: 9,
+            packet_span: u32::MAX - 1,
             start_skip: 4,
             end_skip: u16::MAX,
             flags: FLAG_DTS | FLAG_DAMAGED | FLAG_STARTS_PES,
@@ -5787,6 +6055,8 @@ mod tests {
             picture: PictureType::B,
             rap: RapTag::None,
             leading: Leading::Decodable,
+            stamps: StampFlags::DTS.with(StampFlags::FORBIDDEN),
+            display_fields: 6,
         };
         let raps = [
             RapTag::None,
@@ -5816,6 +6086,8 @@ mod tests {
         }
         let au = base.au();
         assert!(!au.captions && au.damaged && !au.pts_estimated);
+        assert_eq!((au.stamps, au.display_fields), (base.stamps, 6));
+        assert_eq!(au.packet_span, u32::MAX - 1);
         assert_eq!(
             (au.random_access, au.ends),
             (Some(false), AuEnds::default())
@@ -5843,7 +6115,9 @@ mod tests {
         let mut row = Vec::new();
         base.to_bytes(&mut row);
         assert_eq!(Record::from_bytes(&row[..RECORD_BYTES - 1]), None);
-        for at in [RECORD_BYTES - 3, RECORD_BYTES - 2, RECORD_BYTES - 1] {
+        // Ligne d'un schéma antérieur (79 octets).
+        assert_eq!(Record::from_bytes(&row[..79]), None);
+        for at in [RECORD_BYTES - 5, RECORD_BYTES - 4, RECORD_BYTES - 3] {
             let mut bad = row.clone();
             bad[at] = 0xEE;
             assert_eq!(Record::from_bytes(&bad), None, "octet {at}");

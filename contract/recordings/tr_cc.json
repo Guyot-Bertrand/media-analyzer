@@ -21,6 +21,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -51,6 +52,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -110,6 +112,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -150,12 +153,11 @@
             {
               "error": null,
               "job": 2,
-              "kind": "transport",
+              "kind": "timing",
               "priority": "background",
               "progress": 1.0,
               "runs": [
-                {"kind": "tr101290", "run": 1},
-                {"kind": "bitrate", "run": 2}
+                {"kind": "timing", "run": 1}
               ],
               "session": 1,
               "state": "done",
@@ -164,11 +166,25 @@
             {
               "error": null,
               "job": 3,
+              "kind": "transport",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "tr101290", "run": 2},
+                {"kind": "bitrate", "run": 3}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
+            },
+            {
+              "error": null,
+              "job": 4,
               "kind": "syntax_check",
               "priority": "background",
               "progress": 1.0,
               "runs": [
-                {"kind": "syntax", "run": 3}
+                {"kind": "syntax", "run": 4}
               ],
               "session": 1,
               "state": "done",
@@ -188,21 +204,31 @@
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+              "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
               "kind": "tr101290"
             },
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+              "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "bitrate", "run": 3, "state": "complete"},
               "kind": "bitrate"
             },
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
+              "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 4, "kind": "syntax", "run": 4, "state": "complete"},
               "kind": "syntax"
-            }
+            },
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "timing", "run": 1, "state": "complete"},
+              "kind": "timing"
+            },
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "on_demand"}
+          ],
+          "timings": [
+            {"job": 2, "video": 256}
           ],
           "videos": [
             {
@@ -7634,6 +7660,343 @@
       }
     },
     {
+      "method": "timing_view",
+      "request": {"opened": true, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "audio": [
+            {"compared": true, "track": 257}
+          ],
+          "breaks": [
+            {
+              "at": 55080000,
+              "cadence": {"den": 1, "num": 25, "ppm": null, "source": "recognised", "varies": false},
+              "cause": "loss",
+              "first_idx": 51
+            },
+            {
+              "at": 163080000,
+              "cadence": {"den": 1, "num": 25, "ppm": null, "source": "recognised", "varies": false},
+              "cause": "loss",
+              "first_idx": 151
+            },
+            {
+              "at": 217080000,
+              "cadence": {"den": 1, "num": 25, "ppm": null, "source": "recognised", "varies": false},
+              "cause": "loss",
+              "first_idx": 201
+            },
+            {
+              "at": 325080000,
+              "cadence": {"den": 1, "num": 25, "ppm": null, "source": "recognised", "varies": false},
+              "cause": "loss",
+              "first_idx": 301
+            }
+          ],
+          "buffers": {"type": "done"},
+          "curves": [
+            {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
+            {
+              "available": true,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "cadence",
+              "max": null,
+              "reason": null,
+              "unit": "ticks"
+            },
+            {
+              "available": true,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "av",
+              "max": null,
+              "reason": null,
+              "unit": "ticks"
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "tb", "max": 512, "reason": null, "unit": "bytes"},
+            {"available": true, "cadence": null, "estimated": false, "id": "mb", "max": 8000, "reason": null, "unit": "bytes"},
+            {"available": true, "cadence": null, "estimated": false, "id": "eb", "max": 1500000, "reason": null, "unit": "bytes"},
+            {
+              "available": false,
+              "cadence": null,
+              "cpb": {"index": 0, "vcl": false},
+              "estimated": false,
+              "id": "cpb",
+              "max": null,
+              "reason": "no_hrd",
+              "unit": "bytes"
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "dpb", "max": 4, "reason": null, "unit": "pictures"}
+          ],
+          "duration": 540000000,
+          "episodes": [],
+          "episodes_total": 0,
+          "rules": {"buffer": true, "threshold_ms": 40, "timing": true},
+          "stale": false,
+          "timing": {"type": "done"},
+          "unjudged": [
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-late", "why": "damaged"},
+            {"count": 4, "edge": false, "exempt": false, "partial": true, "rule": "buf-late", "why": "loss"},
+            {"count": 17, "edge": false, "exempt": false, "partial": true, "rule": "tim-av-drift", "why": "damaged"},
+            {"count": 125, "edge": false, "exempt": false, "partial": true, "rule": "tim-av-drift", "why": "loss"},
+            {"count": 17, "edge": false, "exempt": false, "partial": true, "rule": "tim-cadence-drift", "why": "damaged"},
+            {"count": 124, "edge": false, "exempt": false, "partial": true, "rule": "tim-cadence-drift", "why": "loss"},
+            {"count": 17, "edge": false, "exempt": false, "partial": true, "rule": "tim-cadence-step", "why": "damaged"},
+            {"count": 124, "edge": false, "exempt": false, "partial": true, "rule": "tim-cadence-step", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-dts-not-increasing", "why": "damaged"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-dts-not-increasing", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-dts-redundant", "why": "damaged"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-dts-redundant", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-dts-without-pts", "why": "damaged"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-dts-without-pts", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "damaged"},
+            {"count": 4, "edge": false, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-pts-before-dts", "why": "damaged"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "tim-pts-before-dts", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-au-too-large", "why": "damaged"},
+            {"count": 99, "edge": false, "exempt": false, "partial": true, "rule": "buf-au-too-large", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-delay", "why": "damaged"},
+            {"count": 99, "edge": false, "exempt": false, "partial": true, "rule": "buf-delay", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-dpb-overflow", "why": "damaged"},
+            {"count": 96, "edge": false, "exempt": false, "partial": true, "rule": "buf-dpb-overflow", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-eb-underflow", "why": "damaged"},
+            {"count": 99, "edge": false, "exempt": false, "partial": true, "rule": "buf-eb-underflow", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-mb-overflow", "why": "damaged"},
+            {"count": 99, "edge": false, "exempt": false, "partial": true, "rule": "buf-mb-overflow", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-tb-not-empty", "why": "damaged"},
+            {"count": 99, "edge": false, "exempt": false, "partial": true, "rule": "buf-tb-not-empty", "why": "loss"},
+            {"count": 1, "edge": false, "exempt": false, "partial": true, "rule": "buf-tb-overflow", "why": "damaged"},
+            {"count": 99, "edge": false, "exempt": false, "partial": true, "rule": "buf-tb-overflow", "why": "loss"}
+          ],
+          "verdict": "not_applicable",
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "timing_series",
+      "request": {
+        "query": {
+          "audio": null,
+          "curves": ["margin", "cadence", "av"],
+          "from": 0,
+          "points": 60,
+          "to": 540000000,
+          "video": 256
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "complete_to": null,
+          "from": 0,
+          "series": [
+            {
+              "curve": "margin",
+              "points": [
+                {"idx": 0, "max": 18689832, "min": 18311184, "t": 0},
+                {"idx": 8, "max": 18658512, "min": 18532800, "t": 8100000},
+                {"idx": 15, "max": 18620928, "min": 18457632, "t": 16200000},
+                {"idx": 25, "max": 18604296, "min": 18215496, "t": 27000000},
+                {"idx": 33, "max": 18585504, "min": 18426960, "t": 35100000},
+                {"idx": 40, "max": 18559584, "min": 18331488, "t": 43200000},
+                {"broken": true, "idx": 50, "max": 18549216, "min": 18069048, "t": 54000000},
+                {"idx": null, "max": null, "min": null, "t": 55080000},
+                {"idx": 58, "max": 18560016, "min": 18361728, "t": 62100000},
+                {"idx": 65, "max": 18545112, "min": 18317016, "t": 70200000},
+                {"idx": 75, "max": 18544896, "min": 18013968, "t": 81000000},
+                {"idx": 83, "max": 18507312, "min": 18326952, "t": 89100000},
+                {"idx": 90, "max": 18532152, "min": 18319824, "t": 97200000},
+                {"idx": 100, "max": 18571032, "min": 18070560, "t": 108000000},
+                {"idx": 108, "max": 18552240, "min": 18414000, "t": 116100000},
+                {"idx": 115, "max": 18578592, "min": 18379440, "t": 124200000},
+                {"idx": 125, "max": 18566712, "min": 18056088, "t": 135000000},
+                {"idx": 133, "max": 18554184, "min": 18369072, "t": 143100000},
+                {"idx": 140, "max": 18564120, "min": 18334512, "t": 151200000},
+                {"broken": true, "idx": 150, "max": 18536688, "min": 17929944, "t": 162000000},
+                {"idx": null, "max": null, "min": null, "t": 163080000},
+                {"idx": 158, "max": 18542736, "min": 18303840, "t": 170100000},
+                {"idx": 165, "max": 18534096, "min": 18367776, "t": 178200000},
+                {"idx": 175, "max": 18547920, "min": 17996688, "t": 189000000},
+                {"idx": 183, "max": 18508824, "min": 18329976, "t": 197100000},
+                {"idx": 190, "max": 18546840, "min": 18333000, "t": 205200000},
+                {"broken": true, "idx": 200, "max": 18563904, "min": 18053280, "t": 216000000},
+                {"idx": null, "max": null, "min": null, "t": 217080000},
+                {"idx": 208, "max": 18564552, "min": 18427176, "t": 224100000},
+                {"idx": 215, "max": 18581616, "min": 18362160, "t": 232200000},
+                {"idx": 225, "max": 18539280, "min": 18038808, "t": 243000000},
+                {"idx": 233, "max": 18539928, "min": 18372096, "t": 251100000},
+                {"idx": 240, "max": 18548352, "min": 18388296, "t": 259200000},
+                {"idx": 250, "max": 18565416, "min": 18024336, "t": 270000000},
+                {"idx": 258, "max": 18535608, "min": 18367776, "t": 278100000},
+                {"idx": 265, "max": 18542520, "min": 18292608, "t": 286200000},
+                {"idx": 275, "max": 18530640, "min": 18020016, "t": 297000000},
+                {"idx": 283, "max": 18511848, "min": 18333000, "t": 305100000},
+                {"idx": 290, "max": 18539712, "min": 18349200, "t": 313200000},
+                {"broken": true, "idx": 301, "max": 18566928, "min": 18395208, "t": 324000000},
+                {"idx": null, "max": null, "min": null, "t": 325080000},
+                {"idx": 308, "max": 18548136, "min": 18409896, "t": 332100000},
+                {"idx": 315, "max": 18544032, "min": 18395640, "t": 340200000},
+                {"idx": 325, "max": 18562608, "min": 18051984, "t": 351000000},
+                {"idx": 333, "max": 18553968, "min": 18395424, "t": 359100000},
+                {"idx": 340, "max": 18549864, "min": 18320256, "t": 367200000},
+                {"idx": 350, "max": 18537984, "min": 17986752, "t": 378000000},
+                {"idx": 358, "max": 18548784, "min": 18340344, "t": 386100000},
+                {"idx": 365, "max": 18532368, "min": 18305784, "t": 394200000},
+                {"idx": 375, "max": 18523512, "min": 17962128, "t": 405000000},
+                {"idx": 383, "max": 18493704, "min": 18295416, "t": 413100000},
+                {"idx": 390, "max": 18520920, "min": 18298440, "t": 421200000},
+                {"idx": 400, "max": 18569952, "min": 18069480, "t": 432000000},
+                {"idx": 408, "max": 18551160, "min": 18433224, "t": 440100000},
+                {"idx": 415, "max": 18577512, "min": 18368208, "t": 448200000},
+                {"idx": 425, "max": 18555480, "min": 18055008, "t": 459000000},
+                {"idx": 433, "max": 18545976, "min": 18388296, "t": 467100000},
+                {"idx": 440, "max": 18552888, "min": 18323280, "t": 475200000},
+                {"idx": 450, "max": 18530856, "min": 17949168, "t": 486000000},
+                {"idx": 458, "max": 18541656, "min": 18323064, "t": 494100000},
+                {"idx": 465, "max": 18538416, "min": 18359568, "t": 502200000},
+                {"idx": 475, "max": 18546840, "min": 18005760, "t": 513000000},
+                {"idx": 483, "max": 18497592, "min": 18318744, "t": 521100000},
+                {"idx": 490, "max": 18554400, "min": 18342072, "t": 529200000}
+              ],
+              "stats": {"max": 18689832, "max_step": -595080, "min": 17949168, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "cadence",
+              "points": [
+                {"idx": 0, "max": 0, "min": 0, "t": 0},
+                {"idx": 8, "max": 0, "min": 0, "t": 8100000},
+                {"idx": 15, "max": 0, "min": 0, "t": 16200000},
+                {"idx": 25, "max": 0, "min": 0, "t": 27000000},
+                {"idx": 33, "max": 0, "min": 0, "t": 35100000},
+                {"idx": null, "max": null, "min": null, "t": 55080000},
+                {"idx": 69, "max": 0, "min": 0, "t": 70200000},
+                {"idx": 75, "max": 0, "min": 0, "t": 81000000},
+                {"idx": 83, "max": 0, "min": 0, "t": 89100000},
+                {"idx": 90, "max": 0, "min": 0, "t": 97200000},
+                {"idx": 100, "max": 0, "min": 0, "t": 108000000},
+                {"idx": 108, "max": 0, "min": 0, "t": 116100000},
+                {"idx": 115, "max": 0, "min": 0, "t": 124200000},
+                {"idx": 125, "max": 0, "min": 0, "t": 135000000},
+                {"idx": 133, "max": 0, "min": 0, "t": 143100000},
+                {"idx": null, "max": null, "min": null, "t": 163080000},
+                {"idx": 169, "max": 0, "min": 0, "t": 178200000},
+                {"idx": 175, "max": 0, "min": 0, "t": 189000000},
+                {"idx": 183, "max": 0, "min": 0, "t": 197100000},
+                {"idx": null, "max": null, "min": null, "t": 217080000},
+                {"idx": 219, "max": 0, "min": 0, "t": 232200000},
+                {"idx": 225, "max": 0, "min": 0, "t": 243000000},
+                {"idx": 233, "max": 0, "min": 0, "t": 251100000},
+                {"idx": 240, "max": 0, "min": 0, "t": 259200000},
+                {"idx": 250, "max": 0, "min": 0, "t": 270000000},
+                {"idx": 258, "max": 0, "min": 0, "t": 278100000},
+                {"idx": 265, "max": 0, "min": 0, "t": 286200000},
+                {"idx": 275, "max": 0, "min": 0, "t": 297000000},
+                {"idx": 283, "max": 0, "min": 0, "t": 305100000},
+                {"idx": null, "max": null, "min": null, "t": 325080000},
+                {"idx": 319, "max": 0, "min": 0, "t": 340200000},
+                {"idx": 325, "max": 0, "min": 0, "t": 351000000},
+                {"idx": 333, "max": 0, "min": 0, "t": 359100000},
+                {"idx": 340, "max": 0, "min": 0, "t": 367200000},
+                {"idx": 350, "max": 0, "min": 0, "t": 378000000},
+                {"idx": 358, "max": 0, "min": 0, "t": 386100000},
+                {"idx": 365, "max": 0, "min": 0, "t": 394200000},
+                {"idx": 375, "max": 0, "min": 0, "t": 405000000},
+                {"idx": 383, "max": 0, "min": 0, "t": 413100000},
+                {"idx": 390, "max": 0, "min": 0, "t": 421200000},
+                {"idx": 400, "max": 0, "min": 0, "t": 432000000},
+                {"idx": 408, "max": 0, "min": 0, "t": 440100000},
+                {"idx": 415, "max": 0, "min": 0, "t": 448200000},
+                {"idx": 425, "max": 0, "min": 0, "t": 459000000},
+                {"idx": 433, "max": 0, "min": 0, "t": 467100000},
+                {"idx": 440, "max": 0, "min": 0, "t": 475200000},
+                {"idx": 450, "max": 0, "min": 0, "t": 486000000},
+                {"idx": 458, "max": 0, "min": 0, "t": 494100000},
+                {"idx": 465, "max": 0, "min": 0, "t": 502200000},
+                {"idx": 475, "max": 0, "min": 0, "t": 513000000},
+                {"idx": 483, "max": 0, "min": 0, "t": 521100000},
+                {"idx": 490, "max": 0, "min": 0, "t": 529200000}
+              ],
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "av",
+              "points": [
+                {"idx": 0, "max": 0, "min": 0, "t": 0},
+                {"idx": 8, "max": 0, "min": 0, "t": 8100000},
+                {"idx": 15, "max": 0, "min": 0, "t": 16200000},
+                {"idx": 25, "max": 0, "min": 0, "t": 27000000},
+                {"idx": 33, "max": 0, "min": 0, "t": 35100000},
+                {"idx": null, "max": null, "min": null, "t": 55080000},
+                {"idx": 69, "max": 0, "min": 0, "t": 70200000},
+                {"idx": 75, "max": 0, "min": 0, "t": 81000000},
+                {"idx": 83, "max": 0, "min": 0, "t": 89100000},
+                {"idx": 90, "max": 0, "min": 0, "t": 97200000},
+                {"idx": 100, "max": 0, "min": 0, "t": 108000000},
+                {"idx": 108, "max": 0, "min": 0, "t": 116100000},
+                {"idx": 115, "max": 0, "min": 0, "t": 124200000},
+                {"idx": 125, "max": 0, "min": 0, "t": 135000000},
+                {"idx": 133, "max": 0, "min": 0, "t": 143100000},
+                {"idx": null, "max": null, "min": null, "t": 163080000},
+                {"idx": 169, "max": 0, "min": 0, "t": 178200000},
+                {"idx": 175, "max": 0, "min": 0, "t": 189000000},
+                {"idx": 183, "max": 0, "min": 0, "t": 197100000},
+                {"idx": null, "max": null, "min": null, "t": 217080000},
+                {"idx": 219, "max": 0, "min": 0, "t": 232200000},
+                {"idx": 225, "max": 0, "min": 0, "t": 243000000},
+                {"idx": 233, "max": 0, "min": 0, "t": 251100000},
+                {"idx": 240, "max": 0, "min": 0, "t": 259200000},
+                {"idx": 250, "max": 0, "min": 0, "t": 270000000},
+                {"idx": 258, "max": 0, "min": 0, "t": 278100000},
+                {"idx": 265, "max": 0, "min": 0, "t": 286200000},
+                {"idx": 275, "max": 0, "min": 0, "t": 297000000},
+                {"idx": 283, "max": 0, "min": 0, "t": 305100000},
+                {"idx": null, "max": null, "min": null, "t": 325080000},
+                {"idx": 319, "max": 0, "min": 0, "t": 340200000},
+                {"idx": 325, "max": 0, "min": 0, "t": 351000000},
+                {"idx": 333, "max": 0, "min": 0, "t": 359100000},
+                {"idx": 340, "max": 0, "min": 0, "t": 367200000},
+                {"idx": 350, "max": 0, "min": 0, "t": 378000000},
+                {"idx": 358, "max": 0, "min": 0, "t": 386100000},
+                {"idx": 365, "max": 0, "min": 0, "t": 394200000},
+                {"idx": 375, "max": 0, "min": 0, "t": 405000000},
+                {"idx": 383, "max": 0, "min": 0, "t": 413100000},
+                {"idx": 390, "max": 0, "min": 0, "t": 421200000},
+                {"idx": 400, "max": 0, "min": 0, "t": 432000000},
+                {"idx": 408, "max": 0, "min": 0, "t": 440100000},
+                {"idx": 415, "max": 0, "min": 0, "t": 448200000},
+                {"idx": 425, "max": 0, "min": 0, "t": 459000000},
+                {"idx": 433, "max": 0, "min": 0, "t": 467100000},
+                {"idx": 440, "max": 0, "min": 0, "t": 475200000},
+                {"idx": 450, "max": 0, "min": 0, "t": 486000000},
+                {"idx": 458, "max": 0, "min": 0, "t": 494100000},
+                {"idx": 465, "max": 0, "min": 0, "t": 502200000},
+                {"idx": 475, "max": 0, "min": 0, "t": 513000000},
+                {"idx": 483, "max": 0, "min": 0, "t": 521100000},
+                {"idx": 490, "max": 0, "min": 0, "t": 529200000}
+              ],
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
+            }
+          ],
+          "to": 540000000
+        }
+      }
+    },
+    {
+      "method": "timing_picture",
+      "request": {"decode_idx": 0, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"arrival_first": null, "arrival_last": 19488816, "at": 0, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18311184, "margin_reason": null, "pes": 940, "pts": 39960000, "size": 9640, "video": 256}
+      }
+    },
+    {
       "method": "alignment",
       "request": {"pres_idx": 0, "session": 1, "video": 256},
       "response": {
@@ -7674,7 +8037,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
           "indicators": [
             {"first": null, "indicator": "1.1", "last": null, "priority": "p1", "state": "correct", "total": 0},
             {"first": null, "indicator": "1.2", "last": null, "priority": "p1", "state": "correct", "total": 0},
@@ -7804,7 +8167,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
           "buckets": [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
           "indicator": "1.4",
           "offset_from": 0,
@@ -7821,7 +8184,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "bitrate", "run": 3, "state": "complete"},
           "mux_bps": 4000000.0,
           "pids": [
             {"max_bps": 16544.0, "mean_bps": 15984.99061913696, "min_bps": 15040.0, "packets": 213, "pid": 0, "share": 0.00399624765478424},
@@ -7853,7 +8216,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "bitrate", "run": 3, "state": "complete"},
           "points": [
             {
               "bps": [
@@ -9631,7 +9994,7 @@
               "packet": 5403,
               "pid": 257,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 8,
               "severity": "error",
               "sub_family": "p1",
@@ -9656,7 +10019,7 @@
               "packet": 16060,
               "pid": 257,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 9,
               "severity": "error",
               "sub_family": "p1",
@@ -9685,7 +10048,7 @@
               "packet": 21361,
               "pid": 257,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 10,
               "severity": "error",
               "sub_family": "p1",
@@ -9714,7 +10077,7 @@
               "packet": 21362,
               "pid": 257,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 11,
               "severity": "error",
               "sub_family": "p1",
@@ -9743,7 +10106,7 @@
               "packet": 21378,
               "pid": 257,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 12,
               "severity": "error",
               "sub_family": "p1",
@@ -9772,15 +10135,244 @@
               "packet": 31922,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 13,
               "severity": "error",
               "sub_family": "p1",
               "tr_priority": "p1"
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "damaged"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 300, "pres_idx": 300, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 6000960,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 14,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 1000348,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 15,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 51, "pres_idx": 53, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 1020464,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 16,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 150, "pres_idx": 150, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 3001044,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 17,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 151, "pres_idx": 153, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 3020032,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 18,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 200, "pres_idx": 200, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 4000076,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 19,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 201, "pres_idx": 203, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 4020380,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 20,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 301, "pres_idx": 303, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 6020136,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 21,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-no-hrd",
+                "params": []
+              },
+              "family": "video",
+              "frame": null,
+              "hint": "buf-no-hrd-hint",
+              "indicator": null,
+              "offset": null,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 22,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
             }
           ],
-          "runs": [0, 1, 2, 3],
-          "total": 14
+          "runs": [0, 1, 2, 3, 4, 5],
+          "total": 23
         }
       }
     },
@@ -9802,9 +10394,9 @@
         "type": "ready",
         "value": {
           "errors": 6,
-          "infos": 0,
+          "infos": 9,
           "muted": 0,
-          "runs": [0, 1, 2, 3],
+          "runs": [0, 1, 2, 3, 4, 5],
           "warnings": 8
         }
       }
@@ -9832,9 +10424,11 @@
             {"family": "transport", "first_seq": 7, "id": "ts-cc-gap", "pid": 256, "severity": "warning", "stored": 1, "total": 1},
             {"family": "tr101290", "first_seq": 8, "id": "tr-cc-error", "pid": 257, "severity": "error", "stored": 4, "total": 4},
             {"family": "tr101290", "first_seq": 9, "id": "tr-cc-duplicate", "pid": 257, "severity": "error", "stored": 1, "total": 1},
-            {"family": "tr101290", "first_seq": 13, "id": "tr-cc-error", "pid": 256, "severity": "error", "stored": 1, "total": 1}
+            {"family": "tr101290", "first_seq": 13, "id": "tr-cc-error", "pid": 256, "severity": "error", "stored": 1, "total": 1},
+            {"family": "video", "first_seq": 14, "id": "buf-unjudged", "pid": 256, "severity": "info", "stored": 8, "total": 8},
+            {"family": "video", "first_seq": 22, "id": "buf-no-hrd", "pid": 256, "severity": "info", "stored": 1, "total": 1}
           ],
-          "runs": [0, 1, 2, 3],
+          "runs": [0, 1, 2, 3, 4, 5],
           "truncated": false
         }
       }
@@ -9859,7 +10453,7 @@
       },
       "response": {
         "session": 1,
-        "value": {"job": 4}
+        "value": {"job": 5}
       }
     },
     {
@@ -9875,7 +10469,7 @@
       },
       "response": {
         "session": 1,
-        "value": {"job": 5}
+        "value": {"job": 6}
       }
     },
     {
@@ -9890,7 +10484,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
           "pid": 256,
           "rows": [
             {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 4000000, "pcrs": 39, "pid": 256, "slice": 0},
@@ -9988,11 +10582,37 @@
               "packet": 5403,
               "pid": 257,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 8,
               "severity": "error",
               "sub_family": "p1",
               "tr_priority": "p1"
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-unjudged",
+                "params": [
+                  [
+                    "reason",
+                    {"type": "text", "value": "loss"}
+                  ]
+                ]
+              },
+              "family": "video",
+              "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "hint": "buf-unjudged-hint",
+              "indicator": null,
+              "offset": 1000348,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 15,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
             }
           ],
           "video": 256
@@ -10110,11 +10730,11 @@
         "limit": 5,
         "session": 1
       },
-      "response": {"job": 6, "session": 1, "type": "deferred"}
+      "response": {"job": 7, "session": 1, "type": "deferred"}
     },
     {
       "method": "job_result",
-      "request": {"job": 6, "session": 1},
+      "request": {"job": 7, "session": 1},
       "response": {
         "session": 1,
         "value": {
@@ -10284,8 +10904,8 @@
                 "tr_priority": null
               }
             ],
-            "runs": [0, 1, 2, 3],
-            "total": 14
+            "runs": [0, 1, 2, 3, 4, 5],
+            "total": 23
           }
         }
       }
@@ -10310,12 +10930,12 @@
       },
       "response": {
         "session": 1,
-        "value": {"job": 7}
+        "value": {"job": 8}
       }
     },
     {
       "method": "cancel_job",
-      "request": {"job": 7, "session": 1},
+      "request": {"job": 8, "session": 1},
       "response": null
     },
     {
@@ -10332,6 +10952,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -10361,6 +10982,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -10391,6 +11013,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -10451,9 +11074,9 @@
     {
       "counts": {
         "errors": 6,
-        "infos": 0,
+        "infos": 9,
         "muted": 0,
-        "runs": [0, 1, 2, 3],
+        "runs": [0, 1, 2, 3, 4, 5],
         "warnings": 8
       },
       "session": 1,
@@ -10478,12 +11101,11 @@
       "job": {
         "error": null,
         "job": 2,
-        "kind": "transport",
+        "kind": "timing",
         "priority": "background",
         "progress": 1.0,
         "runs": [
-          {"kind": "tr101290", "run": 1},
-          {"kind": "bitrate", "run": 2}
+          {"kind": "timing", "run": 1}
         ],
         "session": 1,
         "state": "done",
@@ -10495,11 +11117,12 @@
       "job": {
         "error": null,
         "job": 3,
-        "kind": "syntax_check",
+        "kind": "transport",
         "priority": "background",
         "progress": 1.0,
         "runs": [
-          {"kind": "syntax", "run": 3}
+          {"kind": "tr101290", "run": 2},
+          {"kind": "bitrate", "run": 3}
         ],
         "session": 1,
         "state": "done",
@@ -10511,10 +11134,28 @@
       "job": {
         "error": null,
         "job": 4,
-        "kind": "export",
+        "kind": "syntax_check",
         "priority": "background",
         "progress": 1.0,
-        "runs": [],
+        "runs": [
+          {"kind": "syntax", "run": 4}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 9,
+        "kind": "buffers",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "buffers", "run": 5}
+        ],
         "session": 1,
         "state": "done",
         "step": null
@@ -10538,7 +11179,21 @@
     {
       "job": {
         "error": null,
-        "job": 7,
+        "job": 6,
+        "kind": "export",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 8,
         "kind": "export",
         "priority": "background",
         "progress": 0.0,

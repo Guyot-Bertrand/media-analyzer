@@ -38,11 +38,13 @@ use super::methods::{
     DownloadCancelRequest, DownloadDashPlanRequest, DownloadInfoRequest, DownloadPlanRequest,
     DownloadStartRequest,
 };
+use super::methods::{TimingPictureRequest, TimingSeriesRequest, TimingViewRequest};
 use super::methods::{VideoSequencesRequest, VideoSheetRequest};
 use super::settings::{
     ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, DEFAULT_BITRATE_TOLERANCE_PCT,
-    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB, DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES,
-    JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S, READ_TIMEOUT_MS, RETRIES,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_DRIFT_THRESHOLD_MS, DEFAULT_MAX_SIZE_MIB,
+    DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES, DRIFT_THRESHOLD_MS, JUMP_GOPS, MAX_SIZE_MIB,
+    MEAN_RATE_WINDOW_S, READ_TIMEOUT_MS, RETRIES,
 };
 use super::{
     API_VERSION, ActiveParamView, AlignRuleName, AlignStatusName, Alignment, Analyses,
@@ -63,7 +65,7 @@ use super::{
     ScanName, SeqInfoView, SeqStats, SeriesPointView, Session, SessionId, SessionState, Settings,
     Severity, SliceAreaView, SliceGridView, SliceShapeName, StartedAnalyses, StreamAnalysisName,
     StreamKindName, Structure, StructureNode, SummaryRow, SyntaxFrame, SyntaxNodeView, Theme,
-    Thumbnails, TileGridView, TimeKindName, TimecodeView, TrDashboard, TrHistogram,
+    Thumbnails, TileGridView, TimeKindName, TimecodeView, TimingJob, TrDashboard, TrHistogram,
     TrIndicatorCode, TrPriority, TrSettings, TrackKindName, TrackUnitsView, TreeEnd, UiSettings,
     UnitKindName, UnitTreeView, UnitView, UnsupportedReason, VideoFrames, VideoInfo, VideoSettings,
     ViewExport, ViewRect,
@@ -78,6 +80,13 @@ use super::{
     SegmentDetail, SegmentMarkName, SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName,
     SegmentTally, SegmentUnit, SegmentUnitKind, SegmentView, SetSummary, VariantSummaryRow,
     VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
+};
+use super::{
+    Assumptions, AudioChoice, BreakCauseName, BreakView, BuffersLaunch, BuffersRulesView,
+    CadenceSourceName, CadenceView, CpbTest, CurveInfo, CurveName, CurveUnit, EpisodeGroup,
+    EpisodeView, NoSlope, PictureMark, PictureTiming, Series, SeriesPoint, SeriesQuery,
+    SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingSettings, TimingUnjudged,
+    TimingView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -271,6 +280,32 @@ pub const TYPES: &[TypeEntry] = contract_types![
     VideoSequenceView,
     VideoSequences,
     VideoSheet,
+    // Ajouts M8f : timing.
+    AudioChoice,
+    Assumptions,
+    BreakCauseName,
+    BreakView,
+    BuffersRulesView,
+    CpbTest,
+    EpisodeGroup,
+    PictureMark,
+    CadenceSourceName,
+    CadenceView,
+    CurveInfo,
+    CurveName,
+    CurveUnit,
+    EpisodeView,
+    PictureTiming,
+    Series,
+    SeriesPoint,
+    SeriesQuery,
+    SeriesStats,
+    NoSlope,
+    TimingReason,
+    TimingRulesView,
+    TimingSeries,
+    TimingUnjudged,
+    TimingView,
     PtsOrderName,
     AudioCodecName,
     TrackKindName,
@@ -287,6 +322,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     AnalysisWait,
     Analyses,
     StartedAnalyses,
+    TimingJob,
     TrIndicatorCode,
     TrPriority,
     IndicatorStateName,
@@ -334,6 +370,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     // Ajout M8c : contrôles MP4.
     Mp4Settings,
     ConformanceSettings,
+    BuffersLaunch,
+    TimingSettings,
     OttFormatName,
     RenditionKindName,
     SegmentStateName,
@@ -448,6 +486,9 @@ pub const TYPES: &[TypeEntry] = contract_types![
     SeqStatsRequest,
     VideoSequencesRequest,
     VideoSheetRequest,
+    TimingViewRequest,
+    TimingSeriesRequest,
+    TimingPictureRequest,
     AlignmentRequest,
     StartAnalysisRequest,
     AnalysesRequest,
@@ -713,6 +754,26 @@ pub const BOUNDS: &[Bound] = &[
         name: "BITRATE_TOLERANCE_PCT_DEFAULT",
         value: DEFAULT_BITRATE_TOLERANCE_PCT as u64,
         doc: "Valeur de `mp4.bitrate_tolerance_pct` quand la section `mp4` est absente.",
+    },
+    Bound {
+        name: "DRIFT_THRESHOLD_MS_MAX",
+        value: *DRIFT_THRESHOLD_MS.end() as u64,
+        doc: "Valeur maximale de `timing.drift_threshold_ms` (ramenée à la borne ; 0 : règles de seuil coupées).",
+    },
+    Bound {
+        name: "DRIFT_THRESHOLD_MS_DEFAULT",
+        value: DEFAULT_DRIFT_THRESHOLD_MS as u64,
+        doc: "Valeur de `timing.drift_threshold_ms` quand la section `timing` est absente.",
+    },
+    Bound {
+        name: "MAX_CURVE_POINTS",
+        value: super::MAX_CURVE_POINTS as u64,
+        doc: "`points` maximal de `timing_series`.",
+    },
+    Bound {
+        name: "MAX_LISTED_EPISODES",
+        value: super::MAX_LISTED_EPISODES as u64,
+        doc: "Défauts listés au plus par `timing_view` ; `episodes_total` et `groups` les comptent tous.",
     },
     Bound {
         name: "MAX_BOX_PAGE",

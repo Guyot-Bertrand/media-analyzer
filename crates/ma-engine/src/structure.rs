@@ -326,6 +326,7 @@ pub(crate) fn read_on(media: &dyn MediaFile, lane: ReadLane) -> Result<Structure
                 .into_iter()
                 .filter_map(|k| store.current_run(k)),
         );
+        runs.extend(store.current_track_runs());
         MessageFilter {
             runs: ma_store::RunScope::Only(runs),
             ..MessageFilter::default()
@@ -595,6 +596,7 @@ mod tests {
             analysed: matches!(kind, StreamKind::Video(Some(_))),
             id3: false,
             video: ma_core::descriptors::VideoDescriptors::default(),
+            timing: ma_core::descriptors::TimingDescriptors::default(),
         }
     }
 

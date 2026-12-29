@@ -65,14 +65,14 @@ use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
     Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
-    BitrateStats, DecodeModeName, Event, ExportReport, ExportView, ExportedView, FormatChoice,
-    FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow,
-    GotoFrame, IndexInfo, JobId, JobKind, JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef,
-    NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts, ReportExport,
-    ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField, SeqStats,
-    Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
-    SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
-    ViewExport,
+    BitrateStats, DecodeModeName, Event, ExportFormat, ExportReport, ExportView, ExportedView,
+    FormatChoice, FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket,
+    FramesWindow, GotoFrame, IndexInfo, JobId, JobKind, JobResult, JobStep, Jobs, Lifecycle,
+    Locale, MsgRef, NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts,
+    ReportExport, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField,
+    SeqStats, Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
+    SyntaxFrame, Thumbnails, TimingJob, TrDashboard, TrHistogram, TrIndicatorCode,
+    UnsupportedReason, ViewExport,
 };
 use crate::api::{AnalysisRef, RunState, VideoSequences, VideoSheet};
 use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
@@ -83,6 +83,7 @@ use crate::api::{
     DashCopyChoiceView, DashCopyPlanView, DownloadDest, DownloadId, DownloadInfo, DownloadRequest,
     HlsCopyChoice, HlsCopyPlanView,
 };
+use crate::api::{PictureTiming, SeriesQuery, TimingSeries, TimingView};
 use crate::convert;
 use crate::download::{self, Downloads};
 use crate::events::{EventHub, EventReceiver};
@@ -109,6 +110,7 @@ use crate::settings::{SettingsStore, config_dir_from, normalize_extension};
 use crate::sheet;
 use crate::structure;
 use crate::syntax;
+use crate::timing;
 use crate::transport::{self, TRACK_SLICE};
 
 /// Horloge de la copie locale d'un direct : l'heure où elle a été faite.
@@ -316,6 +318,12 @@ pub(crate) struct Core {
     pub(crate) decode_mode: Option<DecodeModeHook>,
     /// Crochet de test : barrière du suivi des analyses (`TestHooks::tracking_stopped`).
     pub(crate) tracking_stopped: Option<TrackHook>,
+    /// `TestHooks::serial_analyses`.
+    pub(crate) serial_analyses: bool,
+    /// `TestHooks::timing_step`.
+    pub(crate) timing_step: Option<TrackHook>,
+    /// `TestHooks::buffers_step`.
+    pub(crate) buffers_step: Option<TrackHook>,
     /// Crochet de test : avant chaque reconstruction de la recherche (`TestHooks::search_rebuild`).
     pub(crate) search_rebuild: Option<RebuildHook>,
     /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
@@ -782,7 +790,7 @@ impl Core {
 
 /// Piste `video` décodable : une variante chiffrée (index sans AU lisibles) est refusée
 /// (`Unsupported { Encrypted }`, M8a).
-fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiError> {
+pub(crate) fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiError> {
     if media.source(video).is_none() && media.index_source(video).is_some() {
         return Err(convert::unsupported(
             crate::api::UnsupportedReason::Encrypted,
@@ -1583,6 +1591,9 @@ impl Engine {
             store_options: test.store_options,
             decode_mode: test.decode_mode,
             tracking_stopped: test.tracking_stopped,
+            serial_analyses: test.serial_analyses,
+            timing_step: test.timing_step,
+            buffers_step: test.buffers_step,
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
             offset_read: test.offset_read,
@@ -2836,10 +2847,11 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `UnknownJob` (tâche inconnue ou d'une autre session).
     pub fn cancel_job(&self, session: SessionId, job: JobId) -> Result<(), ApiError> {
-        self.open_session(session)?;
+        let s = self.open_session(session)?;
         if self.core.sched.job_session(job) != Some(session) {
             return Err(ApiError::UnknownJob { job });
         }
+        Core::buffers_stopped(&mut s.lock(), job);
         self.core.sched.cancel(job)
     }
 
@@ -2920,6 +2932,9 @@ impl Engine {
         let current = self.lock().session.clone();
         if let Some(session) = &current {
             self.core.tr_settings_changed(session);
+            self.core.timing_settings_changed(session);
+            // Le réglage de lancement peut demander la passe ; une règle changée, jamais.
+            self.core.auto_buffers(session);
             self.core.language_changed(session);
             // Sourdine du rapport : vaut tout de suite pour la base de la session ouverte.
             if let Some(media) = session.media() {
@@ -3018,7 +3033,14 @@ impl Engine {
             return Err(ApiError::SessionClosed { session });
         }
         d.video = Some(video);
+        // La passe des buffers de la précédente s'arrête.
+        self.core.leave_buffers(&mut d, video);
+        // Son timing, s'il part seul (pendant l'indexation : à sa fin).
+        if d.index_done {
+            self.core.auto_timing(&s, &mut d, &media);
+        }
         drop(d);
+        self.core.auto_buffers(&s);
         // Contrôlée juste après celle en cours (P1).
         if let Some(sa) = media.syntax_analysis() {
             sa.prefer(video);
@@ -3454,6 +3476,105 @@ impl Engine {
         reply
     }
 
+    /// Vue de l'onglet Timing de la piste `video` : état de l'analyse, courbes disponibles, ruptures, défauts
+    /// et verdict ; à relire quand sa tâche avance (`Event::Job`). Lance l'analyse de timing qui attendait, jamais
+    /// celle que l'utilisateur a arrêtée ; `opened` : l'onglet est ouvert, la passe des buffers de la vidéo
+    /// choisie de même (voir `buffers.rs`). Différable (créneau `"timing_view"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`, `Unsupported { NoVideo }` (format
+    /// sans analyse de timing), `Cancelled`, erreurs de la base.
+    pub fn timing_view(
+        &self,
+        session: SessionId,
+        video: u32,
+        opened: bool,
+    ) -> Result<Reply<TimingView>, ApiError> {
+        let reply = self.video_source(session, video).and_then(|(s, media, _)| {
+            self.core.timing_opened(&s, &media, video);
+            if opened {
+                self.core.buffers_opened(&s, &media, video);
+            }
+            let core = Arc::clone(&self.core);
+            self.core.sched.query_api(
+                session,
+                "timing_view",
+                |value| JobResult::TimingView { value },
+                JobResult::into_timing_view,
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    timing::view(&core, &s, media.as_ref(), video, &cancel)
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Courbes de timing sur une fenêtre de l'axe : points et chiffres clés, déjà pendant l'analyse
+    /// (`TimingSeries::complete_to`). Une autre piste audio que celle de l'analyse la relance. Différable
+    /// (créneau `"timing_series"`).
+    ///
+    /// # Errors
+    /// Celles de [`Engine::timing_view`] ; `InvalidRequest` (`points`, `curves`, `to`, `audio`).
+    pub fn timing_series(
+        &self,
+        session: SessionId,
+        query: SeriesQuery,
+    ) -> Result<Reply<TimingSeries>, ApiError> {
+        let reply = self
+            .video_source(session, query.video)
+            .and_then(|(s, media, _)| {
+                timing::check(&query)?;
+                self.core.timing_opened(&s, &media, query.video);
+                let core = Arc::clone(&self.core);
+                self.core.sched.query_api(
+                    session,
+                    "timing_series",
+                    |value| JobResult::TimingSeries { value },
+                    JobResult::into_timing_series,
+                    move |ctx| {
+                        let cancel = || ctx.cancel.is_cancelled();
+                        timing::series(&core, &s, &media, &query, &cancel)
+                    },
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Horodatages, arrivée et marge de l'image `decode_idx` de la piste `video`, lus dans l'index, sans
+    /// analyse. `eb_delay` : aussi son temps dans EB, d'après la passe des buffers, en relisant quelques secondes
+    /// du média. Différable (créneau `"timing_picture"`).
+    ///
+    /// # Errors
+    /// Celles de [`Engine::timing_view`] ; `UnknownFrame`, `NotReady { NotCommitted }` (indexation pas finie),
+    /// `NotReady { IndexIncomplete }` (indexation arrêtée).
+    pub fn timing_picture(
+        &self,
+        session: SessionId,
+        video: u32,
+        decode_idx: u32,
+        eb_delay: bool,
+    ) -> Result<Reply<PictureTiming>, ApiError> {
+        let reply = self.video_source(session, video).and_then(|(s, media, _)| {
+            let core = Arc::clone(&self.core);
+            self.core.sched.query_api(
+                session,
+                "timing_picture",
+                |value| JobResult::TimingPicture { value },
+                JobResult::into_timing_picture,
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    let of = (video, decode_idx);
+                    timing::picture(&core, &s, media.as_ref(), of, eb_delay, &cancel)
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
     /// Unités des autres pistes du programme rattachées à l'image `pres_idx` de la piste `video`
     /// (ES brut : aucune piste, `order == Decode`). Lit la base, donc différable (créneau
     /// `"alignment"`).
@@ -3551,7 +3672,8 @@ impl Engine {
         })
     }
 
-    /// État de chaque genre d'analyse (`Tr101290`, `Bitrate`, `Syntax`) : disponible pour ce
+    /// État de chaque genre d'analyse (`Tr101290`, `Bitrate`, `Syntax`, `Timing` et `Buffers` de la vidéo
+    /// choisie) : disponible pour ce
     /// format, dernière analyse lancée (état relevé par sa tâche, sans lire la base), décision de
     /// lancement automatique.
     ///
@@ -3564,6 +3686,7 @@ impl Engine {
             })?;
             let available = transport::available(media.as_ref());
             let videos = self.core.video_checks(&s, media.as_ref());
+            let buffers = self.core.buffers_start(media.as_ref());
             let d = s.lock();
             // Contrôle du manifeste (M8a) : seulement pour une session de manifeste, relevé
             // sur son état (jamais lancé par `start_analysis`).
@@ -3591,10 +3714,11 @@ impl Engine {
                 .iter()
                 .filter(|&&kind| kind != AnalysisKind::Manifest || manifest.is_some())
                 .map(|&kind| {
-                    let auto = if kind == AnalysisKind::Syntax {
-                        d.syntax_auto
-                    } else {
-                        d.auto
+                    let auto = match kind {
+                        AnalysisKind::Syntax => d.syntax_auto,
+                        AnalysisKind::Timing => d.timing_auto,
+                        AnalysisKind::Buffers => self.core.buffers_decision(&d, buffers),
+                        _ => d.auto,
                     };
                     let available = available.contains(&kind);
                     let current = if kind == AnalysisKind::Manifest {
@@ -3613,7 +3737,25 @@ impl Engine {
                     }
                 })
                 .collect();
-            Ok(Analyses { analyses, videos })
+            let mut timings: Vec<_> = (d.timings.iter())
+                .map(|(&video, l)| TimingJob {
+                    video,
+                    job: l.r.job,
+                })
+                .collect();
+            timings.sort_unstable_by_key(|t| t.video);
+            let buffers: Vec<_> = (d.buffers.iter())
+                .map(|(&video, l)| TimingJob {
+                    video,
+                    job: l.r.job,
+                })
+                .collect();
+            Ok(Analyses {
+                analyses,
+                videos,
+                timings: (!timings.is_empty()).then_some(timings),
+                buffers: (!buffers.is_empty()).then_some(buffers),
+            })
         });
         self.still_open(session)?;
         value.map(|value| Answer { session, value })
@@ -3650,6 +3792,8 @@ impl Engine {
                     file: s.path.to_string_lossy().into_owned(),
                     export: req,
                     locale,
+                    core: Arc::clone(&self.core),
+                    session: Arc::clone(&s),
                 };
                 let spec = JobSpec {
                     session,
@@ -3682,7 +3826,8 @@ impl Engine {
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "path" }`
     /// (chemin qui n'est pas absolu) ; arbre syntaxique et données d'image : `UnknownVideo`,
     /// `Unsupported { NoSyntax }` ; résumé TR 101 290 et débits : `Unsupported { NoTransport }`
-    /// (ES brut). La tâche, elle, finit `Failed` avec les erreurs de la lecture de la vue
+    /// (ES brut) ; onglet Timing : ceux de [`Engine::timing_series`], `NotReady { IndexIncomplete }` (indexation
+    /// arrêtée). La tâche, elle, finit `Failed` avec les erreurs de la lecture de la vue
     /// (`NotReady { NotCommitted }`, `UnknownFrame`, erreurs de la base, `Io`) ou de
     /// l'écriture (`Io { NotFound | AccessDenied | IsDirectory | Other }`).
     pub fn export_view(
@@ -3690,6 +3835,16 @@ impl Engine {
         session: SessionId,
         req: ViewExport,
     ) -> Result<Answer<ExportView>, ApiError> {
+        if let Some(what) = export::timing::What::of(&req.view) {
+            let job = Self::export_path(&req.path)
+                .and_then(|()| self.video_source(session, what.video))
+                .and_then(|(s, media, _)| self.submit_timing_export(&s, media, req, what));
+            self.still_open(session)?;
+            return job.map(|job| Answer {
+                session,
+                value: ExportView { job },
+            });
+        }
         let job = Self::export_path(&req.path)
             .and_then(|()| self.session_and_media(session))
             .and_then(|(s, media)| {
@@ -3727,6 +3882,72 @@ impl Engine {
             session,
             value: ExportView { job },
         })
+    }
+
+    /// Export de l'onglet Timing : il attend l'index ; un CSV, qui refait la passe des buffers, est une passe de
+    /// fichier de plus, donc après celle déjà demandée.
+    fn submit_timing_export(
+        &self,
+        s: &Arc<Session>,
+        media: Arc<dyn MediaFile>,
+        req: ViewExport,
+        what: export::timing::What,
+    ) -> Result<JobId, ApiError> {
+        let ta = timing::timing_of(media.as_ref())?;
+        if let Some(audio) = what.audio
+            && !ta
+                .audio_tracks(what.video)
+                .map_err(timing::db)?
+                .contains(&audio)
+        {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::Audio,
+            });
+        }
+        if what.from >= what.to {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::To,
+            });
+        }
+        let asked = self
+            .core
+            .buffers_now(s, media.as_ref(), what.video)
+            .launched
+            .is_some();
+        let locale = req
+            .lang
+            .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+        let file_pass = asked && req.format == ExportFormat::Csv;
+        let job = export::timing::TimingJob {
+            core: Arc::clone(&self.core),
+            session: Arc::clone(s),
+            file: s.path.to_string_lossy().into_owned(),
+            media,
+            path: req.path,
+            format: req.format,
+            locale,
+            what,
+        };
+        let hook = self.core.export_point.clone();
+        // Verrou tenu jusqu'à la soumission : l'admission des tâches retenues par l'index ne passe pas entre
+        // les deux.
+        let d = s.lock();
+        if d.index_cancelled || d.index_failed {
+            return Err(ApiError::NotReady {
+                reason: NotReadyReason::IndexIncomplete,
+            });
+        }
+        let spec = JobSpec {
+            session: s.id,
+            kind: JobKind::Export,
+            priority: Priority::Background,
+            file_pass,
+            replaces: None,
+            waits_for_index: !d.index_done,
+        };
+        Ok(self.core.sched.submit(spec, move |ctx| {
+            export::timing::run(ctx, &job, hook.as_ref())
+        }))
     }
 
     /// Source des données de la vue `view` (mêmes contrôles, en mémoire, que sa requête) ;
@@ -3772,6 +3993,8 @@ impl Engine {
                 let (_, snap) = self.transport_source(session, AnalysisKind::Bitrate)?;
                 ViewSource::Bitrates { snap, window_ms }
             }
+            // Il a sa propre tâche ([`Engine::submit_timing_export`]).
+            ExportedView::Timing { .. } => return Err(convert::internal()),
         })
     }
 

@@ -160,7 +160,7 @@ test("a manifest opens on Variantes; the wait keeps it; an analyzed variant adds
   // Variante prête : onglets de la vidéo, puis Segments, Manifeste et Variantes, au raccourci de leur rang ;
   // Variantes reste actif (l'analyse y a été lancée, Ruling 29) et le focus va à la ligne analysée.
   await e.finish(id);
-  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "segments", "manifest", "variants"]));
+  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "timing", "segments", "manifest", "variants"]));
   expect(document.getElementById("tab-variants")).toHaveAttribute("aria-selected", "true");
   expect(screen.queryByTestId("welcome")).toBeNull();
   await waitFor(() => {
@@ -169,10 +169,10 @@ test("a manifest opens on Variantes; the wait keeps it; an analyzed variant adds
     expect(focused?.dataset["variant"]).toBe("1");
   });
   expect(document.activeElement).toHaveAttribute("aria-current", "true");
-  expect(tooltipOf("segments")).toContain("Alt+5");
-  expect(tooltipOf("manifest")).toContain("Alt+6");
-  expect(tooltipOf("variants")).toContain("Alt+7");
-  fireEvent.keyDown(window, { key: "5", code: "Digit5", altKey: true });
+  expect(tooltipOf("segments")).toContain("Alt+6");
+  expect(tooltipOf("manifest")).toContain("Alt+7");
+  expect(tooltipOf("variants")).toContain("Alt+8");
+  fireEvent.keyDown(window, { key: "6", code: "Digit6", altKey: true });
   await screen.findByTestId("segments-view");
   expect(document.getElementById("tab-segments")).toHaveAttribute("aria-selected", "true");
 });
@@ -189,7 +189,7 @@ test("a local TS has neither Segments, Manifeste nor Variantes", async () => {
     transport.emit({ type: "session", session: 1, state: "ready", error: null });
     await Promise.resolve();
   });
-  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate"]));
+  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "timing"]));
   expect(screen.queryByTestId("variants-summary")).toBeNull();
   expect(screen.queryByTestId("segments-view")).toBeNull();
   expect(screen.queryByTestId("manifest-view")).toBeNull();

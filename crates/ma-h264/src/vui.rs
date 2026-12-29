@@ -99,6 +99,7 @@ fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitEr
     if nal || vcl {
         v.low_delay_hrd = Some(s.flag("low_delay_hrd_flag")?);
     }
+    v.hrd_known = true;
     v.pic_struct_present = s.flag("pic_struct_present_flag")?;
     if s.flag("bitstream_restriction_flag")? {
         s.flag("motion_vectors_over_pic_boundaries_flag")?;

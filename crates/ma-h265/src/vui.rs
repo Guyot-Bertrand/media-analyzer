@@ -7,7 +7,7 @@
 //! (`elemental_duration_in_tc_minus1`, lu plus loin) : [`crate::facts`] en tient compte, pas cette
 //! interprétation.
 
-use crate::{Hrd, Timing, Vui, labels, rules, sat8, sat32};
+use crate::{Hrd, Timing, Vui, labels, rules, sat8, sat16, sat32};
 use ma_bits::labels::{
     bit_rate, chroma_sample_loc, colour_primaries, cpb_size, matrix_coefficients,
     transfer_characteristics, video_format,
@@ -124,6 +124,7 @@ fn body<R: Recorder>(
             hrd(s, true, max_sub_minus1, v.hrd.insert(Hrd::default()))?;
         }
     }
+    v.hrd_known = true;
     if s.flag("bitstream_restriction_flag")? {
         s.flag("tiles_fixed_structure_flag")?;
         s.flag("motion_vectors_over_pic_boundaries_flag")?;
@@ -160,6 +161,7 @@ pub(crate) fn hrd<R: Recorder>(
             h.nal_rates.clear();
             h.vcl_rates.clear();
             let general = s.at(&[i]).flag("fixed_pic_rate_general_flag")?;
+            h.fixed_across = general;
             // fixed_pic_rate_within_cvs_flag vaut 1 quand fixed_pic_rate_general_flag vaut 1.
             let cvs = general || s.at(&[i]).flag("fixed_pic_rate_within_cvs_flag")?;
             let low_delay = if cvs {
@@ -171,6 +173,7 @@ pub(crate) fn hrd<R: Recorder>(
             } else {
                 s.at(&[i]).flag("low_delay_hrd_flag")?
             };
+            h.low_delay = low_delay;
             let cpb = if low_delay {
                 0
             } else {
@@ -211,7 +214,7 @@ fn common_info<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<()
     }
     h.sub_pic_params = s.flag("sub_pic_hrd_params_present_flag")?;
     if h.sub_pic_params {
-        s.u("tick_divisor_minus2", 8)?;
+        h.tick_divisor = sat16(s.u("tick_divisor_minus2", 8)? + 2);
         h.du_cpb_removal_delay_increment_length =
             sat8(s.u("du_cpb_removal_delay_increment_length_minus1", 5)? + 1);
         h.sub_pic_cpb_params_in_pic_timing_sei =

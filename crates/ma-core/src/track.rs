@@ -86,6 +86,28 @@ impl TrackKind {
     }
 }
 
+/// Durée exacte : `count / rate` secondes. TS : échantillons de la trame et leur fréquence ; MP4/MOV :
+/// durée de l'échantillon dans la timescale de la piste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Samples {
+    pub count: u32,
+    /// Jamais nul.
+    pub rate: u32,
+}
+
+impl Samples {
+    /// `count / rate` secondes, si `duration` (90 kHz) l'arrondit ; `None` si elle est exacte, ou si l'une
+    /// ou l'autre est inconnue (0).
+    ///
+    /// Un TS compte des centaines de milliers de trames, et presque toutes sont exactes (48 kHz) : ne
+    /// ranger que les autres garde l'index petit et rapide.
+    #[must_use]
+    pub fn rounded(count: u32, rate: u32, duration: Option<u32>) -> Option<Samples> {
+        let exact = u64::from(count) * 90_000 == u64::from(duration?) * u64::from(rate);
+        (count > 0 && rate > 0 && !exact).then_some(Samples { count, rate })
+    }
+}
+
 /// Unité horodatée d'une piste.
 ///
 /// Repère (spec M8-0 §6.1) : chaque piste a ses propres segments de PTS ([`TrackSegment`]) ;
@@ -110,8 +132,8 @@ impl TrackKind {
 /// MP4/MOV (D2, F4) : `pts33` toujours absent (aucun instant n'est ramené à 33 bits), instant
 /// brut dans `raw_time` et `time` toujours présent (`time_kind == Pts`).
 ///
-/// `Debug` : `raw_time` n'est écrit que s'il est présent (texte d'une unité de TS inchangé,
-/// empreintes des tests de garde).
+/// `Debug` : `raw_time` n'est écrit que s'il est présent, `samples` ne l'est jamais (texte d'une
+/// unité de TS inchangé, empreintes des tests de garde).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Unit {
     /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
@@ -131,6 +153,9 @@ pub struct Unit {
     pub raw_time: Option<i64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
+    /// Durée exacte d'une trame audio, à lire par [`Unit::exact_duration`]. TS : seulement si `duration`
+    /// l'arrondit ([`Samples::rounded`]). MP4/MOV : toujours, sa fréquence étant l'unité de `raw_time`.
+    pub samples: Option<Samples>,
     /// Instant dans le repère de sa piste ; `None` : sans instant.
     pub time: Option<i64>,
     /// Segment de sa piste ; `None` : sans instant.
@@ -140,6 +165,20 @@ pub struct Unit {
     pub damaged: bool,
 }
 
+impl Unit {
+    /// Durée exacte ; `None` : inconnue.
+    #[must_use]
+    pub fn exact_duration(&self) -> Option<Samples> {
+        let whole = |count| Samples {
+            count,
+            rate: 90_000,
+        };
+        self.samples
+            .or_else(|| self.duration.filter(|&d| d > 0).map(whole))
+    }
+}
+
+#[allow(clippy::missing_fields_in_debug, reason = "`samples` : voir le type")]
 impl std::fmt::Debug for Unit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut d = f.debug_struct("Unit");

@@ -71,6 +71,15 @@ impl SourceHealth {
         self.record(src.check_unchanged_until(stop))
     }
 
+    /// [`SourceHealth::revalidate_until`], une troncature comprise.
+    ///
+    /// # Errors
+    /// Celles de [`SourceHealth::revalidate_until`] ; `Truncated`.
+    pub fn intact_until(&self, src: &Source, stop: &AtomicBool) -> Result<(), IoError> {
+        self.revalidate_until(src, stop)?;
+        self.gate(NO_LIMIT)
+    }
+
     fn record(&self, checked: Result<(), IoError>) -> Result<(), IoError> {
         match checked {
             Err(IoError::Modified) => {
@@ -130,6 +139,7 @@ mod tests {
         let h = SourceHealth::new();
         let src = truncated(1000, 600);
         assert!(h.gate(1000).is_ok());
+        assert!(h.intact_until(&src, &AtomicBool::new(false)).is_err());
         assert!(h.revalidate(&src).is_ok());
         assert!(h.gate(600).is_ok());
         assert!(matches!(

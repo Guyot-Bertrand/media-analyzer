@@ -79,7 +79,9 @@ pub enum AnalysisWait {
     /// l'indexation l'ont été en entier et restent en cache : seuls ceux qui n'y sont plus sont
     /// redemandés.
     RemoteMedia,
-    /// Réglage `analysis.launch` : jamais lancée seule.
+    /// Réglage `analysis.launch` : jamais lancée seule. Pour les buffers, aussi le réglage
+    /// `timing.buffers = on_open`, le défaut : la passe part à l'ouverture de l'onglet Timing, sans qu'aucun
+    /// réglage n'ait changé.
     OnDemand,
     /// Pas de décodage matériel : elle ralentirait la navigation.
     SoftwareDecoding,
@@ -91,12 +93,15 @@ pub enum AnalysisWait {
     /// parti seul pour cette raison.
     NoRule,
     /// Ajout v1 (M8e) : l'indexation s'est arrêtée avant la fin ; aucun contrôle ne peut partir. Rendu par
-    /// la fiche seulement.
+    /// la fiche et par la vue de timing (`TimingView::timing_wait`).
     IndexIncomplete,
+    /// Ajout v1 (M8f) : la première image n'est pas décodée. Son mode de décodage dit si l'analyse du transport
+    /// part seule, et celle-ci passe avant les buffers. Rendu par la vue de timing (`TimingView::buffers_wait`).
+    DecodeMode,
 }
 
-/// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
-/// `Syntax`.
+/// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`, `Syntax`,
+/// `Manifest` (session OTT seulement), `Timing` et `Buffers` (de la vidéo choisie).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Analyses {
     pub analyses: Vec<AnalysisStatus>,
@@ -104,6 +109,22 @@ pub struct Analyses {
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub videos: Option<Vec<VideoCheck>>,
+    /// Ajout v1 (M8f) : dernière analyse de timing demandée pour chaque vidéo, choisie ou non ; absent sans
+    /// aucune. Lire `timing_view` d'une vidéo listée ne lance rien.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<Vec<TimingJob>>,
+    /// Ajout v1 (M8f) : de même, dernière passe des buffers demandée pour chaque vidéo.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffers: Option<Vec<TimingJob>>,
+}
+
+/// Analyse de timing, ou des buffers, demandée pour une vidéo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TimingJob {
+    pub video: u32,
+    pub job: JobId,
 }
 
 /// Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.

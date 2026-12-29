@@ -25,7 +25,7 @@ export function Group({
   const failureText = useFailureText();
   const failure = error === null ? null : failureText(error);
   return (
-    <section className="dp-group" data-testid={`data-group-${id}`} aria-label={t(titleId)}>
+    <section className={`dp-group dp-group-${id}`} data-testid={`data-group-${id}`} aria-label={t(titleId)}>
       <div className="dp-group-head">
         <span>{t(titleId)}</span>
         {soon && (

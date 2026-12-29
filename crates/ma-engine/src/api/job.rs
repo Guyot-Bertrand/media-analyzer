@@ -14,6 +14,7 @@ use super::{
 };
 use super::{BoxBytes, BoxDetail, BoxPage, Mp4Summary};
 use super::{BoxGroups, BoxLocation, BoxMap, BoxSearchPage, FragmentTimeline, Interleave};
+use super::{PictureTiming, TimingSeries, TimingView};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -34,6 +35,10 @@ pub enum JobKind {
     Export,
     SearchRebuild,
     Query,
+    /// Ajout v1 (M8f) : analyse de timing d'une vidéo, d'après l'index (ne lit pas le fichier).
+    Timing,
+    /// Ajout v1 (M8f) : passe des buffers d'une vidéo.
+    Buffers,
 }
 
 /// État d'une tâche.
@@ -69,6 +74,11 @@ pub enum AnalysisKind {
     /// Ajout v1 (M8a) : contrôle du manifeste OTT ouvert (tâche de fond rattachée au manifeste ;
     /// messages recopiés dans chaque session).
     Manifest,
+    /// Ajout v1 (M8f) : timing d'une vidéo ; `Engine::analyses` et `Engine::start_analysis` portent sur la
+    /// vidéo choisie.
+    Timing,
+    /// Ajout v1 (M8f) : buffers d'une vidéo.
+    Buffers,
 }
 
 /// Analyse enregistrée produite par une tâche.
@@ -186,6 +196,12 @@ pub enum JobResult {
     BoxGoto { value: Option<BoxLocation> },
     /// Ajout v1 (M8b) : réponse différée de `Engine::box_search`.
     BoxSearch { value: BoxSearchPage },
+    /// Ajout v1 (M8f) : réponse différée de `Engine::timing_view`.
+    TimingView { value: TimingView },
+    /// Ajout v1 (M8f) : réponse différée de `Engine::timing_series`.
+    TimingSeries { value: TimingSeries },
+    /// Ajout v1 (M8f) : réponse différée de `Engine::timing_picture`.
+    TimingPicture { value: PictureTiming },
 }
 
 /// `JobResult::into_<variante>` pour chaque variante qui porte une valeur.
@@ -247,6 +263,9 @@ into_variant! {
     into_box_groups => BoxGroups: BoxGroups,
     into_box_goto => BoxGoto: Option<BoxLocation>,
     into_box_search => BoxSearch: BoxSearchPage,
+    into_timing_view => TimingView: TimingView,
+    into_timing_series => TimingSeries: TimingSeries,
+    into_timing_picture => TimingPicture: PictureTiming,
 }
 
 #[cfg(test)]

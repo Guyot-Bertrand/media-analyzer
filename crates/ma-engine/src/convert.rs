@@ -801,6 +801,8 @@ pub(crate) fn analysis_kind(k: RunKind) -> AnalysisKind {
         RunKind::Bitrate => AnalysisKind::Bitrate,
         RunKind::Syntax => AnalysisKind::Syntax,
         RunKind::Manifest => AnalysisKind::Manifest,
+        RunKind::Timing => AnalysisKind::Timing,
+        RunKind::Buffers => AnalysisKind::Buffers,
     }
 }
 
@@ -811,6 +813,8 @@ pub(crate) fn run_kind(k: AnalysisKind) -> RunKind {
         AnalysisKind::Bitrate => RunKind::Bitrate,
         AnalysisKind::Syntax => RunKind::Syntax,
         AnalysisKind::Manifest => RunKind::Manifest,
+        AnalysisKind::Timing => RunKind::Timing,
+        AnalysisKind::Buffers => RunKind::Buffers,
     }
 }
 
@@ -1431,6 +1435,7 @@ mod tests {
             time_kind,
             pts33: Some(9),
             raw_time: None,
+            samples: None,
             duration: None,
             time: None,
             seg: None,

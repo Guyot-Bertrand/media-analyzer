@@ -4,11 +4,13 @@
 //! `export-report-filter` ou `export-report-filter-none`, `export-report-counts`), plus, pour un
 //! fichier qui a une heure d'arrivée (TS), `export-report-arrival` (« estimée d'après les PCR »,
 //! RPT.ARRIVAL.01), et une ligne par vidéo dont le contrôle de conformité n'est pas fini
-//! (`export-report-check`), une ligne vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
+//! (`export-report-check`), puis par contrôle de timing ou de buffers qui manque ou n'a pas tout jugé
+//! (`export-timing-*`), une ligne vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
 //! message : `Type⇥Famille⇥Sous-famille⇥Image⇥Position⇥Description`, `—` pour une image ou une
 //! position absente. L'image est son numéro dans l'ordre de présentation (celui de la
 //! navigation), `—` tant qu'elle n'est pas publiée. Un message dont le contrôle dépend de l'heure
-//! d'arrivée (estimée) le dit après sa description (`export-arrival-estimated`, RPT.ARRIVAL.01).
+//! d'arrivée (estimée) le dit après sa description (`export-arrival-estimated`, RPT.ARRIVAL.01) ; la piste de
+//! solution d'un message suit, annoncée comme telle (`export-hint`, RPT.HINT.01).
 //! Une ligne par message : les tabulations et
 //! sauts de ligne d'une description rendue (paramètre texte) deviennent des espaces.
 
@@ -21,10 +23,12 @@ use ma_open::ott::{OttManifest, RenditionKind};
 
 use crate::api::{
     AnalysisWait, ArrivalSource, FamilyName, Locale, ManifestRef, MsgRef, ParamValue, PassState,
-    PidFilter, ReportCounts, ReportFilter, ReportRow, Severity, VideoCheck,
+    PidFilter, ReportCounts, ReportFilter, ReportRow, Severity, TimingView, VideoCheck,
 };
 use crate::fluent::Renderer;
 use crate::messages;
+
+use super::timing::Said;
 
 /// Valeur absente (image, position).
 pub(crate) const ABSENT: &str = "—";
@@ -74,7 +78,7 @@ pub(crate) fn now_utc() -> String {
     iso8601_utc(secs)
 }
 
-fn severity_def(s: Severity) -> MsgDef {
+pub(crate) fn severity_def(s: Severity) -> MsgDef {
     match s {
         Severity::Error => messages::EXPORT_SEVERITY_ERROR,
         Severity::Warning => messages::EXPORT_SEVERITY_WARNING,
@@ -136,13 +140,38 @@ fn bandwidth_label(bits: u64, lang: Locale) -> String {
     out
 }
 
+/// Instant de l'axe : `HH:MM:SS.mmm`, tronqué.
+pub(crate) fn iso_clock(ticks: i64) -> String {
+    let ms = ticks.max(0) / (ma_core::TICKS_PER_SECOND / 1_000);
+    let (s, ms) = (ms / 1_000, ms % 1_000);
+    format!(
+        "{:02}:{:02}:{:02}.{ms:03}",
+        s / 3_600,
+        s % 3_600 / 60,
+        s % 60
+    )
+}
+
+/// Vidéo entre parenthèses, avec l'espace d'avant : par son PID en TS, ailleurs par sa piste.
+pub(crate) fn video_name(r: &Renderer, video: u32, ts: bool) -> String {
+    let (scope, video) = if ts {
+        ("pid", format!("0x{video:04X}"))
+    } else {
+        ("track", video.to_string())
+    };
+    r.render(&MsgRef::with(
+        messages::EXPORT_TIMING_VIDEO,
+        vec![("scope", text(scope)), ("video", text(&video))],
+    ))
+}
+
 /// Une ligne : tabulations et sauts de ligne remplacés par des espaces.
 pub(crate) fn one_line(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
 /// Raison d'une absence de contrôle.
-fn off(wait: Option<AnalysisWait>) -> &'static str {
+pub(crate) fn off(wait: Option<AnalysisWait>) -> &'static str {
     match wait {
         Some(AnalysisWait::RemoteMedia) => "remote_media",
         Some(AnalysisWait::OnDemand) => "on_demand",
@@ -150,6 +179,7 @@ fn off(wait: Option<AnalysisWait>) -> &'static str {
         Some(AnalysisWait::ConformanceOff) => "conformance_off",
         Some(AnalysisWait::NoRule) => "no_rule",
         Some(AnalysisWait::IndexIncomplete) => "index_incomplete",
+        Some(AnalysisWait::DecodeMode) => "decode_mode",
         None => "off",
     }
 }
@@ -196,6 +226,16 @@ impl TextExport {
             ))
         };
         self.checks = checks.iter().filter_map(line).collect();
+        self
+    }
+
+    /// Avec les lignes des contrôles de timing et de buffers de `views`, une vue par vidéo.
+    pub fn with_timings(mut self, views: &[TimingView], ts: bool) -> TextExport {
+        let lines = views
+            .iter()
+            .flat_map(|v| Said::new(&self.renderer, v.video, views.len() > 1, ts).lines(v, false));
+        let lines: Vec<_> = lines.collect();
+        self.checks.extend(lines);
         self
     }
 
@@ -388,6 +428,15 @@ impl TextExport {
             description.push(' ');
             description.push_str(&self.plain(messages::EXPORT_ARRIVAL_ESTIMATED));
         }
+        // À part du message : une piste n'est pas un diagnostic (RPT.HINT.01).
+        if let Some(id) = &r.hint {
+            let hint = self.renderer.render(&MsgRef {
+                id: id.clone(),
+                params: Vec::new(),
+            });
+            description.push(' ');
+            description.push_str(&self.with(messages::EXPORT_HINT, vec![("hint", text(&hint))]));
+        }
         let _ = writeln!(
             out,
             "{}\t{}\t{}\t{frame}\t{offset}\t{}",
@@ -416,6 +465,7 @@ mod tests {
 
     fn row() -> ReportRow {
         ReportRow {
+            hint: None,
             seq: 1,
             run: 0,
             severity: Severity::Error,

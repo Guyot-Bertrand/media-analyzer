@@ -156,6 +156,14 @@ pub enum RequestField {
     Dash,
     /// Ajout v1 (M8e) : séquence inconnue de la vidéo (`video_sheet`).
     Sequence,
+    /// Ajout v1 (M8f) : piste audio qui n'est pas du programme de la vidéo (`timing_series`).
+    Audio,
+    /// Ajout v1 (M8f) : liste de courbes vide ou trop longue (`timing_series`).
+    Curves,
+    /// Ajout v1 (M8f) : nombre de points nul ou trop grand (`timing_series`).
+    Points,
+    /// Ajout v1 (M8f) : fenêtre qui finit avant de commencer (`timing_series`).
+    To,
 }
 
 impl RequestField {
@@ -183,6 +191,10 @@ impl RequestField {
             Self::Download => "download",
             Self::Dash => "dash",
             Self::Sequence => "sequence",
+            Self::Audio => "audio",
+            Self::Curves => "curves",
+            Self::Points => "points",
+            Self::To => "to",
         }
     }
 }

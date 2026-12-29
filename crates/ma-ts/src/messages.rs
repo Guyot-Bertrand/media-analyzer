@@ -63,7 +63,7 @@ pub(crate) const CC_GAP: MsgDef = MsgDef {
     params: &["pid", "expected", "got"],
 };
 /// Paquets brouillés (`transport_scrambling_control` non nul) : charge ignorée, une fois par PID.
-pub(crate) const SCRAMBLED: MsgDef = MsgDef {
+pub const SCRAMBLED: MsgDef = MsgDef {
     id: "ts-scrambled",
     params: &["pid"],
 };

@@ -150,6 +150,7 @@ fn json_round_trip_of_each_base_type() {
 #[test]
 fn arrival_source_is_said_for_rows_and_ts_roots() {
     let row = |arrival_source| ReportRow {
+        hint: None,
         seq: 3,
         run: 1,
         severity: Severity::Error,
@@ -484,7 +485,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 20] {
+fn every_request_field() -> [RequestField; 24] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -506,6 +507,10 @@ fn every_request_field() -> [RequestField; 20] {
         RequestField::Download,
         RequestField::Dash,
         RequestField::Sequence,
+        RequestField::Audio,
+        RequestField::Curves,
+        RequestField::Points,
+        RequestField::To,
     ];
     for field in all {
         match field {
@@ -528,7 +533,11 @@ fn every_request_field() -> [RequestField; 20] {
             | RequestField::Len
             | RequestField::Download
             | RequestField::Dash
-            | RequestField::Sequence => {}
+            | RequestField::Sequence
+            | RequestField::Audio
+            | RequestField::Curves
+            | RequestField::Points
+            | RequestField::To => {}
         }
     }
     all
@@ -789,6 +798,10 @@ fn example(request: &str, field: &str) -> serde_json::Value {
             "dest": "workspace",
         }),
         // Copie HLS (M8c, Tâche 9c) : `DownloadRequest.hls` reste facultatif (exemple ci-dessus).
+        // `audio` facultative.
+        "query" => serde_json::json!({
+            "video": 256, "curves": ["margin"], "from": 0, "to": 1, "points": 1,
+        }),
         "choice" if request == "DownloadDashPlanRequest" => {
             serde_json::json!({"reps": null, "audio": true, "text": false, "images": false})
         }
@@ -847,6 +860,9 @@ fn every_request_parser() -> Vec<(String, Parser)> {
         SeqStatsRequest,
         VideoSequencesRequest,
         VideoSheetRequest,
+        TimingViewRequest,
+        TimingSeriesRequest,
+        TimingPictureRequest,
         AlignmentRequest,
         StartAnalysisRequest,
         AnalysesRequest,
@@ -928,8 +944,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1), vingt et un depuis
     // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1), vingt-deux depuis
     // `ManifestTextRequest.original` (M8c, Tâche 9d), vingt-trois depuis
-    // `ComputedSegmentsRequest.rendition` (M8d, Tâche 16, tour 1).
-    assert_eq!(optional, 23, "champs facultatifs des requêtes");
+    // `ComputedSegmentsRequest.rendition` (M8d, Tâche 16, tour 1), vingt-cinq depuis
+    // `TimingViewRequest.opened` et `TimingPictureRequest.eb_delay` (M8f, Tâche 14).
+    assert_eq!(optional, 25, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -972,7 +989,8 @@ fn method_table_is_exact() {
         CancelJobRequest, JobResultRequest, SettingsRequest, SetSettingsRequest, StructureRequest,
         SelectVideoRequest, FramesWindowRequest, NavTargetsRequest, GotoFrameRequest,
         RequestFrameRequest, RequestThumbnailsRequest, WaitFrameRequest, DecodeModeRequest,
-        SyntaxFrameRequest, FrameDataRequest, SeqStatsRequest, VideoSequencesRequest, VideoSheetRequest, AlignmentRequest,
+        SyntaxFrameRequest, FrameDataRequest, SeqStatsRequest, VideoSequencesRequest, VideoSheetRequest,
+        TimingViewRequest, TimingSeriesRequest, TimingPictureRequest, AlignmentRequest,
         StartAnalysisRequest, AnalysesRequest, ReportPageRequest, ReportCountsRequest,
         ReportGroupsRequest, ReportOfFrameRequest, ReportTargetRequest, TrDashboardRequest,
         TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,
@@ -1024,7 +1042,7 @@ fn method_table_is_exact() {
 )]
 fn bounds_are_exported_with_their_values() {
     use ma_engine::api as box_api;
-    let expected: [(&str, u64); 41] = [
+    let expected: [(&str, u64); 45] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -1066,6 +1084,10 @@ fn bounds_are_exported_with_their_values() {
         ("BITRATE_TOLERANCE_PCT_MIN", 1),
         ("BITRATE_TOLERANCE_PCT_MAX", 100),
         ("BITRATE_TOLERANCE_PCT_DEFAULT", 10),
+        ("DRIFT_THRESHOLD_MS_MAX", 1000),
+        ("DRIFT_THRESHOLD_MS_DEFAULT", 40),
+        ("MAX_CURVE_POINTS", 4096),
+        ("MAX_LISTED_EPISODES", 2000),
         ("MAX_BOX_PAGE", u64::from(ma_engine::api::MAX_BOX_PAGE)),
         (
             "MAX_BOX_ENTRIES",

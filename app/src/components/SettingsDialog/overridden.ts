@@ -43,6 +43,11 @@ const LABELS: Record<string, string> = {
   "conformance.systems": "report-sub-video-systems-full",
   "conformance.dvb": "set-conf-dvb",
   "conformance.hdr": "report-sub-video-hdr",
+  timing: "set-sec-timing",
+  "timing.drift_threshold_ms": "set-timing-threshold",
+  "timing.buffers": "set-timing-launch",
+  "timing.timing": "report-sub-video-timing",
+  "timing.buffer": "report-sub-video-buffer",
   mp4: "set-sec-mp4",
   "mp4.bitrate_tolerance_pct": "set-mp4-bitrate-tol",
 };

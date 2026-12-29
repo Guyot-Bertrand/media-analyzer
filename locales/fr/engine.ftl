@@ -329,6 +329,7 @@ syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans seq
 syn-mpeg2-top-field = trame supérieure
 syn-mpeg2-bottom-field = trame inférieure
 syn-mpeg2-frame-picture = image entière
+syn-mpeg2-vbv-delay-none = aucun délai donné : buffer VBV rempli au débit maximal, jusqu'à être plein
 
 # Erreurs de l'API du moteur (ma-engine)
 api-no-session = Aucun fichier ouvert.
@@ -1035,7 +1036,10 @@ dash-segment-misaligned = Défaut d'alignement des segments : le segment { $seg
    *[false] {""}
 }{ $count ->
     [1] {""}
-   *[other] {" "}(même écart sur { $count } segments de suite)
+   *[other] {" "}({ $steady ->
+        [false] jusqu'à { $worst_ms } ms d'écart
+       *[true] même écart
+    } sur { $count } segments de suite)
 }.
 dash-segment-not-sap = Le segment { $segment } commence par { $measured ->
     [0] une image qui n'est pas un point d'accès
@@ -1255,6 +1259,10 @@ vid-level-hrd-cpb = Taille de tampon déclarée ({ $hrd ->
    *[other] { " " }en profil { $profile }
 } ({ $clause }).
 vid-level-mv = Le SPS annonce des vecteurs de mouvement verticaux jusqu'à { $value } échantillons (log2_max_mv_length_vertical), alors que le niveau { $level } les limite à { $limit }. Ce n'est qu'un majorant : le flux reste conforme si ses vecteurs réels, non mesurés ici, tiennent dans le niveau ({ $clause }).
+vid-level-coding = Niveau { $level } : { $field ->
+    [direct_8x8_inference_flag] direct_8x8_inference_flag vaut 0, alors que ce niveau exige 1 : le mode direct doit y prendre ses vecteurs par bloc de 8 × 8
+   *[frame_mbs_only_flag] codage entrelacé permis par le SPS (frame_mbs_only_flag vaut 0), alors que ce niveau n'admet que des images entières
+} ({ $clause }).
 vid-level-tiles = Niveau { $level } : { $value } { $what ->
     [rows] rangées
    *[columns] colonnes
@@ -1381,3 +1389,422 @@ vid-dvb-chroma-loc = { $reason ->
     }
    *[type] Position de la chroma de type { $top } (trame supérieure) et { $bottom } (trame inférieure) : DVB recommande le type { $advised }
 }. Le récepteur peut décaler légèrement les couleurs ({ $clause }, { $edition }).
+
+# Timing et buffers vidéo (ma-timing) ; `-hint` : piste de solution
+tim-margin-low = { $side ->
+    [late] Image arrivée trop tard : le dernier octet de l'image { $picture } (ordre de décodage, à partir de 0) arrive { $worst },{ $frac } ms après son instant de décodage (DTS, ou PTS si le DTS est absent), pour une marge voulue de { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } images sous ce seuil en { $duration } ms)
+    }. L'image peut être sautée ou figée.
+   *[early] Marge avant décodage faible : { $worst },{ $frac } ms au plus bas, à l'image { $picture } (ordre de décodage, à partir de 0), pour un seuil de { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } images en { $duration } ms)
+    }. Aucune norme ne fixe ce seuil, mais si la marge baisse encore, des images arriveront trop tard au décodeur.
+}
+tim-margin-low-hint = Le délai du multiplexeur est peut-être trop court, ou son débit trop juste pour cette vidéo. Si la marge baisse lentement, l'horloge de l'encodeur pourrait ne pas suivre celle du multiplexeur.
+tim-pts-before-dts = PTS inférieur au DTS : l'image { $picture } (ordre de décodage, à partir de 0) devrait s'afficher { $worst },{ $frac } ms avant d'être décodée{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur ne peut pas l'afficher à temps ({ $clause }).
+tim-pts-before-dts-hint = Le décalage entre DTS et PTS est peut-être trop petit pour les images B du flux. Il pourrait falloir l'augmenter dans l'encodeur ou le multiplexeur.
+tim-dts-not-increasing = DTS non croissant : à l'image { $picture } (ordre de décodage, à partir de 0), l'instant de décodage (DTS, ou PTS si le DTS est absent) { $change ->
+    [same] est le même que celui de l'image datée précédente
+   *[back] recule de { $worst },{ $frac } ms par rapport à l'image datée précédente
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur peut sauter des images ou se resynchroniser ({ $clause }).
+tim-dts-not-increasing-hint = Un raccord ou un redémarrage de l'encodeur n'est peut-être pas signalé comme une discontinuité. Si le flux a des images B et aucun DTS, le multiplexeur devrait sans doute écrire les DTS.
+tim-dts-without-pts = DTS annoncé sans PTS à l'image { $picture } (ordre de décodage, à partir de 0) : PTS_DTS_flags = 01, valeur interdite{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur peut ne pas savoir quand afficher l'image ({ $clause }).
+tim-dts-without-pts-hint = Le multiplexeur n'a peut-être pas reçu le PTS de l'image, ou l'en-tête PES pourrait avoir été abîmé avant le multiplexage.
+tim-dts-redundant = DTS présent à l'image { $picture } (ordre de décodage, à partir de 0) alors qu'il est égal au PTS{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Il ne doit être écrit que s'il en diffère ({ $clause }).
+tim-dts-redundant-hint = Le multiplexeur écrit peut-être toujours les deux horodatages. Un réglage pourrait suffire pour n'écrire que le PTS quand ils sont égaux. La lecture ne devrait pas en souffrir.
+tim-pts-missing = PTS absent { $place ->
+    [start] de la première image de la vidéo
+   *[break] de la première image après une discontinuité de décodage
+}, où il est obligatoire. Le décodeur peut ne pas savoir quand l'afficher ({ $clause }).
+tim-pts-missing-hint = Si le fichier est un extrait ou un montage, la coupe a peut-être été faite entre deux images datées. Sinon, le multiplexeur pourrait ne pas dater l'image qui suit un raccord.
+tim-cadence-drift = Écart à la cadence : l'image { $picture } (ordre de décodage, à partir de 0) s'affiche { $worst },{ $frac } ms trop { $side ->
+    [late] tard
+   *[early] tôt
+} par rapport à la cadence de référence, comptée depuis le début du tronçon (seuil : { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}.
+tim-cadence-drift-hint = Des images ont peut-être été répétées ou perdues avant l'encodage, ou l'horloge de la source pourrait différer un peu de la cadence annoncée. Une cadence variable non déclarée donnerait le même effet.
+tim-cadence-step = Saut de PTS : l'image { $picture } (ordre de décodage, à partir de 0) s'affiche { $worst },{ $frac } ms plus { $side ->
+    [late] tard
+   *[early] tôt
+} que la cadence ne le prévoit après l'image affichée juste avant{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}.
+tim-cadence-step-hint = Une image a peut-être été répétée ou perdue à cet endroit, à la capture, à l'encodage ou au montage. Un changement de cadence donnerait le même effet.
+tim-av-drift = Écart entre audio et vidéo : à l'image { $picture } (ordre de décodage, à partir de 0), l'audio a pris { $worst },{ $frac } ms { $side ->
+    [late] de retard
+   *[early] d'avance
+} sur la vidéo depuis le début du tronçon (seuil : { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Chaque piste est comparée à sa durée théorique : ce n'est pas la preuve d'un décalage audible.
+tim-av-drift-hint = L'audio et la vidéo ne suivent peut-être pas la même horloge, ou des images ou des trames audio pourraient manquer. Une écoute vers la fin du fichier pourrait le confirmer.
+buf-late = Image arrivée trop tard : le dernier octet de l'image { $picture } (ordre de décodage, à partir de 0) arrive { $worst },{ $frac } ms après son instant de décodage (DTS, ou PTS si le DTS est absent){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le buffer du décodeur (EB) n'a pas l'image entière à temps : elle peut être sautée ou figée ({ $clause }).
+buf-late-hint = Le délai du multiplexeur est peut-être trop court, ou le débit du transport insuffisant pendant une pointe de débit de la vidéo. Augmenter l'un ou l'autre, ou réduire les pointes à l'encodage, pourrait suffire. Si le retard commence à un saut d'horloge (PCR), même signalé, les horodatages (PTS et DTS) n'ont peut-être pas suivi ce saut : les recaler sur la nouvelle horloge.
+buf-tb-overflow = Débordement du buffer de transport (TB) : { $worst } octets pour { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le récepteur peut perdre des paquets de la vidéo ({ $clause }).
+buf-tb-overflow-hint = Les paquets de la vidéo sont peut-être envoyés en rafales. Le multiplexeur pourrait les répartir plus régulièrement.
+buf-mb-overflow = Débordement du buffer de multiplexage (MB) : { $worst } octets pour { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le récepteur peut perdre des données de la vidéo ({ $clause }).
+buf-mb-overflow-hint = La vidéo arrive peut-être trop en avance : quand le buffer suivant (EB) est plein, les données s'accumulent ici. Réduire le délai du multiplexeur ou lisser l'envoi pourrait suffire. Si le buffer de transport (TB) déborde sur les mêmes images, la cause est sans doute la même : des images envoyées d'un bloc.
+buf-eb-overflow = Débordement du buffer de la vidéo (EB) : { $worst } octets pour { $size }, avant le décodage de l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur peut perdre des données ({ $clause }).
+buf-eb-overflow-hint = Les délais déclarés dans la vidéo (HRD ou vbv_delay) ne correspondent peut-être pas aux DTS, ou l'encodeur pourrait dépasser la taille de buffer qu'il déclare.
+buf-eb-underflow = Image incomplète à son décodage : le dernier octet de l'image { $picture } (ordre de décodage, à partir de 0) est reçu à temps, mais entre dans le buffer de la vidéo (EB) { $worst },{ $frac } ms après l'instant de décodage{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. L'image peut être sautée ou figée ({ $clause }).
+buf-eb-underflow-hint = L'image arrive peut-être trop juste, encore retenue dans les buffers précédents : augmenter un peu le délai du multiplexeur, ou réduire les pointes de débit à l'encodage, pourrait suffire. Si le flux déclare ses délais (HRD ou vbv_delay), ils finissent peut-être après le DTS : c'est alors l'encodeur qu'il faudrait corriger.
+buf-mb-underflow = Données absentes du buffer de multiplexage (MB) : un octet de l'image { $picture } (ordre de décodage, à partir de 0) y arrive { $worst },{ $frac } ms après l'instant où le flux déclare qu'il en sort{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui suit les délais déclarés peut manquer de données ({ $clause }).
+buf-mb-underflow-hint = Le multiplexeur n'envoie peut-être pas la vidéo selon les délais qu'elle déclare (HRD ou vbv_delay). S'il ne les suit pas, il devrait sans doute annoncer la méthode par fuite dans le descripteur.
+buf-tb-not-empty = Buffer de transport (TB) jamais vide pendant { $worst },{ $frac } ms, jusqu'à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Il doit se vider au moins une fois par seconde ({ $clause }).
+buf-tb-not-empty-hint = Le débit de la vidéo dans le transport dépasse peut-être longtemps celui que permet le débit déclaré (HRD) ou le niveau. Baisser ce débit, ou déclarer un débit ou un niveau plus élevé, pourrait suffire.
+buf-mb-not-empty = Buffer de multiplexage (MB) jamais vide pendant { $worst },{ $frac } ms, jusqu'à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Il doit se vider au moins une fois par seconde ({ $clause }).
+buf-mb-not-empty-hint = La vidéo arrive peut-être trop en avance, et le buffer suivant (EB) reste plein. Réduire le délai du multiplexeur pourrait suffire.
+buf-delay = Séjour trop long dans les buffers : le premier octet de l'image { $picture } (ordre de décodage, à partir de 0) arrive { $worst },{ $frac } ms avant son décodage, pour { $limit } s au plus{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un récepteur peut manquer de mémoire ({ $clause }).
+buf-delay-hint = Le délai du multiplexeur est peut-être trop long, ou le débit de la vidéo très bas pour la taille de buffer utilisée. Réduire ce délai pourrait suffire.
+buf-au-too-large = Image plus grosse que le buffer de la vidéo (EB) : { $worst } octets pour { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Elle ne peut pas y tenir entière à son décodage ({ $clause }).
+buf-au-too-large-hint = L'encodeur ne limite peut-être pas la taille des images, ou la taille de buffer ou le niveau déclarés pourraient être trop petits pour ce flux.
+buf-cpb-overflow = CPB en débordement (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : { $worst } bits pour une taille déclarée de { $size }, juste avant le retrait de l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut perdre des données ({ $clause }).
+buf-cpb-overflow-hint = La taille ou le débit du HRD sont peut-être mal déclarés, ou le contrôle de débit de l'encodeur pourrait ne pas en tenir compte. Un remultiplexage qui retire des données de remplissage donnerait aussi ce type d'écart.
+buf-cpb-underflow = CPB en assèchement (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), le dernier bit arrive { $worst },{ $frac } ms après l'instant de retrait déclaré{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui suit ces instants n'a pas encore toute l'image ({ $clause }).
+buf-cpb-underflow-hint = L'image est peut-être trop grosse pour le débit déclaré, ou les délais des SEI pourraient ne plus correspondre au flux. Si des images peuvent être en retard par choix (faible délai), low_delay_hrd_flag devrait sans doute valoir 1.
+buf-cpb-initial-delay = Délai initial du CPB incohérent (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), initial_cpb_removal_delay est trop { $side ->
+    [short] court
+   *[long] long
+} de { $worst },{ $frac } ms pour ce que le flux a déjà transmis{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui démarre là ne retrouve pas les mêmes instants que s'il avait lu depuis le début ({ $clause }).
+buf-cpb-initial-delay-hint = Des données ont peut-être été ajoutées ou retirées après l'encodage sans recalcul des SEI, ou le débit réel pourrait différer du débit déclaré. À débit constant, vérifier les données de remplissage pourrait aider.
+buf-cpb-initial-range = Délai initial du CPB hors limites (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), initial_cpb_removal_delay { $kind ->
+    [zero] est nul, ce qui est interdit
+   *[long] vaut { $worst },{ $frac } ms, plus que les { $max },{ $max_frac } ms que le CPB contient au débit déclaré
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-range-hint = La taille de CPB déclarée est peut-être trop petite, ou le délai pourrait avoir été calculé pour un autre débit.
+buf-cpb-initial-alt-range = Délai initial alternatif du CPB hors limites (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), initial_alt_cpb_removal_delay { $kind ->
+    [zero] est nul, ce qui est interdit
+   *[long] vaut { $worst },{ $frac } ms, plus que les { $max },{ $max_frac } ms que le CPB contient au débit déclaré
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-alt-range-hint = La taille de CPB déclarée est peut-être trop petite, ou le délai pourrait avoir été calculé pour un autre débit.
+tim-hrd-dts = DTS en désaccord avec le HRD : à l'image { $picture } (ordre de décodage, à partir de 0), le DTS est { $found },{ $found_frac } s, alors que les SEI donnent { $expected },{ $expected_frac } s, soit { $worst },{ $frac } ms trop { $side ->
+    [early] tôt
+   *[late] tard
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Selon l'horloge suivie, un décodeur ne décode pas cette image au même instant ({ $clause }).
+tim-hrd-dts-hint = Le multiplexeur a peut-être recalculé les DTS sans tenir compte des SEI, ou des images pourraient avoir été retirées ou dupliquées après l'encodage.
+tim-hrd-pts = PTS en désaccord avec le HRD : à l'image { $picture } (ordre de décodage, à partir de 0), le PTS est { $found },{ $found_frac } s, alors que les SEI donnent { $expected },{ $expected_frac } s, soit { $worst },{ $frac } ms trop { $side ->
+    [early] tôt
+   *[late] tard
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Selon l'horloge suivie, un décodeur n'affiche pas cette image au même instant ({ $clause }).
+tim-hrd-pts-hint = Le délai de sortie de cette image (dpb_output_delay) est peut-être faux dans sa SEI, ou le multiplexeur pourrait avoir modifié son PTS.
+tim-hrd-output = Sortie irrégulière selon le HRD : la cadence est déclarée fixe, mais l'image { $picture } (ordre de décodage, à partir de 0) sort { $worst },{ $frac } ms trop { $side ->
+    [early] tôt
+   *[late] tard
+} après la précédente{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui suit ces instants peut saccader ({ $clause }).
+tim-hrd-output-hint = Le délai de sortie d'une image (dpb_output_delay) est peut-être faux, ou une image pourrait avoir été retirée après l'encodage. Si la cadence varie vraiment, elle ne devrait sans doute pas être déclarée fixe.
+buf-estimated-underflow = Buffer estimé vide trop tôt : à l'image { $picture } (ordre de décodage, à partir de 0), le dernier bit arriverait { $worst },{ $frac } ms après le décodage{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Estimation avec un débit de { $rate } bit/s et un buffer de { $size } bits, { $source ->
+    [declared] déclarés par le flux
+   *[level] valeurs par défaut du niveau, car le flux ne déclare pas de HRD NAL
+}.
+buf-estimated-underflow-hint = Ce n'est pas une erreur : le vrai débit d'entrée n'est pas connu. Une image ou une scène est peut-être trop grosse pour une diffusion à ce débit.
+buf-no-hrd = CPB déclaré sans objet : le flux ne déclare pas de HRD. Ce n'est pas une erreur.
+buf-no-hrd-hint = Pour une diffusion à débit constant ou contrôlé, activer le HRD dans l'encodeur (par exemple nal-hrd avec x264) pourrait permettre ce contrôle.
+buf-hrd-no-sei = CPB déclaré non simulé : le flux déclare un HRD, mais il manque au moins une des deux SEI qui en donnent les instants, buffering_period et pic_timing. La norme les demande toutes les deux dans le flux, sauf si elles sont transmises par un autre moyen ({ $clause }).
+buf-hrd-no-sei-hint = L'encodeur devrait sans doute écrire ces SEI, ou ne pas déclarer de HRD. Un outil de remultiplexage les a peut-être retirées.
+buf-dpb-overflow = Trop d'images à garder dans le DPB : { $worst } pour une taille de { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut perdre des images, ou les montrer trop tôt ({ $clause }).
+buf-dpb-overflow-hint = La taille du DPB (max_dec_frame_buffering ou sps_max_dec_pic_buffering_minus1), ou le niveau s'il la fixe, est peut-être trop petite pour ce flux. Des instants de sortie trop tardifs (dpb_output_delay ou PTS) donneraient aussi ce type d'écart.
+buf-vbv-overflow = VBV en débordement : { $worst } bits pour un buffer de { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut perdre des données ({ $clause }).
+buf-vbv-overflow-hint = Le contrôle de débit de l'encodeur ne tient peut-être pas compte de vbv_buffer_size, ou les vbv_delay pourraient être faux. Un remultiplexage qui retire du bourrage donnerait aussi ce type d'écart.
+buf-vbv-underflow = VBV en assèchement : à l'image { $picture } (ordre de décodage, à partir de 0), le dernier bit arrive { $worst },{ $frac } ms après le retrait{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut manquer cette image ({ $clause }).
+buf-vbv-underflow-hint = Une image ou une scène est peut-être trop grosse pour le débit et le buffer déclarés. Limiter la taille des images dans l'encodeur, ou augmenter vbv_buffer_size, pourrait suffire.
+buf-vbv-rate = Débit d'entrée du VBV trop élevé : les vbv_delay demandent { $worst } bit/s pour { $limit } bit/s déclarés, à partir de l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+} ({ $clause }).
+buf-vbv-rate-hint = Le débit de la séquence est peut-être sous-estimé, ou les vbv_delay n'ont pas été recalculés après une modification du flux. Un montage sans réencodage pourrait l'expliquer.
+buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-être les suivantes : { $reason ->
+    [backlog] trop de données en attente dans la simulation, repartie d'un buffer vide
+    [clock-break] l'horloge du programme recule ou saute à cet endroit. Les buffers repartent sans leur contenu d'avant, et le DPB ne juge plus rien jusqu'au point d'accès suivant
+    [no-schedule] le flux annonce des délais (HRD ou vbv_delay), mais ils manquent ou sont illisibles
+    [damaged] des données de l'image manquent
+    [before-buffering] le flux commence avant la première SEI buffering_period, qui fixe les instants du HRD
+    [buffering-late] la première SEI buffering_period, qui fixe les instants du HRD, vient plus de 10 s après le début, ou à un moment inconnu
+    [unknown-size] la taille exacte des images est inconnue dans ce conteneur (préfixes de longueur au lieu de codes de début), et le résultat en dépend
+    [hrd-delay] le délai de retrait (cpb_removal_delay) n'avance pas ou repart de 0, ou les valeurs du HRD sont démesurées
+    [decoding-unit] le HRD est déclaré par unité de décodage, et seul celui par image est simulé
+    [unknown-duration] la durée d'affichage de l'image précédente est inconnue (pic_struct réservé)
+    [loss] des paquets sont perdus, et les délais ne se suivent plus
+    [no-stamp] des images n'ont pas d'horodatage
+    [stream-edge] première ou dernières images du flux : celle qui les précède ou qui les suit est inconnue, et le résultat en dépend
+    [sequence-edge] une séquence commence ou finit à cette image, ou le contrôle reprend après une perte : l'image qui la précède ou qui la suit n'est pas connue, et le résultat en dépend
+    [unreadable] l'en-tête de l'image, ou les paramètres qu'il cite, manquent ou sont illisibles
+    [unknown-refs] l'image change le sort d'images de référence d'avant le début ou d'avant une perte, qu'on ne connaît pas
+    [mixed-delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres
+    [removal-late] en faible délai, une image est retirée du VBV plus tard que prévu, et les instants suivants ne sont plus sûrs
+    [unknown-fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr : l'image n'y est peut-être pas entière
+    [before-access] le flux commence avant le premier point d'accès : ces images ne peuvent pas être décodées seules
+    [access-late] le premier point d'accès vient plus de 10 s après le début du flux
+    [before-pcr] le premier PCR n'est pas encore arrivé : l'heure d'arrivée des paquets est inconnue
+    [after-last-pcr] le dernier PCR est passé : l'heure d'arrivée des paquets n'est plus qu'estimée
+    [pcr-absent] plus d'une seconde de flux n'a pas de PCR : l'heure d'arrivée des paquets est inconnue
+    [too-many-segments] l'horloge du programme a trop de ruptures : l'analyse ne date plus les paquets suivants
+    [unknown-byte] la fin de l'image n'est connue qu'au paquet près, et le résultat en dépend
+    [second-field] l'image est le second champ d'une paire, et son instant de décodage n'est pas déclaré
+    [picture-24h] le flux annonce des images de 24 heures, sans PTS : celle-ci en est peut-être une
+    [variable-rate] la cadence est variable et n'est pas déclarée
+    [unknown-rate] la cadence n'est pas déclarée, seulement mesurée
+    [low-delay] le flux est déclaré à faible délai : une image peut y arriver en retard
+    [trick-mode] le flux est en mode « trick » (avance ou retour rapide) : les règles normales ne s'appliquent pas
+    [level-limit] la limite de débit ou de buffer du niveau déclaré n'est pas utilisable
+    [nothing-declared] le débit ou la taille de buffer déclarés sont nuls
+    [rate-too-high] le débit déclaré dépasse dix fois celui du niveau : la valeur est sans doute fausse
+    [buffer-too-large] le buffer déclaré est plus grand que le maximum du niveau, et le modèle de la norme n'est alors pas défini
+    [unknown-schedule] le descripteur désigne un CPB (target_schedule_idx) que le flux ne déclare pas
+    [several-cpbs] le flux déclare plusieurs CPB, et rien ne dit lequel le transport suit
+    [no-clock] le HRD est déclaré sans son horloge (num_units_in_tick et time_scale) : ses délais n'ont pas de durée
+    [extreme] les valeurs du HRD sont démesurées, et ne se calculent pas exactement
+    [unknown-level] le niveau est absent ou inconnu, et la taille ou le débit qu'il fixe ne sont pas déclarés
+    [dpb-too-large] le DPB déclaré dépasse 16 images, le maximum de la norme
+    [no-rate] ni horodatages ni cadence déclarée : les images n'ont pas d'instant
+    [encrypted] la vidéo est chiffrée : ses en-têtes et ses délais sont illisibles
+    [unknown-profile] le profil n'a pas de limites de débit et de buffer connues de l'analyse
+    [mpeg1] la vidéo est en MPEG-1, dont le buffer n'est pas simulé
+    [maybe-still] l'image est peut-être une image fixe, qui a droit à 60 s dans les buffers, mais la PMT ne le déclare pas
+   *[other] raison inconnue
+}.
+buf-unjudged-hint = Le reste du flux est peut-être jugé normalement. Si la cause se répète, vérifier d'abord les horodatages et les pertes de paquets pourrait aider.
+
+# Export texte de l'onglet Timing, et contrôles de timing et de buffers pas finis (ma-engine)
+export-view-title-timing = Défauts de timing et de buffers{ $video } : { $file }
+export-timing-video = { $scope ->
+    [pid] {" "}(PID { $video })
+   *[track] {" "}(piste { $video })
+}
+export-timing-count = Défauts trouvés : { $count }
+export-timing-pass = { $pass ->
+    [timing] Analyse de timing
+   *[buffers] Contrôle des buffers
+}{ $video } : { $state ->
+    [remote_media] pas fait (contenu distant : il se lance à la demande)
+    [on_demand] pas fait (il se lance à la demande)
+    [index_incomplete] pas fait (l'indexation s'est arrêtée avant la fin)
+    [decode_mode] pas encore fait (attend la première image décodée)
+    [waiting] pas encore fait
+    [running] en cours à l'export ({ $percent } %)
+    [cancelled] interrompu à { $percent } %, défauts pas cherchés
+    [failed] en échec à { $percent } %, défauts pas cherchés
+   *[off] pas fait
+}
+export-timing-stale = Fichier réécrit depuis son ouverture{ $video } : les résultats de timing et de buffers ne valent plus. Le rouvrir pour l'analyser à nouveau.
+export-timing-rules = { $part ->
+    [timing] Règles de timing coupées dans les réglages{ $video }
+    [buffer] Règles de buffer coupées dans les réglages{ $video }
+    [threshold] Seuil de dérive à 0{ $video } : marge basse, écart à la cadence et écart audio/vidéo pas contrôlés
+   *[changed] Règles changées depuis le contrôle des buffers{ $video } : ses défauts sont ceux des anciennes règles
+}
+export-timing-missing = Pas mesuré{ $video } : { $curves } ({ $why })
+export-timing-curve = { $curve ->
+    [margin] marge avant décodage
+    [cadence] écart à la cadence
+    [av] écart audio/vidéo
+    [tb] TB
+    [mb] MB
+    [eb] EB
+    [cpb] CPB
+    [dpb] DPB
+    [vbv] VBV
+    [cpb_estimated] CPB estimé
+   *[other] autre courbe
+}
+export-timing-unjudged = { $part ->
+    [none] Pas jugé
+   *[some] Jugé en partie
+}{ $video } : { $rules }, { $count ->
+    [one] { $count } image non jugée
+   *[other] { $count } images non jugées
+} ({ $why })
+export-timing-rule = { $rule ->
+    [tim-margin-low] Marge avant décodage sous le seuil
+    [tim-pts-before-dts] Affichage prévu avant le décodage (PTS avant DTS)
+    [tim-dts-not-increasing] Instants de décodage (DTS) qui n'avancent pas
+    [tim-dts-without-pts] DTS écrit sans PTS
+    [tim-dts-redundant] DTS écrit alors qu'il est égal au PTS
+    [tim-pts-missing] PTS absent là où il est attendu
+    [tim-cadence-drift] Écart progressif à la cadence
+    [tim-cadence-step] Saut de PTS
+    [tim-av-drift] Écart audio/vidéo qui change
+    [buf-late] Image arrivée après son instant de décodage (DTS)
+    [buf-tb-overflow] Débordement du buffer de transport (TB)
+    [buf-mb-overflow] Débordement du buffer de multiplexage (MB)
+    [buf-eb-overflow] Débordement du buffer de la vidéo (EB)
+    [buf-eb-underflow] Image incomplète dans le buffer de la vidéo (EB) à son décodage
+    [buf-mb-underflow] Données absentes du buffer de multiplexage (MB)
+    [buf-tb-not-empty] Buffer de transport (TB) jamais vide pendant plus d'une seconde
+    [buf-mb-not-empty] Buffer de multiplexage (MB) jamais vide pendant plus d'une seconde
+    [buf-delay] Séjour trop long dans les buffers
+    [buf-au-too-large] Image plus grosse que le buffer de la vidéo (EB)
+    [buf-cpb-overflow] CPB déclaré en débordement
+    [buf-cpb-underflow] CPB déclaré en assèchement
+    [buf-cpb-initial-delay] Délai initial du CPB incohérent
+    [buf-cpb-initial-range] Délai initial du CPB hors limites
+    [buf-cpb-initial-alt-range] Délai initial alternatif du CPB hors limites
+    [tim-hrd-dts] DTS en désaccord avec le HRD
+    [tim-hrd-pts] PTS en désaccord avec le HRD
+    [tim-hrd-output] Sortie irrégulière selon le HRD
+    [buf-estimated-underflow] Buffer estimé vide trop tôt
+    [buf-dpb-overflow] Trop d'images à garder dans le DPB
+    [buf-vbv-overflow] VBV en débordement
+    [buf-vbv-underflow] VBV en assèchement
+    [buf-vbv-rate] Débit d'entrée du VBV trop élevé
+   *[other] { $rule }
+}
+export-timing-muted = Au-delà du seuil de sourdine : compté, pas listé au rapport ({ $rule })
+export-hint = Piste possible : { $hint }
+export-col-start = Début
+export-col-duration = Durée (s)
+export-col-decode-index = Image (ordre de décodage)
+export-col-pictures = Images
+export-col-hint = Piste possible
+export-timing-why = { $reason ->
+    [no_arrival] ce format n'a pas d'heure d'arrivée (elle vient des PCR d'un flux de transport)
+    [no_timestamps] les images n'ont pas d'horodatage
+    [too_few_pictures] trop peu d'images pour mesurer
+    [variable_rate] cadence variable, image absente plus tôt dans la suite ou forte gigue
+    [no_audio] aucune piste audio à comparer
+    [unknown_level] le niveau du flux est inconnu
+    [unknown_rate] la cadence n'est ni déclarée ni reconnue
+    [encrypted] le contenu est chiffré
+    [loss] des paquets sont peut-être perdus, ou un raccord n'est pas signalé
+    [damaged] des octets de l'image sont perdus
+    [before_access] avant le premier point d'accès, comme au début de toute capture
+    [access_late] aucun point d'accès dans les 10 premières secondes
+    [before_pcr] avant la première horloge (PCR), l'heure d'arrivée est inconnue
+    [after_last_pcr] après la dernière horloge (PCR), l'heure d'arrivée est estimée
+    [pcr_absent] l'horloge (PCR) manque pendant plus d'une seconde
+    [clock_break] l'horloge fait un saut à cet endroit
+    [too_many_segments] l'horloge est coupée trop souvent pour dater les images
+    [no_stamp] des images n'ont pas d'horodatage à elles
+    [unknown_duration] la durée d'affichage d'une image d'avant est inconnue
+    [unknown_byte] la fin exacte de l'image dans son paquet n'est pas connue
+    [second_field] l'instant de décodage du second champ n'est pas écrit dans le flux
+    [picture24h] le flux annonce des images de 24 heures, qui peuvent se passer d'horodatage
+    [low_delay] le flux déclare un faible délai, qui permet à une image d'arriver après son instant de décodage
+    [trick_mode] le flux est en lecture spéciale (ralenti, avance rapide), qui permet à une image d'arriver après son instant de décodage
+    [backlog] trop de données attendaient dans la simulation, qui est repartie d'un buffer vide
+    [no_schedule] le flux annonce des délais (HRD ou vbv_delay), mais ils manquent ou sont illisibles
+    [before_buffering] avant la première SEI buffering_period, qui fixe les instants du HRD, comme au début de toute capture
+    [buffering_late] la première SEI buffering_period, qui fixe les instants du HRD, vient plus de 10 s après le début, ou à un moment inconnu
+    [hrd_delay] le délai de retrait du HRD (cpb_removal_delay) n'avance pas ou repart de 0, ou les valeurs du HRD sont démesurées
+    [decoding_unit] le HRD est déclaré par unité de décodage, et seul celui par image est simulé
+    [unknown_size] la taille exacte des images est inconnue dans ce conteneur, et le résultat en dépend
+    [stream_edge] l'image d'avant la première, ou celle d'après la dernière, est inconnue
+    [sequence_edge] une séquence commence ou finit au milieu du flux, ou le contrôle reprend après une perte
+    [unreadable] des en-têtes d'image, ou les paramètres qu'ils citent, manquent ou sont illisibles
+    [unknown_refs] des images dépendent de références d'avant le début ou d'avant une perte
+    [mixed_delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres
+    [removal_late] en faible délai, une image sort du VBV plus tard que prévu, et les instants suivants ne sont plus sûrs
+    [level_limit] la limite de débit ou de buffer du niveau déclaré n'est pas utilisable
+    [nothing_declared] le débit ou la taille de buffer déclarés sont nuls
+    [rate_too_high] le débit déclaré dépasse dix fois celui du niveau, donc il est sans doute faux
+    [buffer_too_large] le buffer déclaré est plus grand que le maximum du niveau, et la norme ne définit plus le modèle
+    [unknown_schedule] le descripteur désigne un CPB (target_schedule_idx) que le flux ne déclare pas
+    [several_cpbs] le flux déclare plusieurs CPB, et rien ne dit lequel le transport suit
+    [no_clock] le HRD est déclaré sans son horloge (num_units_in_tick et time_scale)
+    [extreme] les valeurs du HRD sont démesurées, et ne se calculent pas exactement
+    [dpb_too_large] le DPB déclaré dépasse 16 images, le maximum de la norme
+    [no_rate] ni horodatage ni cadence déclarée, donc les images n'ont pas d'instant
+    [unknown_profile] l'analyse ne connaît pas les limites de débit et de buffer de ce profil
+    [mpeg1] la vidéo est en MPEG-1, dont le buffer n'est pas simulé
+    [maybe_still] une image est peut-être fixe, avec droit à 60 s dans les buffers, mais la PMT ne le dit pas
+    [no_hrd] le flux ne déclare pas de HRD, ce qui n'est pas une erreur
+    [no_sei] le flux déclare un HRD, mais pas les SEI qui en donnent les instants
+    [unknown_fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr
+   *[other] raison que cette version ne sait pas nommer
+}

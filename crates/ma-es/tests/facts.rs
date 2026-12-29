@@ -113,7 +113,9 @@ fn h273(kind: FactId, code: Option<u8>) -> Option<String> {
 /// Écarts connus de `ffprobe`, tous vérifiés ici : HEVC codé en trames (cadence des trames,
 /// balayage dit progressif) ; transfert de la SEI 147 à la place de celui de la VUI
 /// (`hevc_hlg14_sei`) ; cadence des tics, le double, en ES brut H.264 ; cadence estimée sur les
-/// PTS, un pour deux images (`h264_720p_pes_grouped`) ; MPEG-2 dit toujours en plage limitée, ce que la norme impose sans champ.
+/// PTS, un pour deux images (`h264_720p_pes_grouped`) ; film en 3:2 (`mpeg2_pulldown`) : cadence des
+/// trames, et balayage des images (`progressive_frame`) au lieu de celui de la séquence ; MPEG-2 dit
+/// toujours en plage limitée, ce que la norme impose sans champ.
 #[ma_trace::covers("SHEET.FACT.01")]
 #[test]
 fn facts_match_ffprobe() {
@@ -129,6 +131,7 @@ fn facts_match_ffprobe() {
         assert_eq!(ratio(seq.dar), p.dar, "{name}");
         let rate = match ratio(f.picture_rate) {
             Some((25, 1)) if name == "h264_720p_pes_grouped" => Some((25, 2)),
+            Some((30, 1)) if name == "mpeg2_pulldown" => Some((60, 1)),
             Some((n, d)) if codec == Codec::H264 && e.has("raw_es") => Some((2 * n, d)),
             r => r,
         };
@@ -138,6 +141,9 @@ fn facts_match_ffprobe() {
         if !fields {
             assert_eq!(seq.frame_rate, f.picture_rate, "{name}");
             match p.field_order.as_str() {
+                "progressive" if name == "mpeg2_pulldown" => {
+                    assert_eq!(seq.scan, Scan::Interlaced, "{name}");
+                }
                 "progressive" => assert_eq!(seq.scan, Scan::Progressive, "{name}"),
                 "tt" | "bb" | "tb" | "bt" => assert_eq!(seq.scan, Scan::Interlaced, "{name}"),
                 _ => {}

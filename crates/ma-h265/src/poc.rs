@@ -20,6 +20,17 @@ fn clamp32(v: i64) -> i32 {
 }
 
 impl PocState {
+    /// État en un nombre, pour reprendre plus tard ([`PocState::from_raw`]).
+    #[must_use]
+    pub fn to_raw(&self) -> Option<i32> {
+        self.prev_tid0
+    }
+
+    #[must_use]
+    pub fn from_raw(prev_tid0: Option<i32>) -> PocState {
+        PocState { prev_tid0 }
+    }
+
     /// `PicOrderCntVal` de l'image dont `sh` est le 1er segment de tranche ; exige
     /// `sh.stage ≥ Stage::Picture`.
     pub fn next(&mut self, sps: &Sps, nal_unit_type: u8, temporal_id: u8, sh: &SliceHeader) -> i32 {

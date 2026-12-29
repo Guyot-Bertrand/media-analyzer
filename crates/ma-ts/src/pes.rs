@@ -50,6 +50,10 @@ pub struct PesHeader {
     pub packet_length: u16,
     pub pts: Option<u64>,
     pub dts: Option<u64>,
+    /// `PTS_DTS_flags` = 01, valeur interdite (H.222.0 §2.4.3.7).
+    pub forbidden_stamps: bool,
+    /// `DSM_trick_mode_flag`.
+    pub trick_mode: bool,
     /// Taille de l'en-tête (début de l'ES) en octets.
     pub header_len: usize,
 }
@@ -104,6 +108,8 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
             packet_length,
             pts: None,
             dts: None,
+            forbidden_stamps: false,
+            trick_mode: false,
             header_len: 6,
         });
     }
@@ -122,6 +128,8 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
         packet_length,
         pts,
         dts,
+        forbidden_stamps: flags >> 6 == 1,
+        trick_mode: flags & 0x08 != 0,
         header_len,
     })
 }
@@ -131,6 +139,9 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
 pub struct PesStart {
     pub pts: Option<u64>,
     pub dts: Option<u64>,
+    /// Voir [`PesHeader::forbidden_stamps`].
+    pub forbidden_stamps: bool,
+    pub trick_mode: bool,
     /// Offset du paquet TS qui porte le début du PES (`PUSI`).
     pub packet_offset: u64,
     pub packet_index: u64,
@@ -211,7 +222,8 @@ impl PesAssembler {
 
     /// Assembleur qui reprend au milieu d'un PES (relecture à partir d'un paquet de données) :
     /// le premier paquet est de l'ES, sans historique de compteur.
-    pub(crate) fn resuming(pid: u16) -> Self {
+    #[must_use]
+    pub fn resuming(pid: u16) -> Self {
         PesAssembler {
             phase: Phase::Data,
             ..PesAssembler::new(pid)
@@ -226,12 +238,7 @@ impl PesAssembler {
     /// `lost` : des octets manquent devant la jonction (segment perdu). Un trou n'est noté que
     /// dans ce cas, et si le 1er paquet à charge utile continue un PES (celui d'avant a donc pu
     /// perdre sa fin) : une jonction saine n'abîme pas l'image qui la précède.
-    pub(crate) fn junction(
-        &mut self,
-        pkt: &ScannedPacket<'_>,
-        lost: bool,
-        sink: &mut dyn MessageSink,
-    ) {
+    pub fn junction(&mut self, pkt: &ScannedPacket<'_>, lost: bool, sink: &mut dyn MessageSink) {
         self.last_cc = None;
         self.duplicate_seen = false;
         self.cut = lost && self.phase != Phase::Skip;
@@ -244,13 +251,25 @@ impl PesAssembler {
         self.phase = Phase::Skip;
     }
 
+    /// `pkt` répète le paquet d'avant : [`PesAssembler::push`] l'ignorera.
+    #[must_use]
+    pub fn repeats(&self, pkt: &ScannedPacket<'_>) -> bool {
+        let h = &pkt.packet.header;
+        h.pid == self.pid
+            && h.afc & 1 != 0
+            && !h.tei
+            && self.last_cc == Some(h.cc)
+            && !self.duplicate_seen
+    }
+
     /// Perte constatée que le prochain chunk portera : numéro du 1er paquet reçu après elle.
     pub(crate) fn pending_loss(&self) -> Option<u64> {
         self.loss_packet.filter(|_| self.gap)
     }
 
     /// Vrai tant qu'un en-tête PES attend la suite de ses octets.
-    pub(crate) fn in_header(&self) -> bool {
+    #[must_use]
+    pub fn in_header(&self) -> bool {
         self.phase == Phase::Header
     }
 
@@ -399,6 +418,8 @@ impl PesAssembler {
             pes_start: Some(PesStart {
                 pts: parsed.pts,
                 dts: parsed.dts,
+                forbidden_stamps: parsed.forbidden_stamps,
+                trick_mode: parsed.trick_mode,
                 packet_offset: offset,
                 packet_index: index,
                 random_access,
@@ -475,6 +496,8 @@ mod tests {
                 packet_length: 0,
                 pts: Some(pts),
                 dts: None,
+                forbidden_stamps: false,
+                trick_mode: false,
                 header_len: 14,
             }
         );
@@ -542,6 +565,8 @@ mod tests {
             Some(PesStart {
                 pts: Some(900),
                 dts: Some(800),
+                forbidden_stamps: false,
+                trick_mode: false,
                 packet_offset: 0,
                 packet_index: 0,
                 random_access: false
@@ -607,6 +632,8 @@ mod tests {
             Some(PesStart {
                 pts: Some(4242),
                 dts: Some(4000),
+                forbidden_stamps: false,
+                trick_mode: false,
                 packet_offset: 1000,
                 packet_index: 7,
                 random_access: false

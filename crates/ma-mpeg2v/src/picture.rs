@@ -76,6 +76,7 @@ pub(crate) fn picture_header<R: Recorder>(
     *out = Unit::Picture {
         temporal_reference: 0,
         picture_coding_type: 0,
+        vbv_delay: None,
     };
     let mpeg2 = ctx.seq.is_some_and(|q| !q.mpeg1);
     s.group("picture_header", |s| {
@@ -86,11 +87,17 @@ pub(crate) fn picture_header<R: Recorder>(
         if ty == 0 || ty >= 5 || (ty == 4 && mpeg2) {
             s.fault(&rules::PICTURE_TYPE, i64::from(ty));
         }
-        *out = Unit::Picture {
+        let picture = |vbv_delay| Unit::Picture {
             temporal_reference: tr,
             picture_coding_type: ty,
+            vbv_delay,
         };
-        s.u("vbv_delay", 16)?;
+        *out = picture(None);
+        let vbv_delay = sat16(s.u("vbv_delay", 16)?);
+        if let Some(i) = labels::vbv_delay(vbv_delay) {
+            s.interp(i);
+        }
+        *out = picture(Some(vbv_delay));
         if ty == 2 || ty == 3 {
             s.flag("full_pel_forward_vector")?;
             s.u("forward_f_code", 3)?;

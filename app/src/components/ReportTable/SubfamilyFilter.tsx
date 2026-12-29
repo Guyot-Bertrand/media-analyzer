@@ -1,5 +1,5 @@
 // Sous-famille du rapport quand la famille Vidéo est choisie (Report.dc.html, UI.CONF.REPORT.01) : bouton et
-// liste à cases, les sept sous-familles de conformité et « Autres », chacune avec ses messages sous les autres
+// liste à cases, Timing et Buffer, les sept sous-familles de conformité et « Autres », chacune avec ses messages sous les autres
 // filtres de l'écran. Tout coché : pas de filtre. La liste s'ouvre au-dessus du rapport, en bas de la fenêtre,
 // là où il y a la place. Flèches entre les cases, Échap ferme et rend le focus au bouton.
 import type { ReportFilter, SessionId } from "@contract";
@@ -13,9 +13,11 @@ import { Tooltip, closeTooltips, focusQuietly } from "../Tooltip/Tooltip";
 import { RULES } from "../VideoSheet/check";
 import type { RuleFamily } from "../VideoSheet/why";
 
-export type VideoSub = RuleFamily | "other";
+export type VideoSub = "timing" | "buffer" | RuleFamily | "other";
 
 const TEXTS = {
+  timing: { label: "report-sub-video-timing", tip: "report-sub-video-timing-tip" },
+  buffer: { label: "report-sub-video-buffer", tip: "report-sub-video-buffer-tip" },
   order: { label: "report-sub-video-order", tip: "report-sub-video-order-tip" },
   profile: { label: "report-sub-video-profile", tip: "report-sub-video-profile-tip" },
   level: { label: "report-sub-video-level", tip: "report-sub-video-level-tip" },
@@ -26,7 +28,7 @@ const TEXTS = {
   other: { label: "report-sub-video-other", tip: "report-sub-video-other-tip" },
 } as const satisfies Record<VideoSub, { label: string; tip: string }>;
 
-const SUBS: readonly VideoSub[] = [...RULES, "other"];
+const SUBS: readonly VideoSub[] = ["timing", "buffer", ...RULES, "other"];
 
 /** Noms du moteur ; « Autres » : indexation, lecture d'un MP4, déroulement du contrôle. */
 const namesOf = (sub: VideoSub): string[] => (sub === "other" ? ["index", "mp4", "pass"] : [sub]);

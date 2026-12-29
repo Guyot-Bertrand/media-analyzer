@@ -48,7 +48,7 @@ test("the boxes filter the report and a rule turned off applies once the check i
   await expect(levels.first()).toBeVisible();
   await page.getByTestId("report-subfamily-menu").click();
   const list = page.getByTestId("report-subfamily-list");
-  await expect(list.locator(".rp-sub-n").nth(3)).toHaveText(/^[1-9]/);
+  await expect(list.locator("label", { has: page.getByTestId("report-sub-level") }).locator(".rp-sub-n")).toHaveText(/^[1-9]/);
   // La liste tient dans la fenêtre, et chaque case se clique.
   const box = await list.boundingBox();
   expect(box !== null && box.y >= 0 && box.y + box.height <= 768 && box.x >= 0 && box.x + box.width <= 1366).toBe(true);

@@ -1,6 +1,6 @@
 //! Contrôle des catalogues Fluent (`cargo xtask i18n check`) : mêmes clés et mêmes paramètres en
 //! français et en anglais, aucune clé inutilisée, aucun texte identique dans les deux langues sans
-//! déclaration (`locales/i18n.toml`).
+//! déclaration (`locales/i18n.toml`), une piste de solution par règle de timing ou de buffer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,10 @@ use walkdir::WalkDir;
 
 /// Catalogues contrôlés (nom de fichier sous `locales/<langue>/`).
 const FILES: [&str; 2] = ["ui", "engine"];
+
+/// Préfixes des règles de timing et de buffer (`engine.ftl`), qui ont chacune une piste.
+const HINTED: [&str; 2] = ["tim-", "buf-"];
+const HINT: &str = "-hint";
 
 /// Déclarations de `locales/i18n.toml`.
 #[derive(Debug, Default, Deserialize)]
@@ -128,6 +132,10 @@ pub fn check(root: &Path) -> anyhow::Result<Vec<String>> {
         };
         let fr = read("fr")?;
         let en = read("en")?;
+        if file == "engine" {
+            check_hints("fr", &fr, &mut issues);
+            check_hints("en", &en, &mut issues);
+        }
         let keys: BTreeSet<&String> = fr.keys().chain(en.keys()).collect();
         for key in keys {
             all_keys.insert(key.clone());
@@ -173,6 +181,33 @@ pub fn check(root: &Path) -> anyhow::Result<Vec<String>> {
     }
     check_declarations(root, &cfg, &all_keys, &mut issues);
     Ok(issues)
+}
+
+/// Pistes de solution (RPT.HINT.01) : chaque règle de [`HINTED`] en a une, sans paramètre, et chaque
+/// piste a sa règle.
+fn check_hints(lang: &str, catalog: &BTreeMap<String, CatalogEntry>, issues: &mut Vec<String>) {
+    for (key, entry) in catalog {
+        if !HINTED.iter().any(|p| key.starts_with(p)) {
+            continue;
+        }
+        let Some(rule) = key.strip_suffix(HINT) else {
+            if !catalog.contains_key(&format!("{key}{HINT}")) {
+                issues.push(format!(
+                    "engine.ftl : {key} : piste {key}{HINT} absente en {lang}"
+                ));
+            }
+            continue;
+        };
+        if !catalog.contains_key(rule) {
+            issues.push(format!("engine.ftl : {key} : piste sans règle en {lang}"));
+        }
+        if !entry.vars.is_empty() {
+            issues.push(format!(
+                "engine.ftl : {key} : une piste n'a pas de paramètre ({lang} : {:?})",
+                entry.vars
+            ));
+        }
+    }
 }
 
 /// Déclarations de préfixes et de suffixes : chacune correspond à une clé, et son fichier contient
@@ -384,5 +419,46 @@ mod tests {
             &cfg("app/src/x.tsx", "needle = \"open-${kind}\"\n"),
         );
         assert_eq!(check(&f.0).unwrap(), Vec::<String>::new());
+    }
+
+    #[covers("RPT.HINT.01")]
+    #[test]
+    fn rule_without_hint_is_reported() {
+        let f = Fake::new("hint");
+        f.put("locales/fr/ui.ftl", "");
+        f.put("locales/en/ui.ftl", "");
+        f.put(
+            "crates/c/src/x.rs",
+            r#"["tim-a", "tim-a-hint", "buf-b", "buf-c-hint"]"#,
+        );
+        let put = |fr: &str, en: &str| {
+            f.put("locales/fr/engine.ftl", fr);
+            f.put("locales/en/engine.ftl", en);
+            check(&f.0).unwrap()
+        };
+        let (fr, en) = (
+            "tim-a = Un\ntim-a-hint = Peut-être\n",
+            "tim-a = One\ntim-a-hint = Maybe\n",
+        );
+        assert_eq!(put(fr, en), Vec::<String>::new());
+        let more = |a: &str, b: &str| put(&format!("{fr}{a}"), &format!("{en}{b}"));
+        // Règle sans piste, piste sans règle, piste à paramètre : dans chaque langue.
+        for (issues, key) in [
+            (more("buf-b = Deux\n", "buf-b = Two\n"), "buf-b-hint"),
+            (
+                more("buf-c-hint = Trois\n", "buf-c-hint = Three\n"),
+                "buf-c-hint",
+            ),
+            (
+                put(
+                    "tim-a = Un\ntim-a-hint = À { $n }\n",
+                    "tim-a = One\ntim-a-hint = At { $n }\n",
+                ),
+                "tim-a-hint",
+            ),
+        ] {
+            assert_eq!(issues.len(), 2, "{issues:?}");
+            assert!(issues.iter().all(|i| i.contains(key)), "{issues:?}");
+        }
     }
 }

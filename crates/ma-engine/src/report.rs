@@ -121,7 +121,7 @@ pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCounts {
     }
 }
 
-/// Analyses courantes : l'indexation (0) et l'analyse courante de chaque genre.
+/// Analyses courantes : l'indexation (0), l'analyse courante de chaque genre, et celles des pistes.
 pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
     let mut runs: Vec<u32> = std::iter::once(0)
         .chain(
@@ -134,6 +134,7 @@ pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
             .into_iter()
             .filter_map(|k| store.current_run(k)),
         )
+        .chain(store.current_track_runs())
         .collect();
     runs.sort_unstable();
     runs.dedup();
@@ -508,7 +509,12 @@ impl<'a> Locator<'a> {
             .then(|| indicator_of(&m.id))
             .flatten()
             .map(TrIndicatorCode::of);
+        let hint = (ma_timing::messages::RULES.iter().copied())
+            .chain(ma_buffer::messages::all_rules())
+            .find(|r| r.def.id == m.id)
+            .map(|r| r.hint.to_owned());
         Ok(ReportRow {
+            hint,
             seq: m.seq,
             run: m.run,
             severity: convert::severity(m.severity),

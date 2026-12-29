@@ -186,16 +186,16 @@ describe("settings dialog", () => {
     renderWithApp(<Harness />, { transport: t });
     const d = await dialog();
     const tabs = within(d).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Affichage", "Journaux", "TS / TR 101 290", "Vidéo", "Conformité vidéo", "Réseau", "Espace de travail", "OTT", "MP4"]);
-    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Affichage", "Journaux", "TS / TR 101 290", "Vidéo", "Conformité vidéo", "Timing et buffers", "Réseau", "Espace de travail", "OTT", "MP4"]);
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
     tabs[0]?.focus();
     fireEvent.keyDown(tabs[0] as HTMLElement, { key: "ArrowDown" });
     expect(tabs[1]).toHaveFocus();
     expect(tabs[1]).toHaveAttribute("aria-selected", "true");
     expect(within(d).getByRole("tabpanel")).toHaveAccessibleName("Journaux");
     fireEvent.keyDown(tabs[1] as HTMLElement, { key: "End" });
-    expect(tabs[8]).toHaveFocus();
-    fireEvent.keyDown(tabs[8] as HTMLElement, { key: "ArrowDown" });
+    expect(tabs[9]).toHaveFocus();
+    fireEvent.keyDown(tabs[9] as HTMLElement, { key: "ArrowDown" });
     expect(tabs[0]).toHaveFocus();
   });
 

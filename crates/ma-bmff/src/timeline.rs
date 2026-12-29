@@ -72,6 +72,12 @@ impl Timeline {
         }
     }
 
+    /// Timescale de la piste.
+    #[must_use]
+    pub fn track_timescale(&self) -> u32 {
+        self.track_timescale
+    }
+
     fn raw(&self, dts: u64, cts_offset: i32) -> i128 {
         i128::from(dts) + i128::from(cts_offset) - i128::from(self.media_time)
     }

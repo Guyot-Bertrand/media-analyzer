@@ -45,6 +45,10 @@ export function beginNavigation(store: StoreApi<AppState>): () => boolean {
   };
 }
 
+/**
+ * La piste déjà courante ne se choisit pas à nouveau : un flux audio choisi dans l'arbre le reste d'une image à
+ * l'autre. Qui doit montrer la vidéo elle-même (« Voir dans Timing ») la choisit d'abord (`openTiming`).
+ */
 export function goToFrame(s: AppState, presIdx: number, video: number): void {
   if (video !== s.current?.video) {
     const pid = s.session?.file?.root.type === "transport_stream" ? video : null;

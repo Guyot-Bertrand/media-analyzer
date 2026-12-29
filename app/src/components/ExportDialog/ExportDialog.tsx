@@ -18,6 +18,9 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useClient, useHost } from "../../store/context";
 import { failureLed, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { useAnalyses } from "../../hooks/useAnalyses";
+import { timeText, waitText } from "../TimingView/format";
+import { useTimingView } from "../TimingView/useTiming";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "./ExportDialog.css";
 
@@ -68,6 +71,7 @@ const VIEW_NAME_IDS: Record<ExportedView["type"], string> = {
   frame_data: "export-dlg-name-frame",
   tr_summary: "export-dlg-name-transport",
   bitrates: "export-dlg-name-bitrates",
+  timing: "export-dlg-name-timing",
 };
 
 type Phase =
@@ -76,6 +80,42 @@ type Phase =
   | { kind: "running"; job: JobId; path: string }
   | { kind: "refused"; error: Failure };
 
+
+/** Ce que vaudront les colonnes des buffers, si leur contrôle n'est pas fini. */
+function TimingNote({ session, video }: { session: SessionId; video: number }): JSX.Element | null {
+  const t = useT();
+  const { view } = useTimingView(session, video);
+  const analyses = useAnalyses(session);
+  if (view === null) return null;
+  // Avant tout état de passe : relancer un contrôle sur un fichier réécrit échouerait.
+  if (view.stale) {
+    return (
+      <span className="export-partial" role="status" data-testid="export-timing-note">
+        <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
+        {t("export-dlg-timing-stale")}
+      </span>
+    );
+  }
+  const { buffers } = view;
+  if (buffers.type === "done") return null;
+  const wait = buffers.type === "waiting" || buffers.type === "running";
+  const state = wait ? "run" : "info";
+  // Un contrôle impossible ne se conseille pas.
+  const possible = analyses?.analyses.find((a) => a.kind === "buffers")?.available !== false;
+  const text = !possible
+    ? t("export-dlg-timing-impossible")
+    : buffers.type === "off" && !waitText(view.buffers_wait).launch
+      ? t("export-dlg-timing-index")
+      : buffers.type === "cancelled" || buffers.type === "failed"
+        ? t("export-dlg-timing-part", { percent: buffers.percent })
+        : t(wait ? "export-dlg-timing-wait" : "export-dlg-timing-none");
+  return (
+    <span className="export-partial" role="status" data-testid="export-timing-note">
+      <Led state={state} size={12} label={t(LED_LABEL_IDS[state])} />
+      {text}
+    </span>
+  );
+}
 
 export function ExportDialog({
   session,
@@ -268,6 +308,12 @@ export function ExportDialog({
       }
       case "bitrates":
         return t("export-dlg-view-bitrates", { ms: formatInt(view.window_ms, lang) });
+      case "timing":
+        // Le texte est la liste des défauts, le CSV une ligne par image : la fenêtre ne vaut que pour lui.
+        if (format === "text") return t("export-dlg-view-timing-text");
+        return view.from == null || view.to == null
+          ? t("export-dlg-view-timing-all")
+          : t("export-dlg-view-timing", { from: timeText(view.from), to: timeText(view.to) });
     }
   };
 
@@ -317,6 +363,7 @@ export function ExportDialog({
             {t(source.kind === "report" ? "export-dlg-partial" : "export-dlg-partial-view")}
           </span>
         )}
+        {source.kind === "view" && source.view.type === "timing" && format === "csv" && <TimingNote session={session} video={source.view.video} />}
         <label className="export-label" htmlFor={`${id}-path`}>
           {t("export-dlg-path")}
         </label>

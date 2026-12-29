@@ -280,6 +280,53 @@ describe("status bar", () => {
     expect(screen.queryByTestId("status-job-query")).toBeNull();
   });
 
+  /** Fichier à deux vidéos, dont `buffers` et `timings` disent les tâches. */
+  function twoVideos(jobs: JobInfo[], owners: { buffers?: [number, number][]; timings?: [number, number][] }) {
+    const session = syntheticReadySession(1);
+    const [first] = session.file?.videos ?? [];
+    if (session.file === null || first === undefined) throw new Error("vidéo attendue");
+    const videos = [first, { ...first, video: 0x0200 }];
+    const list = (l: [number, number][] = []) => l.map(([video, job]) => ({ video, job }));
+    const transport = new FakeTransport()
+      .on("cancel_job", () => null)
+      .on("analyses", (r) => ({ session: r.session, value: { analyses: [], videos: [], buffers: list(owners.buffers), timings: list(owners.timings) } }));
+    return renderBar({ transport, jobs, session: { ...session, file: { ...session.file, videos } }, index: { ...RUNNING, bytes_done: RUNNING.bytes_total, complete: true } });
+  }
+
+  test("status_bar_progress", () => {
+    covers("BUF.PASS.01");
+    const { transport } = renderBar({ transport: new FakeTransport().on("cancel_job", () => null), jobs: [{ ...syntheticJob(9, "running"), kind: "buffers", progress: 0.426 }] });
+    const job = screen.getByTestId("status-job-buffers");
+    // Une seule vidéo : son nom n'apprendrait rien.
+    expect(plain(job.textContent)).toBe("Contrôle des buffers : 42 %Annuler");
+    fireEvent.click(within(job).getByRole("button", { name: "Annuler" }));
+    expect(transport.calls).toContainEqual({ method: "cancel_job", request: { session: 1, job: 9 } });
+  });
+
+  test("status_bar_names_video", async () => {
+    covers("BUF.PASS.01");
+    twoVideos([{ ...syntheticJob(9, "running"), kind: "buffers", progress: 0.426 }], { buffers: [[0x0200, 9]] });
+    await waitFor(() => expect(plain(screen.getByTestId("status-job-buffers").textContent)).toContain("Contrôle des buffers (0x0200) : 42 %"));
+  });
+
+  test("two passes at once are both shown, each with its video and its own cancel", async () => {
+    covers("BUF.PASS.01");
+    const jobs: JobInfo[] = [
+      { ...syntheticJob(8, "cancelled"), kind: "buffers", progress: 0.1 },
+      { ...syntheticJob(9, "running"), kind: "buffers", progress: 0.426 },
+      { ...syntheticJob(10, "pending"), kind: "buffers", progress: null },
+    ];
+    const { transport } = twoVideos(jobs, { buffers: [[SYNTHETIC_VIDEO, 9], [0x0200, 10]] });
+    await waitFor(() => expect(plain(screen.getAllByTestId("status-job-buffers")[1]?.textContent)).toContain("(0x0200)"));
+    const [one, two, ...rest] = screen.getAllByTestId("status-job-buffers");
+    // L'ancienne passe, arrêtée, n'est plus dite.
+    expect(rest).toEqual([]);
+    expect(plain(one?.textContent)).toContain("42 %");
+    expect(plain(two?.textContent)).toContain("en attente");
+    fireEvent.click(within(two as HTMLElement).getByRole("button", { name: "Annuler" }));
+    expect(transport.calls).toContainEqual({ method: "cancel_job", request: { session: 1, job: 10 } });
+  });
+
   test("decode mode is the one the engine reports for the shown track", () => {
     const transport = new FakeTransport();
     renderBar({ transport });
@@ -776,12 +823,12 @@ describe("DASH marks", () => {
       const host = screen.getByTestId("status-host");
       expect(host).toHaveTextContent("cdn.example:8443");
       expect(host.textContent).not.toContain("secret");
-      expect(plain(host.getAttribute("data-tip"))).toBe(tip);
+      expect(plain(host.getAttribute("data-tip"))).toBe(`cdn.example:8443\n${tip}`);
       expect(host).toHaveAttribute("tabindex", "0");
       expect(screen.queryByTestId("status-size")).toBeNull();
       first.unmount();
       const second = renderBar({ session: of(url, 2_000_000), root: syntheticDashTree().root, locale });
-      expect(plain(screen.getByTestId("status-host").getAttribute("data-tip"))).toBe(known);
+      expect(plain(screen.getByTestId("status-host").getAttribute("data-tip"))).toBe(`cdn.example:8443\n${known}`);
       expect(screen.getByTestId("status-size")).toBeInTheDocument();
       second.unmount();
     }

@@ -11,7 +11,7 @@
 // Place réservée (`.ab-slot`, 36 px sous les onglets) : la vue ne saute pas quand le bandeau arrive
 // ou se retire. Rien à proposer : une ligne d'état discrète la remplit (Ruling 41, décision du
 // porteur du 2026-12-23) — analyses en cours, interrompues ou terminées, lancées automatiquement
-// (décodage matériel VA-API) ou d'office (réglages), décision attendue à la fin de l'indexation,
+// (décodage matériel VA-API), buffers qui attendent l'ouverture de l'onglet Timing, ou d'office (réglages), décision attendue à la fin de l'indexation,
 // ou non lancées après « Plus tard ». Une source sans aucune analyse (MP4, MOV, fMP4, fragment
 // seul : `analyses` n'en annonce aucune) n'a pas de place réservée ; tant que l'état n'est pas lu,
 // la place est gardée pour un TS (racine autre que `bmff`), pas pour un MP4.
@@ -67,11 +67,18 @@ function reasonIds(proposed: readonly Pick<AnalysisStatus, "kind" | "wait">[], s
   return [...new Set(ids)];
 }
 
+/**
+ * La passe des buffers part seule à l'ouverture de l'onglet Timing : rien à proposer. Le moteur dit alors
+ * `on_demand`, comme pour le réglage « à la demande » ; seul `after_index` l'aurait lancée sans l'onglet.
+ */
+const waitsForTab = (a: AnalysisStatus, settings: Settings | null): boolean =>
+  a.kind === "buffers" && a.available && a.auto === false && a.current === null && a.wait === "on_demand" && settings?.timing?.buffers !== "after_index";
+
 type Translate = (id: string, args?: Record<string, string | number>) => string;
 
 /**
  * Ligne d'état quand rien n'est à proposer : `null` si la source n'a aucune analyse. `closed` :
- * « Plus tard » choisi pour la session.
+ * « Plus tard » choisi pour la session. `tab` : la passe des buffers attend l'onglet Timing.
  */
 function statusText(
   t: Translate,
@@ -80,6 +87,7 @@ function statusText(
   decode: string | undefined,
   policy: string | undefined,
   indexStopped: boolean,
+  tab: boolean,
 ): string | null {
   if (!analyses.some((a) => a.available || a.current !== null)) return null;
   const list = (kinds: readonly AnalysisStatus[]): string =>
@@ -88,6 +96,9 @@ function statusText(
   const running = started.filter((a) => a.current?.state === "running");
   const stopped = started.filter((a) => a.current?.state === "cancelled" || a.current?.state === "failed");
   const done = started.filter((a) => a.current?.state === "complete");
+  // Dite en dernier ; seule s'il n'y a rien d'autre.
+  const withTab = (text: string): string => (tab ? `${text}${t("analysis-status-sep")}${t("analysis-status-buffers-tab")}` : text);
+  if (tab && !closed && !indexStopped && analyses.every((a) => a.kind === "buffers" || !a.available)) return t("analysis-status-buffers-tab");
   let text: string;
   if (running.length > 0) text = t("analysis-status-running", { kinds: list(running) });
   else if (stopped.length > 0) text = t("analysis-status-stopped", { kinds: list(stopped) });
@@ -99,9 +110,9 @@ function statusText(
   else if (indexStopped) return t("analysis-status-impossible");
   else return t("analysis-status-waiting");
   // Lancement automatique retenu par le moteur : d'office (réglages) ou d'après le décodage matériel.
-  if (!analyses.some((a) => a.auto === true)) return text;
+  if (!analyses.some((a) => a.auto === true)) return withTab(text);
   const how = policy === "always" ? "analysis-status-auto-always" : decode === "hardware" ? "analysis-status-auto-hw" : null;
-  return how === null ? text : `${text}${t("analysis-status-sep")}${t(how)}`;
+  return withTab(how === null ? text : `${text}${t("analysis-status-sep")}${t(how)}`);
 }
 
 export function AnalysisBanner(): JSX.Element | null {
@@ -180,9 +191,11 @@ export function AnalysisBanner(): JSX.Element | null {
   // Lecture en échec : dite seulement si le moteur a proposé des analyses (événement reçu).
   const failed = "failed" in proposal ? proposal.failed : null;
   if (failed !== null && available === null) return reserved;
-  const left = "kinds" in proposal && closed !== sessionId ? proposal.kinds : [];
+  // D'après les réglages du moment : le moteur rend cette raison à chaque lecture, pas à l'ouverture.
+  const tab = "analyses" in proposal ? proposal.analyses.filter((a) => waitsForTab(a, settings)).map((a) => a.kind) : [];
+  const left = "kinds" in proposal && closed !== sessionId ? proposal.kinds.filter((k) => !tab.includes(k)) : [];
   if (failed === null && left.length === 0) {
-    const text = "analyses" in proposal ? statusText(t, proposal.analyses, closed === sessionId, decode, policy, indexStopped) : null;
+    const text = "analyses" in proposal ? statusText(t, proposal.analyses, closed === sessionId, decode, policy, indexStopped, tab.length > 0) : null;
     if (text === null) return null;
     return (
       <div className="ab-slot" data-testid="analysis-slot">

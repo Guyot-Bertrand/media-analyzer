@@ -15,8 +15,8 @@ export const PANEL_IDS: readonly PanelId[] = ["structure", "data", "report"];
 export const NARROW_WIDTH = 1600;
 
 /**
- * Hauteur de fenêtre (px) en deçà de laquelle l'onglet Syntaxe garde sa place pour la fiche : octets et
- * rapport repliés au départ (décision du porteur, 2026-12-27).
+ * Hauteur de fenêtre (px) en deçà de laquelle les onglets Syntaxe et Timing gardent leur place pour la fiche et
+ * les graphes : octets, rapport et liste des défauts repliés au départ (décision du porteur, 2026-12-27).
  */
 export const LOW_HEIGHT = 900;
 
@@ -32,11 +32,11 @@ export function defaultHidden(narrow: boolean): PanelHidden {
 
 /**
  * Panneaux masqués montrés : pour chacun, le choix de l'utilisateur s'il en a fait un, sinon le défaut,
- * qui replie aussi le rapport dans l'onglet Syntaxe d'une fenêtre basse.
+ * qui replie aussi le rapport dans les onglets Syntaxe et Timing d'une fenêtre basse.
  */
 export function shownHidden(chosen: PanelChoices | null, tab: string | null, at: { narrow: boolean; low: boolean }): PanelHidden {
   const base = defaultHidden(at.narrow);
-  return { ...base, ...(at.low && tab === "syntax" ? { report: true } : {}), ...chosen };
+  return { ...base, ...(at.low && (tab === "syntax" || tab === "timing") ? { report: true } : {}), ...chosen };
 }
 
 /** [`shownHidden`] pour la fenêtre telle qu'elle est (hors rendu). */

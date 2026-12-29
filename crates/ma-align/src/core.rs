@@ -425,6 +425,7 @@ mod tests {
             time_kind: ma_core::TimeKind::Pts,
             pts33: Some(0),
             raw_time: None,
+            samples: None,
             duration: None,
             time: Some(0),
             seg: Some(0),

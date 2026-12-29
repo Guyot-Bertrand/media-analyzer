@@ -166,6 +166,7 @@ mod tests {
 
     fn sample() -> ReportRow {
         ReportRow {
+            hint: None,
             seq: 12,
             run: 3,
             severity: Severity::Warning,

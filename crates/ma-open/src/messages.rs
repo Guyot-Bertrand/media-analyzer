@@ -423,11 +423,20 @@ pub const DASH_LIVE_EDGE_MISSING: MsgDef = MsgDef {
 
 /// DASH.CHECK.06 (erreur si `@segmentAlignment`, ou `@subsegmentAlignment` d'un `SegmentBase`, est
 /// vrai, sinon avertissement) : le segment `segment` commence à `offset_ms` ms de celui de la
-/// variante de base `base` de son `AdaptationSet`, ainsi que les suivants, `count` en tout.
+/// variante de base `base` de son `AdaptationSet`, et les suivants le sont aussi, `count` en tout ; `steady` : `true`
+/// si c'est du même écart, sinon il dérive, jusqu'à `worst_ms`.
 /// `declared` : `true` (instants du MPD ou du `sidx`), `false` (tête des segments).
 pub const DASH_SEGMENT_MISALIGNED: MsgDef = MsgDef {
     id: "dash-segment-misaligned",
-    params: &["segment", "offset_ms", "base", "declared", "count"],
+    params: &[
+        "segment",
+        "offset_ms",
+        "base",
+        "declared",
+        "count",
+        "steady",
+        "worst_ms",
+    ],
 };
 
 /// Erreur (DASH.CHECK.07) : le segment `segment` ne commence pas par un point d'accès du type

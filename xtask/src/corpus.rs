@@ -15,10 +15,13 @@
 //!
 //! Conformité vidéo (M8e) : les entrées de feature `conf` ont leurs retouches et leurs
 //! vérifications dans [`conf`].
+//!
+//! Timing et buffers (M8f) : entrées de feature `timing`, dans [`timing`].
 
 mod conf;
 pub(crate) mod dash;
 mod mp4;
+mod timing;
 
 use anyhow::{Context, bail};
 use ma_ts::PacketFormat;
@@ -139,11 +142,17 @@ pub struct Entry {
     #[allow(dead_code)]
     #[serde(default)]
     pub clean: bool,
+    /// Entrée saine : règles de timing qu'elle lève quand même, comme `ma_testkit::CorpusEntry` ;
+    /// lu ici par les seuls tests du générateur.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub timing_except: Vec<String>,
     /// HEVC HDR : `MaxCLL,MaxFALL` écrits par x265 avec le mastering [`MASTER_DISPLAY`].
     pub max_cll: Option<String>,
     /// H.264 : niveau déclaré par x264 (« 4.0 »), même si le flux le dépasse.
     pub level: Option<String>,
-    /// H.264 : HRD NAL à débit variable, `[débit en kb/s, CPB en kbit]`.
+    /// H.264 et HEVC : HRD NAL `[débit en kb/s, CPB en kbit]`, à débit variable, ou constant avec la
+    /// feature `hrd_cbr`.
     pub nal_hrd: Option<[u32; 2]>,
 }
 
@@ -359,6 +368,7 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
             "-pix_fmt",
             pix_fmt,
         ]),
+        ("mpeg2video", "Main") if entry.has("timing") => return Ok(timing::mpeg2_args(entry)),
         ("mpeg2video", "Main") => {
             let mut args = strs(&[
                 "-c:v",
@@ -473,10 +483,24 @@ fn x264_flags(entry: &Entry) -> String {
     // Un seul fil : avec un VBV, la sortie de x264 à plusieurs fils change d'un lancement à l'autre,
     // et `conf_level` et `conf_level_frag`, qui en dérivent, ont une empreinte.
     if let Some([rate, cpb]) = entry.nal_hrd {
+        let mode = if entry.has("hrd_cbr") { "cbr" } else { "vbr" };
         let _ = write!(
             flags,
-            ":nal-hrd=vbr:vbv-maxrate={rate}:vbv-bufsize={cpb}:threads=1"
+            ":nal-hrd={mode}:vbv-maxrate={rate}:vbv-bufsize={cpb}:threads=1"
         );
+        // AUD écrit par x264, donc compté dans son HRD : `FFmpeg` (mpegts) en ajouterait un de
+        // 6 octets par image, et l'écart s'accumulerait à débit constant (H.264 C-16).
+        if entry.has("timing") {
+            flags.push_str(":aud=1");
+        }
+    }
+    // Cadence fixe déclarée (`fixed_frame_rate_flag` = 1).
+    if entry.has("fixed_rate") {
+        flags.push_str(":force-cfr=1");
+    }
+    // Taille de chaque image bornée : VBV d'une image, sans HRD déclaré.
+    if entry.has("even_sizes") {
+        flags.push_str(":vbv-maxrate=450:vbv-bufsize=18:threads=1");
     }
     if entry.has("two_slices") {
         flags.push_str(":slices=2");
@@ -508,6 +532,13 @@ fn x265_params(entry: &Entry, open: u8) -> String {
     );
     if let Some(cll) = &entry.max_cll {
         let _ = write!(params, ":master-display={MASTER_DISPLAY}:max-cll={cll}");
+    }
+    // HRD NAL ; un seul fil, comme pour x264.
+    if let Some([rate, cpb]) = entry.nal_hrd {
+        let _ = write!(
+            params,
+            ":hrd=1:vbv-maxrate={rate}:vbv-bufsize={cpb}:pools=1:frame-threads=1"
+        );
     }
     // SEI `alternative_transfer_characteristics` : HLG (18).
     if entry.has("alt_transfer_hlg") {
@@ -4053,6 +4084,7 @@ enum Recipe {
     Bars,
     Afd,
     Conf,
+    Timing,
     Encode,
 }
 
@@ -4063,6 +4095,9 @@ fn recipe(e: &Entry) -> Recipe {
     }
     if e.has("bmff") {
         return Recipe::Bmff;
+    }
+    if e.has("timing") {
+        return Recipe::Timing;
     }
     if e.derived_from.is_some() {
         return if e.has("hls") {
@@ -4153,6 +4188,7 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
         (Recipe::Encode, ..) if e.has("intra_refresh") => verify_intra_refresh(e, path),
         (Recipe::Afd, ..) => verify_afd(e, path),
         (Recipe::Conf, ..) => conf::verify(e, path),
+        (Recipe::Timing, ..) => timing::verify(e, path),
         _ => Ok(()),
     }
 }
@@ -4173,6 +4209,7 @@ fn recheck_present(e: &Entry) -> bool {
                 // Couleurs de la 2e séquence ajoutées en M7 : une ancienne génération est refaite.
                 | Recipe::SizeChange
                 | Recipe::Conf
+                | Recipe::Timing
                 | Recipe::Bmff
                 | Recipe::Dash
         )
@@ -4306,6 +4343,7 @@ fn generate_in(
             Recipe::Bars => make_bars(e, &dest)?,
             Recipe::Afd => make_afd(e, &dest)?,
             Recipe::Conf => conf::make(e, &dest)?,
+            Recipe::Timing => timing::make(e, &source, &dest)?,
             Recipe::Hls | Recipe::HlsFaults => unreachable!("dossier HLS : generate_hls"),
             Recipe::Bmff => unreachable!("ISO BMFF : mp4::generate"),
             Recipe::Dash => unreachable!("DASH : dash::generate"),
@@ -4431,7 +4469,7 @@ mod tests {
         assert_eq!(find("hls_ts_ref").variant.len(), 2);
     }
 
-    /// Les 17 entrées ISO BMFF (13 de M8b, 4 sources propres de M8c) : lues avec leurs pistes,
+    /// Les entrées ISO BMFF (13 de M8b, 4 sources propres de M8c, 2 de M8e, 2 de M8f) : lues avec leurs pistes,
     /// recette connue, sources générées avant elles. Les fichiers fautifs de l'injecteur MP4
     /// (`mp4_injected`) sont exclus (tests `mp4_recipes_parse` et `mp4_injection_byte_identical`).
     #[test]
@@ -4465,6 +4503,8 @@ mod tests {
                 "mp4_open_gop",
                 "conf_level",
                 "conf_level_frag",
+                "h264_hrd_cbr_mp4",
+                "mp4_irregular_pts",
             ]
         );
         for e in &bmff {
@@ -4618,7 +4658,9 @@ mod tests {
         // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c),
         // 11 entrées DASH (M8d).
         // 28 entrées de conformité vidéo (M8e).
-        assert_eq!(entries.len(), 79 + 67 + 11 + 28);
+        // 13 entrées de timing et de buffers (M8f).
+        assert_eq!(entries.len(), 79 + 67 + 11 + 28 + 13);
+        assert_eq!(entries.iter().filter(|e| e.has("timing")).count(), 13);
         assert_eq!(entries.iter().filter(|e| e.has("conf")).count(), 28);
         assert_eq!(entries.iter().filter(|e| e.has("dash")).count(), 11);
         assert_eq!(entries.iter().filter(|e| e.has("mp4_injected")).count(), 67);
@@ -4883,6 +4925,10 @@ mod tests {
             if let Some(src) = source_of(e, &entries).unwrap() {
                 assert!(src.clean, "{} : source {}", e.name, src.name);
             }
+        }
+        // Une exception de timing n'a de sens que sur une entrée saine.
+        for e in entries.iter().filter(|e| !e.timing_except.is_empty()) {
+            assert!(e.clean, "{}", e.name);
         }
     }
 

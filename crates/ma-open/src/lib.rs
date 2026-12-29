@@ -32,6 +32,7 @@
 //! - Les erreurs d'indexation sont celles de `ma-ts` ([`IndexError`], réexportée).
 
 pub mod bmff;
+mod buffers;
 mod check;
 mod conform;
 mod es_file;
@@ -42,6 +43,7 @@ mod readers;
 mod registry;
 mod syntax;
 mod task;
+mod timing;
 
 pub use bmff::{
     AnnexBError, BMFF_RECORD_BYTES, BmffAuSource, BmffKind, BmffMedia, BmffReader, BmffSample,
@@ -56,6 +58,7 @@ pub use bmff::{
     MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
     TimelineAggregate, TimelineBlock, TimelineData,
 };
+pub use buffers::{BuffersAnalysis, FineCurves, MAX_FINE, PictureMark, Removal};
 pub use check::{CheckError, CheckOptions, CheckState, CheckStatus, SyntaxAnalysis};
 pub use conform::Gap;
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
@@ -64,6 +67,7 @@ pub use ma_conform::{
     knows_profile,
 };
 pub use ma_io::{PROBE_BYTES, Source};
+pub use ma_timing::Families;
 pub use ma_tr101290::Launch;
 pub use ma_ts::IndexError;
 pub use messages::{MESSAGES, MP4_INIT_INCOMPATIBLE};
@@ -79,3 +83,4 @@ pub use syntax::{
     SyntaxError,
 };
 pub use task::{OpenStatus, OpenTask, Opener};
+pub use timing::{PictureRow, PictureTimes, TimingAnalysis, TimingOptions};

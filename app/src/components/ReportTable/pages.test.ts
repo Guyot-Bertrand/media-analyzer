@@ -1,6 +1,6 @@
 import { MAX_PAGE, type ReportGroup } from "@contract";
 import { describe, expect, test } from "vitest";
-import { MAX_SCROLL_PX, groupKey, layoutOf, pagesFor, scrollTopFor, windowFor } from "./pages";
+import { MAX_SCROLL_PX, groupKey, layoutOf, pagesFor, scrollTopFor, scrollTopForDetail, windowFor } from "./pages";
 
 const group = (id: string, pid: number | null, stored: number): ReportGroup => ({
   id,
@@ -71,5 +71,46 @@ describe("report pages", () => {
     expect(open.at(6)).toEqual({ kind: "head", group: 2 });
     // Un groupe d'un seul message ne se déplie pas.
     expect(layoutOf(groups, new Set([groupKey(groups[1] as ReportGroup)])).count).toBe(3);
+  });
+});
+
+describe("detail under a row", () => {
+  const [ROW, VIEW, DETAIL] = [22, 220, 48];
+  /** Haut d'une ligne à l'écran : les lignes d'après `row` descendent de la hauteur du détail. */
+  const screenTop = (i: number, row: number, count: number, scrollTop: number): number => {
+    const w = windowFor(count, ROW, scrollTop, VIEW, { row, height: DETAIL });
+    return w.top + (i - w.first) * ROW + (i > row ? DETAIL : 0) - scrollTop;
+  };
+
+  test("chosen at the bottom, the detail is shown whole and its row stays, in any length of list", () => {
+    for (const count of [40, 1_000, 5_000_000]) {
+      for (const row of [9, 20, count - 1]) {
+        const from = scrollTopFor(row, count, ROW, 0, VIEW);
+        const to = scrollTopForDetail(row, count, ROW, from, VIEW, DETAIL);
+        const top = screenTop(row, row, count, to);
+        // Au pixel de défilement près : dans une liste réduite, il vaut plusieurs pixels de lignes.
+        const step = Math.ceil((count * ROW) / windowFor(count, ROW, 0, VIEW).height);
+        expect(top + ROW + DETAIL, `${count} ${row}`).toBeLessThanOrEqual(VIEW + 1);
+        expect(top + ROW + DETAIL, `${count} ${row}`).toBeGreaterThan(VIEW - step - 1);
+        // Déjà visible : rien ne bouge.
+        expect(scrollTopForDetail(row, count, ROW, to, VIEW, DETAIL)).toBe(to);
+      }
+    }
+  });
+
+  test("scrolled past the detail, the rows fill the view without a gap, down to the last one", () => {
+    for (const count of [40, 1_000, 5_000_000]) {
+      const { height } = windowFor(count, ROW, 0, VIEW);
+      for (const scrollTop of [0, 100, 150, 200, 260, 500, height + DETAIL - VIEW]) {
+        const w = windowFor(count, ROW, scrollTop, VIEW, { row: 5, height: DETAIL });
+        const covered = w.first <= 5 ? 0 : screenTop(w.first, 5, count, scrollTop);
+        expect(covered, `${count} ${scrollTop}`).toBeLessThanOrEqual(DETAIL);
+        if (w.first > 6) expect(covered, `${count} ${scrollTop}`).toBeLessThanOrEqual(0);
+        if (w.last < count - 1) expect(screenTop(w.last, 5, count, scrollTop) + ROW).toBeGreaterThanOrEqual(VIEW);
+      }
+      const end = height + DETAIL - VIEW;
+      expect(windowFor(count, ROW, end, VIEW, { row: 5, height: DETAIL }).last).toBe(count - 1);
+      expect(screenTop(count - 1, 5, count, end) + ROW).toBeCloseTo(VIEW, 3);
+    }
   });
 });

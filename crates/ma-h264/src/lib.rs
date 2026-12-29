@@ -34,13 +34,13 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::facts::HrdRate;
 use ma_core::hdr::{ContentLight, Mastering};
-use ma_core::{MsgDef, PictureType, Timecode};
+use ma_core::{MsgDef, PictureType, SeiTiming, Timecode};
 
 pub use grid::slice_grid;
 pub use info::{facts, nal_unit_name, seq_info};
 pub use labels::sar_of;
 pub use poc::{Poc, PocState};
-pub use slice::{SliceStart, slice_start};
+pub use slice::{SliceRefs, SliceStart, slice_start};
 
 use ma_bits::sat8;
 
@@ -117,6 +117,8 @@ pub struct Vui {
     pub timing: Option<Timing>,
     pub nal_hrd: Option<Hrd>,
     pub vcl_hrd: Option<Hrd>,
+    /// Lu jusqu'après les HRD : leur absence est sûre, et ceux qui sont là sont entiers.
+    pub hrd_known: bool,
     /// `low_delay_hrd_flag`, si un HRD est présent.
     pub low_delay_hrd: Option<bool>,
     pub pic_struct_present: bool,
@@ -139,13 +141,19 @@ pub struct Sps {
     pub log2_max_frame_num: u8,
     pub poc: PocParams,
     pub max_num_ref_frames: u8,
+    /// `gaps_in_frame_num_value_allowed_flag`.
+    pub gaps_in_frame_num_allowed: bool,
     pub width_mbs: u32,
     pub height_map_units: u32,
     pub frame_mbs_only: bool,
     pub mbaff: bool,
+    /// `direct_8x8_inference_flag` ; `None` : SPS coupé avant lui.
+    pub direct_8x8_inference: Option<bool>,
     /// Gauche, droite, haut, bas, en unités de rognage.
     pub crop: [u32; 4],
     pub vui: Option<Vui>,
+    /// `vui_parameters_present_flag` a été lu : sans `vui`, le SPS n'en a pas, ni HRD.
+    pub vui_known: bool,
     /// `chroma_format_idc` et les profondeurs de bits sont connus (lus, ou implicites hors des
     /// profils qui les portent) : un PPS peut compter ses listes et borner ses QP.
     pub chroma_ok: bool,
@@ -169,12 +177,15 @@ impl Default for Sps {
             log2_max_frame_num: 4,
             poc: PocParams::Type2,
             max_num_ref_frames: 0,
+            gaps_in_frame_num_allowed: false,
             width_mbs: 0,
             height_map_units: 0,
             frame_mbs_only: true,
             mbaff: false,
+            direct_8x8_inference: None,
             crop: [0; 4],
             vui: None,
+            vui_known: false,
             chroma_ok: false,
             core_ok: false,
             complete: false,
@@ -381,6 +392,20 @@ impl Context {
     /// n'est pas une faute, `End::Cut`).
     pub fn parse<R: Recorder>(&mut self, nal: &[u8], whole: bool, rec: &mut R) -> Parsed {
         nal::parse(self, nal, whole, rec)
+    }
+
+    /// Délais que porte l'unité SEI `nal` (désemballée, entière, en-tête compris), lus avec le SPS
+    /// désigné par [`Context::set_sei_sps`] ; rien pour une autre unité, ou sans SPS désigné.
+    #[must_use]
+    pub fn sei_timing(&self, nal: &[u8]) -> SeiTiming {
+        sei::timing(self, nal)
+    }
+
+    /// En-tête de la tranche `nal` (NAL 1 ou 5, désemballée, en-tête compris, fin coupée ou non) et ce
+    /// qu'il fait des références ; `None` pour une autre unité, ou si `pic_parameter_set_id` manque.
+    #[must_use]
+    pub fn slice_refs(&self, nal: &[u8]) -> Option<SliceRefs> {
+        slice::refs(self, nal)
     }
 }
 

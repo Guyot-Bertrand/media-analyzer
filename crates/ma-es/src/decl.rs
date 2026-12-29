@@ -46,9 +46,13 @@ pub struct StreamDecl {
     /// H.264 et HEVC : `video_full_range_flag` ; MPEG-2 : jamais déclarée.
     pub full_range: Option<bool>,
     /// La fréquence de `seq` se compare à une durée d'échantillon : H.264
-    /// `fixed_frame_rate_flag` et `frame_mbs_only` ; HEVC `!field_seq` ; MPEG-2
-    /// `progressive_sequence`. Toujours faux sans fréquence.
+    /// `fixed_frame_rate_flag` et `frame_mbs_only` ; HEVC `!field_seq`, et une
+    /// durée d'image que donne la fréquence : le flux n'annonce pas `pic_struct`, ou celui
+    /// d'une image ne répète aucune trame ; MPEG-2 `progressive_sequence`. Toujours faux sans
+    /// fréquence.
     pub frame_timing: bool,
+    /// HEVC : la durée d'une image dépend d'un `pic_struct` qui n'a pas été donné.
+    pub wants_pic_struct: bool,
 }
 
 /// Noms des champs comparés par [`param_diff`], dans son ordre.
@@ -72,11 +76,12 @@ pub const DECL_FIELDS: &[&str] = &[
 /// Déclarations du 1er SPS de `units` (NAL sans code de début, octets d'émulation compris ;
 /// HEVC : le VPS cité est pris s'il y est) ; MPEG-2 : 1er `sequence_header` puis ses
 /// extensions. `None` sans jeu lisible jusqu'à sa taille (H.264, HEVC : `core_ok`).
+/// `pic_struct` : HEVC, celui d'une image du flux, s'il est connu ([`StreamDecl::wants_pic_struct`]).
 #[must_use]
-pub fn stream_decl(codec: Codec, units: &[&[u8]]) -> Option<StreamDecl> {
+pub fn stream_decl(codec: Codec, units: &[&[u8]], pic_struct: Option<u8>) -> Option<StreamDecl> {
     match codec {
         Codec::H264 => h264(units),
-        Codec::Hevc => hevc(units),
+        Codec::Hevc => hevc(units, pic_struct),
         Codec::Mpeg2 => mpeg2(units),
     }
 }
@@ -108,6 +113,7 @@ fn declared(f: VideoFacts, frame_timing: bool) -> StreamDecl {
         colour,
         full_range: f.full_range,
         frame_timing: frame_timing && f.seq.frame_rate.is_some(),
+        wants_pic_struct: false,
         picture_rate: f.picture_rate,
         seq: f.seq,
     }
@@ -125,7 +131,7 @@ fn h264(units: &[&[u8]]) -> Option<StreamDecl> {
     Some(declared(f, timing))
 }
 
-fn hevc(units: &[&[u8]]) -> Option<StreamDecl> {
+fn hevc(units: &[&[u8]], pic_struct: Option<u8>) -> Option<StreamDecl> {
     let mut cx = ma_h265::Context::new();
     // Les VPS d'abord (qu'ils précèdent ou suivent le SPS), puis le 1er SPS.
     for u in units.iter().filter(|u| kind_of(Codec::Hevc, u) == Some(32)) {
@@ -137,9 +143,22 @@ fn hevc(units: &[&[u8]]) -> Option<StreamDecl> {
         return None;
     };
     let sps = cx.sps(id).filter(|s| s.core_ok)?;
-    let f = ma_h265::facts(sps, cx.vps(sps.vps_id), None);
-    let timing = f.coding != PictureCoding::Fields;
-    Some(declared(f, timing))
+    let vps = cx.vps(sps.vps_id);
+    let f = ma_h265::facts_shown(sps, vps, None, pic_struct);
+    let frames = f.coding != PictureCoding::Fields;
+    let told = ma_h265::frame_field_info(sps);
+    let fixed = fixed_rate(sps, vps);
+    // `pic_struct` ne donne la durée d'une image qu'à cadence fixe : sinon, le tic n'est qu'une unité de
+    // temps. Une image répétée dure plus que la fréquence ne le dit.
+    let timing = match pic_struct {
+        _ if !told => frames,
+        Some(0 | 3 | 4) => frames && fixed,
+        _ => false,
+    };
+    Some(StreamDecl {
+        wants_pic_struct: frames && fixed && told && pic_struct.is_none(),
+        ..declared(f, timing)
+    })
 }
 
 /// MPEG-2 : ni profil, ni niveau, ni couleurs, qu'aucun conteneur ne déclare sous cette forme.
@@ -161,6 +180,128 @@ fn mpeg2(units: &[&[u8]]) -> Option<StreamDecl> {
         colour: None,
         ..declared(f, timing)
     })
+}
+
+/// Unités d'un bloc de séquence MPEG-2 (codes de début internes compris).
+#[must_use]
+pub fn sequence_units(block: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut k = 0;
+    while k + 3 <= block.len() {
+        if block[k..k + 3] == [0, 0, 1] {
+            out.push(&block[start..k]);
+            k += 3;
+            start = k;
+        } else {
+            k += 1;
+        }
+    }
+    out.push(&block[start..]);
+    out.retain(|u| !u.is_empty());
+    out
+}
+
+/// Ce qu'un jeu de paramètres dit du temps, pour l'analyse de timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingDecl {
+    /// Images affichées par seconde, seulement si le jeu les dit fixes : H.264,
+    /// `fixed_frame_rate_flag` = 1 ; HEVC, durée fixe donnée par le HRD ; MPEG-2, toujours.
+    pub frame_rate: Option<Ratio>,
+    /// Faible délai : `low_delay_hrd_flag` (H.264, HEVC), `low_delay` (MPEG-2). Une image peut alors
+    /// arriver après son instant de décodage. HEVC : vrai si le HRD du SPS ou celui du VPS le dit,
+    /// pour ne pas accuser une image permise par l'un des deux ; `VideoFacts::low_delay_hrd` est
+    /// celui du seul HRD retenu.
+    pub low_delay: bool,
+    /// HEVC : la cadence est fixe, mais dépend d'un `pic_struct` qui n'a pas été donné.
+    pub wants_pic_struct: bool,
+}
+
+/// Lit `set` : SPS (H.264, HEVC ; `vps` : celui qu'il cite), ou séquence MPEG-2 et ses extensions,
+/// tels que les rend [`crate::ParamSetEvent`]. `None` s'il est illisible. `pic_struct` : HEVC, celui
+/// d'une image de la séquence, s'il est connu ([`TimingDecl::wants_pic_struct`]).
+#[must_use]
+pub fn timing_decl(
+    codec: Codec,
+    vps: Option<&[u8]>,
+    set: &[u8],
+    pic_struct: Option<u8>,
+) -> Option<TimingDecl> {
+    match codec {
+        Codec::H264 => {
+            let mut cx = ma_h264::Context::new();
+            let ma_h264::Unit::Sps { id } = cx.parse(&rbsp(set).data, true, &mut Fast).unit else {
+                return None;
+            };
+            let sps = cx.sps(id).filter(|s| s.core_ok)?;
+            Some(avc_timing(sps))
+        }
+        Codec::Hevc => {
+            let mut cx = ma_h265::Context::new();
+            if let Some(vps) = vps {
+                cx.parse(&rbsp(vps).data, true, &mut Fast);
+            }
+            let ma_h265::Unit::Sps { id } = cx.parse(&rbsp(set).data, true, &mut Fast).unit else {
+                return None;
+            };
+            let sps = cx.sps(id).filter(|s| s.core_ok)?;
+            Some(hevc_timing(sps, cx.vps(sps.vps_id), pic_struct))
+        }
+        Codec::Mpeg2 => {
+            let mut cx = ma_mpeg2v::Context::new();
+            for u in sequence_units(set) {
+                cx.parse(u, true, &mut Fast);
+            }
+            cx.sequence().map(mpeg2_timing)
+        }
+    }
+}
+
+pub(crate) fn avc_timing(sps: &ma_h264::Sps) -> TimingDecl {
+    let f = ma_h264::facts(sps, None);
+    TimingDecl {
+        frame_rate: f.seq.frame_rate.filter(|_| f.fixed_rate == Some(true)),
+        low_delay: sps.vui.as_ref().and_then(|v| v.low_delay_hrd) == Some(true),
+        wants_pic_struct: false,
+    }
+}
+
+/// HRD du SPS, puis du VPS.
+fn hrds<'a>(sps: &'a ma_h265::Sps, vps: Option<&'a ma_h265::Vps>) -> [Option<&'a ma_h265::Hrd>; 2] {
+    [
+        sps.vui.as_ref().and_then(|v| v.hrd.as_ref()),
+        vps.and_then(|v| v.hrd.as_ref()),
+    ]
+}
+
+/// Durée fixe d'image, donnée par le HRD de l'horloge qui donne la cadence : celle du VUI, sinon
+/// celle du VPS.
+fn fixed_rate(sps: &ma_h265::Sps, vps: Option<&ma_h265::Vps>) -> bool {
+    let clock = usize::from(sps.vui.as_ref().is_none_or(|v| v.timing.is_none()));
+    hrds(sps, vps)[clock].is_some_and(|h| h.complete && h.picture_ticks.is_some())
+}
+
+pub(crate) fn hevc_timing(
+    sps: &ma_h265::Sps,
+    vps: Option<&ma_h265::Vps>,
+    pic_struct: Option<u8>,
+) -> TimingDecl {
+    let f = ma_h265::facts_shown(sps, vps, None, pic_struct);
+    let fixed = fixed_rate(sps, vps);
+    let frames = f.coding != PictureCoding::Fields;
+    TimingDecl {
+        frame_rate: f.seq.frame_rate.filter(|_| fixed),
+        low_delay: hrds(sps, vps).into_iter().flatten().any(|h| h.low_delay),
+        wants_pic_struct: fixed && frames && pic_struct.is_none() && ma_h265::frame_field_info(sps),
+    }
+}
+
+pub(crate) fn mpeg2_timing(s: &ma_mpeg2v::Sequence) -> TimingDecl {
+    TimingDecl {
+        frame_rate: ma_mpeg2v::facts(s).seq.frame_rate,
+        low_delay: s.low_delay == Some(true),
+        wants_pic_struct: false,
+    }
 }
 
 /// Genre et identifiant de chaque jeu de paramètres de `units`, lus dans l'ordre avec un même
@@ -239,7 +380,7 @@ pub fn param_diff(codec: Codec, declared: &[u8], measured: &[u8]) -> Vec<&'stati
     };
     let decl = |u: &[u8]| {
         (kind_of(codec, u) == Some(sps))
-            .then(|| stream_decl(codec, &[u]))
+            .then(|| stream_decl(codec, &[u], None))
             .flatten()
     };
     let named: Vec<&'static str> = match (decl(declared), decl(measured)) {

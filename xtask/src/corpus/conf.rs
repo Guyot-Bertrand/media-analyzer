@@ -30,18 +30,18 @@ const EDITED_AU: usize = 5;
 
 /// Unité d'un ES à codes de début ; `start` : zéros et code de début qui la précèdent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Unit {
-    start: Vec<u8>,
-    data: Vec<u8>,
+pub(super) struct Unit {
+    pub(super) start: Vec<u8>,
+    pub(super) data: Vec<u8>,
 }
 
 /// Access unit (un PES) : horodatages et unités.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Au {
-    pts: u64,
+pub(super) struct Au {
+    pub(super) pts: u64,
     /// DTS effectif (le PTS si le PES n'en porte pas).
-    dts: u64,
-    units: Vec<Unit>,
+    pub(super) dts: u64,
+    pub(super) units: Vec<Unit>,
 }
 
 impl Au {
@@ -65,7 +65,7 @@ impl Au {
         Au { pts, dts, units }
     }
 
-    fn es(&self) -> Vec<u8> {
+    pub(super) fn es(&self) -> Vec<u8> {
         self.units
             .iter()
             .flat_map(|u| [u.start.as_slice(), &u.data].concat())
@@ -119,7 +119,7 @@ fn video_pes(ts: &[u8]) -> anyhow::Result<Vec<Pes>> {
         .collect()
 }
 
-fn access_units(ts: &[u8]) -> anyhow::Result<Vec<Au>> {
+pub(super) fn access_units(ts: &[u8]) -> anyhow::Result<Vec<Au>> {
     Ok(video_pes(ts)?.into_iter().map(|p| p.au).collect())
 }
 
@@ -177,7 +177,7 @@ fn repack(old: &[&[u8]], pes: &[u8]) -> Vec<[u8; TS_PACKET]> {
 
 /// TS dont les access units vidéo sont modifiées par `edit` ; les paquets des access units
 /// intactes et des autres PID sont gardés, les compteurs de continuité de la vidéo renumérotés.
-fn edit_ts(
+pub(super) fn edit_ts(
     ts: &[u8],
     edit: impl FnOnce(&mut Vec<Au>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<u8>> {
@@ -221,14 +221,14 @@ fn edit_ts(
 // ---------------------------------------------------------------------------------------------
 
 /// Bits d'une unité sans octets d'émulation, avec une position de lecture.
-struct Bits {
-    bits: Vec<bool>,
-    at: usize,
+pub(super) struct Bits {
+    pub(super) bits: Vec<bool>,
+    pub(super) at: usize,
 }
 
 impl Bits {
     /// Unité `unit` (en-tête compris), lue à partir de l'octet `skip`.
-    fn new(unit: &[u8], skip: usize) -> Bits {
+    pub(super) fn new(unit: &[u8], skip: usize) -> Bits {
         Bits {
             bits: unescape(unit)
                 .iter()
@@ -238,7 +238,7 @@ impl Bits {
         }
     }
 
-    fn u(&mut self, n: usize) -> anyhow::Result<u32> {
+    pub(super) fn u(&mut self, n: usize) -> anyhow::Result<u32> {
         let v = self
             .bits
             .get(self.at..self.at + n)
@@ -263,7 +263,7 @@ impl Bits {
     }
 
     /// Unité réécrite (octets d'émulation refaits ; bits complétés à l'octet).
-    fn unit(&self) -> Vec<u8> {
+    pub(super) fn unit(&self) -> Vec<u8> {
         let bytes: Vec<u8> = self
             .bits
             .chunks(8)

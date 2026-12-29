@@ -7,8 +7,8 @@
 //! désigné, la suite de la charge opaque s'il est inconnu), `time_code` (§D.2.27), les SEI HDR
 //! (`mastering_display_colour_volume`, `content_light_level_info`,
 //! `alternative_transfer_characteristics`) et, si
-//! `Context::set_sei_sps` désigne un SPS avec VUI (D10), `buffering_period` (§D.2.2, HRD requis)
-//! et `pic_timing` (§D.2.3) ; dans une SEI suffixe, `decoded_picture_hash` (§D.2.20) si
+//! `Context::set_sei_sps` désigne un SPS avec VUI ou un HRD du VPS (D10), `buffering_period`
+//! (§D.2.2, HRD requis) et `pic_timing` (§D.2.3) ; dans une SEI suffixe, `decoded_picture_hash` (§D.2.20) si
 //! `Context::set_sei_sps` désigne un SPS (le nombre de composantes suit `chroma_format_idc`,
 //! D10). Les autres charges sont un champ opaque `sei_payload`.
 //!
@@ -20,7 +20,8 @@
 //! Une charge plus courte que sa syntaxe est une unité tronquée marquée sur son groupe ; la
 //! lecture reprend au message suivant, que `payloadSize` situe.
 
-use crate::{Context, Hrd, SeiInfo, Unit, Vui, labels, nal, rules, sat8};
+use crate::info::{frame_field_info, sei_hrd};
+use crate::{Context, Hrd, SeiInfo, Sps, Timing, Unit, labels, nal, rules, sat8, sat32};
 use ma_bits::labels::{counting_type, delay, msg, pic_struct_h265, source_scan_type};
 use ma_bits::rules::RESERVED;
 use ma_bits::sei::{
@@ -28,8 +29,8 @@ use ma_bits::sei::{
     user_data_unregistered,
 };
 use ma_bits::userdata::{UserData, t35};
-use ma_bits::{BitError, Recorder, Syntax};
-use ma_core::{Interp, Timecode};
+use ma_bits::{BitError, Fast, Recorder, Syntax};
+use ma_core::{BufferingPeriod, InitialDelay, Interp, SeiTiming, Timecode};
 
 /// Lit une unité SEI (type 39 préfixe, 40 suffixe) ; `Unit::Sei` même si la lecture échoue en
 /// route.
@@ -39,40 +40,78 @@ pub(crate) fn read<R: Recorder>(
     ty: u8,
     unit: &mut Unit,
 ) -> Result<(), BitError> {
-    let sps = ctx.sei_sps.and_then(|id| ctx.sps(id));
-    let mut st = State {
-        ctx,
-        prefix: ty == 39,
-        vui: sps.and_then(|sps| sps.vui.as_ref()),
-        chroma_format_idc: sps.map(|sps| sps.chroma_format_idc),
-        info: SeiInfo::default(),
-        recovery_seen: false,
-    };
-    let r = s
-        .group("sei_rbsp", |s| {
-            loop {
-                message(s, &mut st)?;
-                if !s.bits.more_rbsp_data() {
-                    return Ok(());
-                }
-            }
-        })
-        .and_then(|()| nal::trailing(s));
+    let mut st = State::new(ctx, ty == 39);
+    let r = messages(s, &mut st).and_then(|()| nal::trailing(s));
     *unit = Unit::Sei(st.info);
     r
+}
+
+/// Voir [`Context::sei_timing`] ; mêmes lectures que [`read`], délais gardés.
+pub(crate) fn timing(ctx: &Context, nal: &[u8]) -> SeiTiming {
+    let mut st = State::new(ctx, true);
+    // En-tête de NAL : type 39, `nuh_layer_id` = 0.
+    let prefix = matches!(nal, [a, b, ..] if (a >> 1) & 0x3F == 39 && a & 1 == 0 && b >> 3 == 0);
+    if !prefix || st.sps.is_none() {
+        return SeiTiming::default();
+    }
+    st.timing = Some(SeiTiming::default());
+    let mut rec = Fast;
+    let mut s = Syntax::new(nal, &mut rec);
+    // Les bits de fin comptent : sans eux, l'unité est coupée entre deux messages.
+    let r = s
+        .bits
+        .skip(16)
+        .and_then(|()| messages(&mut s, &mut st))
+        .and_then(|()| nal::trailing(&mut s));
+    let mut t = st.timing.unwrap_or_default();
+    t.unreadable |= r.is_err();
+    t
+}
+
+/// Messages de l'unité, jusqu'au bit d'arrêt.
+fn messages<R: Recorder>(s: &mut Syntax<'_, '_, R>, st: &mut State<'_>) -> Result<(), BitError> {
+    s.group("sei_rbsp", |s| {
+        loop {
+            message(s, st)?;
+            if !s.bits.more_rbsp_data() {
+                return Ok(());
+            }
+        }
+    })
 }
 
 struct State<'v> {
     ctx: &'v Context,
     prefix: bool,
-    /// VUI du SPS désigné par `Context::set_sei_sps` (D10).
-    vui: Option<&'v Vui>,
-    /// `chroma_format_idc` du SPS désigné par `Context::set_sei_sps` (D10).
-    chroma_format_idc: Option<u8>,
+    /// SPS désigné par `Context::set_sei_sps` (D10).
+    sps: Option<&'v Sps>,
+    /// HRD qui donne les longueurs des délais, et vrai si elles sont sûres ([`sei_hrd`]).
+    hrd: Option<&'v Hrd>,
+    lengths_known: bool,
     info: SeiInfo,
+    /// Délais, gardés seulement pour [`timing`] : l'indexation ne les demande pas.
+    timing: Option<SeiTiming>,
     /// Un message `recovery_point` a déjà été vu (lisible ou non) : il décide de
     /// `recovery_poc_cnt`.
     recovery_seen: bool,
+}
+
+impl<'v> State<'v> {
+    fn new(ctx: &'v Context, prefix: bool) -> State<'v> {
+        let sps = ctx.sei_sps.and_then(|id| ctx.sps(id));
+        let (hrd, lengths_known) =
+            sps.map_or((None, false), |sps| sei_hrd(sps, ctx.vps(sps.vps_id)));
+        State {
+            ctx,
+            prefix,
+            sps,
+            hrd,
+            lengths_known,
+            info: SeiInfo::default(),
+            timing: None,
+            recovery_seen: false,
+        }
+    }
 }
 
 fn message<R: Recorder>(s: &mut Syntax<'_, '_, R>, st: &mut State<'_>) -> Result<(), BitError> {
@@ -81,12 +120,18 @@ fn message<R: Recorder>(s: &mut Syntax<'_, '_, R>, st: &mut State<'_>) -> Result
         st.info.messages = st.info.messages.saturating_add(1);
         payload(s, size, &rules::SEI_SIZE, |s| {
             let r = body(s, ty, size, st);
+            let timing = st.prefix && matches!(ty, 0 | 1);
+            if let (true, Some(t)) = (timing, &mut st.timing) {
+                t.unreadable |= r.is_err() || !st.lengths_known;
+            }
+            // Délais laissés opaques, faute de longueurs : ce ne sont pas des bits d'alignement.
+            let unread = timing && st.hrd.is_none() && !st.lengths_known;
             // Différent de ma-h264 à dessein : en HEVC, une charge peut porter des données
             // d'extension (`reserved_payload_extension_data`) avant les bits d'alignement ;
             // s'il reste plus qu'un alignement, tout le reste est opaque. H.264 n'a pas
             // d'extension de charge (§D.1.1) : les bits d'alignement suivent toujours la charge.
             let tail = s.bits.bits_left();
-            if r.is_ok() && !s.bits.is_byte_aligned() && tail < 8 {
+            if r.is_ok() && !unread && !s.bits.is_byte_aligned() && tail < 8 {
                 s.flag("payload_bit_equal_to_one")?;
                 while !s.bits.is_byte_aligned() {
                     s.flag("payload_bit_equal_to_zero")?;
@@ -108,6 +153,7 @@ fn body<R: Recorder>(
     size: u32,
     st: &mut State<'_>,
 ) -> Result<(), BitError> {
+    let known = st.lengths_known;
     let info = &mut st.info;
     match (ty, st.prefix) {
         (4, _) => {
@@ -126,18 +172,42 @@ fn body<R: Recorder>(
                 user_data_unregistered(s, size)
             })
             .map(drop),
-        (0, true) => match st.vui.and_then(|v| v.hrd.as_ref()) {
-            Some(hrd) => s.group("buffering_period", |s| buffering_period(s, hrd)),
-            None => Ok(()),
-        },
-        (1, true) => match st.vui {
-            Some(vui) => {
-                let pic_struct = s.group("pic_timing", |s| pic_timing(s, vui))?;
-                info.pic_struct = info.pic_struct.or(pic_struct);
-                Ok(())
+        (0, true) => {
+            let (Some(sps), Some(h)) = (st.sps, st.hrd) else {
+                return Ok(());
+            };
+            let mut bp = BufferingPeriod::default();
+            let keep = st.timing.is_some().then_some(&mut bp);
+            let clock = Clock::of(sps, h);
+            let id = s.group("buffering_period", |s| buffering_period(s, h, &clock, keep))?;
+            if let Some(t) = &mut st.timing {
+                // Un autre SPS a d'autres longueurs : ce qui est lu n'est pas sûr.
+                let own = known && u32::from(sps.id) == id;
+                t.unreadable |= !own;
+                if own && (h.nal || h.vcl) && t.buffering.is_none() {
+                    t.buffering = Some(bp);
+                }
             }
-            None => Ok(()),
-        },
+            Ok(())
+        }
+        (1, true) => {
+            let read = |sps: &&Sps| sps.vui.is_some() || frame_field_info(sps) || st.hrd.is_some();
+            let Some(sps) = st.sps.filter(read) else {
+                return Ok(());
+            };
+            let p = s.group("pic_timing", |s| pic_timing(s, sps, st.hrd))?;
+            info.pic_struct = info.pic_struct.or(p.pic_struct);
+            if let Some(t) = &mut st.timing
+                && let (true, None, Some((minus1, output))) = (known, t.cpb_removal_delay, p.delays)
+            {
+                // 2^32 ticks ne tiennent pas : aucune valeur plutôt qu'une fausse.
+                let removal = minus1.checked_add(1);
+                t.unreadable |= removal.is_none();
+                t.cpb_removal_delay = removal;
+                t.dpb_output_delay = removal.map(|_| output);
+            }
+            Ok(())
+        }
         (6, true) => {
             let first = !st.recovery_seen;
             st.recovery_seen = true;
@@ -152,7 +222,7 @@ fn body<R: Recorder>(
         (129, true) => s.group("active_parameter_sets", |s| {
             active_parameter_sets(s, st.ctx)
         }),
-        (132, false) => match st.chroma_format_idc {
+        (132, false) => match st.sps.map(|sps| sps.chroma_format_idc) {
             Some(chroma) => s.group("decoded_picture_hash", |s| decoded_picture_hash(s, chroma)),
             None => Ok(()),
         },
@@ -292,111 +362,205 @@ fn time_code<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<Option<Timecode>,
     Ok(first)
 }
 
+/// Durée du tick d'horloge du SPS actif et de ses sous-ticks (équations C-1 et C-2). Sans horloge
+/// dans le SPS, aucun délai n'est donné en ms (SYN.SEI.04).
+struct Clock {
+    timing: Option<Timing>,
+    /// Sous-ticks par tick.
+    divisor: u16,
+}
+
+impl Clock {
+    fn of(sps: &Sps, h: &Hrd) -> Clock {
+        Clock {
+            timing: sps.vui.as_ref().and_then(|v| v.timing),
+            divisor: h.tick_divisor,
+        }
+    }
+
+    /// Note la durée de `v` ticks sur le dernier champ lu.
+    fn ticks<R: Recorder>(&self, s: &mut Syntax<'_, '_, R>, v: u64) {
+        self.note(s, v, 1);
+    }
+
+    /// De même pour `v` sous-ticks.
+    fn sub_ticks<R: Recorder>(&self, s: &mut Syntax<'_, '_, R>, v: u64) {
+        self.note(s, v, self.divisor);
+    }
+
+    fn note<R: Recorder>(&self, s: &mut Syntax<'_, '_, R>, v: u64, divisor: u16) {
+        let d = self.timing.and_then(|t| {
+            let den = u64::from(t.time_scale) * u64::from(divisor);
+            delay(v, t.num_units_in_tick, den)
+        });
+        if let Some(d) = d {
+            s.interp(d);
+        }
+    }
+}
+
+/// Couple de délais `names` du CPB `i`, en 90 kHz.
+fn initial_delay<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    i: u32,
+    names: [&'static str; 2],
+    len: u32,
+) -> Result<InitialDelay, BitError> {
+    let mut read = |name| {
+        let v = s.at(&[i]).u(name, len)?;
+        if let Some(d) = delay(v, 1, 90_000) {
+            s.interp(d);
+        }
+        Ok(sat32(v))
+    };
+    Ok(InitialDelay {
+        delay: read(names[0])?,
+        offset: read(names[1])?,
+    })
+}
+
 /// Lu avec le HRD du SPS désigné par `Context::set_sei_sps` (D10 : celui de la 1re tranche de
-/// l'image), et non avec le SPS de son propre `bp_seq_parameter_set_id`.
-fn buffering_period<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &Hrd) -> Result<(), BitError> {
-    s.ue("bp_seq_parameter_set_id")?;
+/// l'image), et non avec le SPS de son propre `bp_seq_parameter_set_id`, qui est rendu. Les valeurs
+/// vont dans `keep`, s'il est demandé.
+fn buffering_period<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    h: &Hrd,
+    clock: &Clock,
+    keep: Option<&mut BufferingPeriod>,
+) -> Result<u32, BitError> {
+    let mut unused = BufferingPeriod::default();
+    let kept = keep.is_some();
+    let out = keep.unwrap_or(&mut unused);
+    let id = s.ue("bp_seq_parameter_set_id")?;
     // Inféré à 0 quand il est absent.
     let irap = !h.sub_pic_params && s.flag("irap_cpb_params_present_flag")?;
     if irap {
-        s.u("cpb_delay_offset", u32::from(h.au_cpb_removal_delay_length))?;
-        s.u("dpb_delay_offset", u32::from(h.dpb_output_delay_length))?;
+        let v = s.u("cpb_delay_offset", u32::from(h.au_cpb_removal_delay_length))?;
+        clock.ticks(s, v);
+        out.cpb_delay_offset = sat32(v);
+        let v = s.u("dpb_delay_offset", u32::from(h.dpb_output_delay_length))?;
+        clock.ticks(s, v);
+        out.dpb_delay_offset = sat32(v);
     }
-    s.flag("concatenation_flag")?;
-    s.u(
+    out.concatenation = s.flag("concatenation_flag")?;
+    let delta = s.u(
         "au_cpb_removal_delay_delta_minus1",
         u32::from(h.au_cpb_removal_delay_length),
-    )?;
+    )? + 1;
+    clock.ticks(s, delta);
+    out.cpb_removal_delay_delta = u32::try_from(delta).ok();
     let len = u32::from(h.initial_cpb_removal_delay_length);
     let alt = h.sub_pic_params || irap;
-    for (present, names) in [
+    for (present, names, alt_names, list, alt_list) in [
         (
             h.nal,
             [
                 "nal_initial_cpb_removal_delay",
                 "nal_initial_cpb_removal_offset",
+            ],
+            [
                 "nal_initial_alt_cpb_removal_delay",
                 "nal_initial_alt_cpb_removal_offset",
             ],
+            &mut out.nal,
+            &mut out.nal_alt,
         ),
         (
             h.vcl,
             [
                 "vcl_initial_cpb_removal_delay",
                 "vcl_initial_cpb_removal_offset",
+            ],
+            [
                 "vcl_initial_alt_cpb_removal_delay",
                 "vcl_initial_alt_cpb_removal_offset",
             ],
+            &mut out.vcl,
+            &mut out.vcl_alt,
         ),
     ] {
         if !present {
             continue;
         }
         for i in 0..u32::from(h.cpb_cnt) {
-            let n = if alt { 4 } else { 2 };
-            for name in &names[..n] {
-                let v = s.at(&[i]).u(name, len)?;
-                if let Some(d) = delay(v, 1, 90_000) {
-                    s.interp(d);
+            let d = initial_delay(s, i, names, len)?;
+            // L'indexation ne garde rien : aucune allocation.
+            if kept {
+                list.push(d);
+            }
+            if alt {
+                let d = initial_delay(s, i, alt_names, len)?;
+                if kept {
+                    alt_list.push(d);
                 }
             }
         }
     }
-    Ok(())
+    Ok(id)
 }
 
-/// `pic_timing` ; rend `pic_struct` s'il est présent. `CpbDpbDelaysPresentFlag` : HRD NAL ou VCL présent.
-fn pic_timing<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result<Option<u8>, BitError> {
-    let mut pic_struct = None;
-    if vui.frame_field_info_present {
+/// Ce que porte une `pic_timing` ; `None` : absent.
+#[derive(Default)]
+struct PicTiming {
+    pic_struct: Option<u8>,
+    /// `au_cpb_removal_delay_minus1` et `pic_dpb_output_delay`, en ticks.
+    delays: Option<(u32, u32)>,
+}
+
+/// `CpbDpbDelaysPresentFlag` : HRD NAL ou VCL présent.
+fn pic_timing<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    sps: &Sps,
+    hrd: Option<&Hrd>,
+) -> Result<PicTiming, BitError> {
+    let mut out = PicTiming::default();
+    if frame_field_info(sps) {
         let ps = sat8(s.u("pic_struct", 4)?);
         s.interp(pic_struct_h265(ps));
-        pic_struct = Some(ps);
+        out.pic_struct = Some(ps);
         let scan = s.u("source_scan_type", 2)?;
         s.interp(source_scan_type(scan));
         s.flag("duplicate_flag")?;
     }
-    let Some(h) = vui.hrd.as_ref().filter(|h| h.nal || h.vcl) else {
-        return Ok(pic_struct);
+    let Some(h) = hrd.filter(|h| h.nal || h.vcl) else {
+        return Ok(out);
     };
-    // Périodes d'horloge : `au_cpb_removal_delay_minus1` + 1, `pic_dpb_output_delay`.
-    for (name, len, plus) in [
-        (
-            "au_cpb_removal_delay_minus1",
-            h.au_cpb_removal_delay_length,
-            1,
-        ),
-        ("pic_dpb_output_delay", h.dpb_output_delay_length, 0),
-    ] {
-        let v = s.u(name, u32::from(len))?.saturating_add(plus);
-        let tick = vui.timing.as_ref();
-        if let Some(i) = tick.and_then(|t| delay(v, t.num_units_in_tick, t.time_scale)) {
-            s.interp(i);
-        }
-    }
+    let clock = Clock::of(sps, h);
+    let minus1 = s.u(
+        "au_cpb_removal_delay_minus1",
+        u32::from(h.au_cpb_removal_delay_length),
+    )?;
+    clock.ticks(s, minus1 + 1);
+    let output = s.u("pic_dpb_output_delay", u32::from(h.dpb_output_delay_length))?;
+    clock.ticks(s, output);
+    out.delays = Some((sat32(minus1), sat32(output)));
     if !h.sub_pic_params {
-        return Ok(pic_struct);
+        return Ok(out);
     }
-    s.u(
+    let du_output = s.u(
         "pic_dpb_output_du_delay",
         u32::from(h.dpb_output_delay_du_length),
     )?;
+    clock.sub_ticks(s, du_output);
     if !h.sub_pic_cpb_params_in_pic_timing_sei {
-        return Ok(pic_struct);
+        return Ok(out);
     }
     let units = s.ue("num_decoding_units_minus1")?;
     let incr = u32::from(h.du_cpb_removal_delay_increment_length);
     let common = s.flag("du_common_cpb_removal_delay_flag")?;
     if common {
-        s.u("du_common_cpb_removal_delay_increment_minus1", incr)?;
+        let v = s.u("du_common_cpb_removal_delay_increment_minus1", incr)?;
+        clock.sub_ticks(s, v + 1);
     }
     // Chaque tour lit au moins un bit : la boucle est bornée par la charge.
     for i in 0..=units {
         s.at(&[i]).ue("num_nalus_in_du_minus1")?;
         if !common && i < units {
-            s.at(&[i])
+            let v = s
+                .at(&[i])
                 .u("du_cpb_removal_delay_increment_minus1", incr)?;
+            clock.sub_ticks(s, v + 1);
         }
     }
-    Ok(pic_struct)
+    Ok(out)
 }

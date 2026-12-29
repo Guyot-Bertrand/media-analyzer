@@ -2472,6 +2472,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-buffer"
+version = "0.9.1"
+dependencies = [
+ "ma-bits",
+ "ma-conform",
+ "ma-core",
+ "ma-es",
+ "ma-h264",
+ "ma-h265",
+ "ma-mpeg2v",
+ "ma-testkit",
+ "ma-trace",
+]
+
+[[package]]
 name = "ma-conform"
 version = "0.9.1"
 dependencies = [
@@ -2543,6 +2558,7 @@ dependencies = [
  "libc",
  "ma-bits",
  "ma-bmff",
+ "ma-buffer",
  "ma-core",
  "ma-dash",
  "ma-decode",
@@ -2555,6 +2571,7 @@ dependencies = [
  "ma-open",
  "ma-store",
  "ma-testkit",
+ "ma-timing",
  "ma-tr101290",
  "ma-trace",
  "ma-ts",
@@ -2679,6 +2696,7 @@ dependencies = [
  "ma-align",
  "ma-bits",
  "ma-bmff",
+ "ma-buffer",
  "ma-conform",
  "ma-core",
  "ma-dash",
@@ -2688,6 +2706,7 @@ dependencies = [
  "ma-net",
  "ma-store",
  "ma-testkit",
+ "ma-timing",
  "ma-tr101290",
  "ma-trace",
  "ma-ts",
@@ -2731,6 +2750,17 @@ dependencies = [
  "tempfile",
  "toml",
  "url",
+]
+
+[[package]]
+name = "ma-timing"
+version = "0.9.1"
+dependencies = [
+ "ma-core",
+ "ma-io",
+ "ma-testkit",
+ "ma-trace",
+ "ma-ts",
 ]
 
 [[package]]

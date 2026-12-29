@@ -27,7 +27,7 @@ export function useOptionalSettingsFlow(): SettingsFlow | null {
   return useContext(SettingsFlowContext);
 }
 
-/** Section liée à l'onglet de la vue courante : Transport et Débits ⇒ TR 101 290, Syntaxe (la fiche en clair) ⇒ Conformité vidéo, Segments, Manifeste et Variantes ⇒ OTT, Boîtes ⇒ MP4, etc. */
+/** Section liée à l'onglet de la vue courante : Transport et Débits ⇒ TR 101 290, Syntaxe (la fiche en clair) ⇒ Conformité vidéo, Timing ⇒ Timing et buffers, Segments, Manifeste et Variantes ⇒ OTT, Boîtes ⇒ MP4, etc. */
 export function sectionOfTab(tab: string | null): SettingsSection {
   switch (tab) {
     case "transport":
@@ -37,6 +37,8 @@ export function sectionOfTab(tab: string | null): SettingsSection {
       return "video";
     case "syntax":
       return "conformance";
+    case "timing":
+      return "timing";
     case "segments":
     case "manifest":
     case "variants":

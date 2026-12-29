@@ -17,6 +17,7 @@ use ma_core::Severity;
 use ma_core::facts::FactId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
+use crate::curves::{NewEpisode, insert_episodes};
 use crate::report::{severity_code, severity_of};
 use crate::runs::RunId;
 
@@ -88,17 +89,19 @@ pub(crate) struct VerdictBatch {
     pub unjudged: Vec<Unjudged>,
     /// Avec leur piste.
     pub measured: Vec<(u32, MeasuredRow)>,
+    /// Épisodes d'une analyse par piste, chacun avec le rang de son message dans le lot.
+    pub episodes: Vec<(usize, NewEpisode)>,
 }
 
 impl VerdictBatch {
     pub fn is_empty(&self) -> bool {
-        self.verdicts.is_empty() && self.unjudged.is_empty() && self.measured.is_empty()
+        self.longest() == 0
     }
 
     /// Longueur de sa plus longue liste.
     pub fn longest(&self) -> usize {
         let verdicts = self.verdicts.len().max(self.unjudged.len());
-        verdicts.max(self.measured.len())
+        verdicts.max(self.measured.len()).max(self.episodes.len())
     }
 }
 
@@ -148,7 +151,8 @@ pub(crate) fn insert(
     for (track, m) in &batch.measured {
         st.execute(params![run, track, m.seq, m.max_bps, m.rap_max, m.rap_mean])?;
     }
-    Ok((batch.verdicts.len() + batch.unjudged.len() + batch.measured.len()) as u64)
+    let episodes = insert_episodes(tx, run, &batch.episodes, seqs)?;
+    Ok(episodes + (batch.verdicts.len() + batch.unjudged.len() + batch.measured.len()) as u64)
 }
 
 /// Ce que l'analyse a conclu d'une séquence ([`crate::Store::sequence_results`]).

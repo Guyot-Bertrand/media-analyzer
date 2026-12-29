@@ -727,6 +727,40 @@ async function showRows(click: string, rows: string, count: number, timeoutMs = 
   return typeof ms === "number" && Number.isFinite(ms) ? Math.round(ms * 10) / 10 : null;
 }
 
+/**
+ * Dans la page : `count` changements de fenêtre de l'onglet Timing. `redraw` : du clic à l'animation qui suit les
+ * graphes redessinés ; `detail` : à la fin de la dernière lecture de cette fenêtre (`timing_series`), dessin non compris.
+ */
+async function pageZooms(a: { count: number }): Promise<{ redraw: number[]; detail: number[] }> {
+  const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+  const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const page = window as unknown as { __maBenchCalls?: { m: string; t0: number; t1: number }[]; __maBenchInFlight?: number };
+  const button = (id: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const shown = (): string => button("timing-zoom-all")?.textContent ?? "";
+  const out: { redraw: number[]; detail: number[] } = { redraw: [], detail: [] };
+  for (let i = 0; i < a.count; i++) {
+    // Dix fois plus près, puis retour à tout le fichier.
+    const click = button(i % 11 === 10 ? "timing-zoom-all" : "timing-zoom-in");
+    if (click === null) break;
+    const before = shown();
+    const t0 = performance.now();
+    click.click();
+    while (shown() === before && performance.now() - t0 < 5_000) await frame();
+    if (shown() === before) break;
+    await frame();
+    out.redraw.push(performance.now() - t0);
+    // Lectures de cette fenêtre : finies, et aucune autre pendant un quart de seconde.
+    let quiet = performance.now();
+    while (performance.now() - quiet < 250 && performance.now() - t0 < 10_000) {
+      await wait(10);
+      if ((page.__maBenchInFlight ?? 0) > 0) quiet = performance.now();
+    }
+    const reads = (page.__maBenchCalls ?? []).filter((c) => c.m === "timing_series" && c.t0 >= t0);
+    if (reads.length > 0) out.detail.push(Math.max(...reads.map((c) => c.t1)) - t0);
+  }
+  return out;
+}
+
 /** MPD statique d'un AdaptationSet vidéo, corps des Representations donné. */
 function mpdOf(seconds: number, body: string): string {
   return (
@@ -1300,6 +1334,7 @@ describe("measure", function () {
             const input = document.querySelector<HTMLInputElement>('[data-testid="goto-input"]');
             if (input === null) return;
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(to));
+            input.dispatchEvent(new Event("input", { bubbles: true }));
             input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
           }, CBR_FRAMES - 1 - (i % 50)),
         );
@@ -1518,6 +1553,29 @@ describe("measure", function () {
     } finally {
       await server.stop();
     }
+  });
+
+  // PERF.TIMING.01 : boutons de zoom de l'onglet Timing sur le TS long, analyses finies. Application relancée ; l'état se
+  // lit dans la page : `isExisting` du pilote WebKit rend parfois faux sans fin sur des graphes affichés.
+  it("mpts_long timing windows @measure @timing", async function () {
+    this.timeout(1_800_000);
+    await record("mpts_long:timing-window", async () => {
+      await restartApp();
+      await open("mpts_long.ts");
+      await indexed();
+      await tab("timing");
+      const shown = (): Promise<boolean> =>
+        browser.execute(
+          () =>
+            document.querySelectorAll('[data-testid="timing-panel-buffer"] .tm-canvas[data-ready="true"]').length === 3 &&
+            document.querySelector('[data-testid="timing-buffers"]') === null,
+        );
+      await until("graphes des buffers, passe finie", shown, 300_000);
+      await waitCalm();
+      const zooms = await limited("pageZooms", 300_000, browser.execute(pageZooms, { count: 44 }));
+      const round = (v: number[]): number[] => v.filter(Number.isFinite).map((x) => Math.round(x * 10) / 10);
+      return { complete: 1, redraw: stats(round(zooms.redraw)), detail: stats(round(zooms.detail)) };
+    });
   });
 
   // Passe en décodage logiciel (Tâche 15a : PERF.SEEK.01, 2e critère ; PERF.JOB.01 en logiciel),

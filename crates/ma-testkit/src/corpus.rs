@@ -249,6 +249,10 @@ pub struct CorpusEntry {
     /// (`VCONF.CLEAN.01`).
     #[serde(default)]
     pub clean: bool,
+    /// Entrée saine : règles de timing (`tim-*`, `buf-*`) qu'elle lève quand même, vrai défaut de
+    /// son encodeur ou de son multiplexeur. Le reste de `clean` vaut toujours.
+    #[serde(default)]
+    pub timing_except: Vec<String>,
     /// Messages de conformité vidéo attendus ; voir [`CorpusEntry::conf_expects`].
     #[serde(default)]
     conf_expect: Vec<ConfExpected>,
@@ -1059,8 +1063,10 @@ mod tests {
         // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c),
         // 11 entrées DASH (M8d).
         // 28 entrées de conformité vidéo (M8e).
-        assert_eq!(entries().len(), 79 + 67 + 11 + 28);
-        assert_eq!(all().len(), 79 + 67 + 11 + 28);
+        // 13 entrées de timing et de buffers (M8f).
+        assert_eq!(entries().len(), 79 + 67 + 11 + 28 + 13);
+        assert_eq!(all().len(), 79 + 67 + 11 + 28 + 13);
+        assert_eq!(all().iter().filter(|e| e.has("timing")).count(), 13);
         assert_eq!(all().iter().filter(|e| e.has("conf")).count(), 28);
         assert_eq!(all().iter().filter(|e| e.has("dash")).count(), 11);
         assert_eq!(all().iter().filter(|e| e.has("mp4_injected")).count(), 67);
@@ -1219,6 +1225,8 @@ mod tests {
             "mp4_open_gop",
             "conf_level",
             "conf_level_frag",
+            "h264_hrd_cbr_mp4",
+            "mp4_irregular_pts",
         ];
         // Fichiers fautifs de l'injecteur MP4 (`mp4_injected`) exclus : voir
         // `injected_entries_carry_their_recipe`.
@@ -1491,6 +1499,13 @@ mod tests {
         for e in all() {
             assert!(!e.clean || e.conf_expects().is_empty(), "{}", e.name);
             assert!(!e.clean || e.syntax_expect().is_empty(), "{}", e.name);
+            assert!(
+                e.timing_except
+                    .iter()
+                    .all(|r| e.clean && (r.starts_with("tim-") || r.starts_with("buf-"))),
+                "{}",
+                e.name
+            );
             assert!(
                 !e.has("conf") || e.clean == e.conf_expects().is_empty(),
                 "{}",

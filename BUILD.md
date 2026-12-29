@@ -68,10 +68,17 @@ rustup toolchain install nightly --profile minimal
 cargo install cargo-fuzz --locked
 ```
 
-`cargo xtask fuzz [--time <s>] [--target <nom>]` lance les cibles de `fuzz/` (600 s chacune par
-défaut) sur le corpus accumulé dans `fuzz/corpus/<cible>/` (ignoré par git) ; `cargo xtask ci` en
-lance 20 s chacune sur un dossier temporaire qui ne contient que les amorces (la durée de l'étape
-ne dépend pas du corpus accumulé). Quand ce corpus grossit (chargement long au démarrage d'un
+`cargo xtask fuzz [--time <s>] [--target <nom>]… [--jobs <N>]` lance les cibles de `fuzz/` (600 s
+chacune par défaut, toutes sans `--target`, qui se répète) sur le corpus accumulé dans
+`fuzz/corpus/<cible>/` (ignoré par git). Les cibles sont d'abord construites une fois
+(`cargo +nightly fuzz build` ; un échec arrête tout), puis lancées `N` à la fois (`--jobs`, de 1 à
+8, 5 par défaut ; libFuzzer borne chacune à 2 Go). La sortie de chaque cible va dans
+`target/fuzz-logs/<cible>.log` ; à la fin, une ligne par cible (durée, exécutions, exec/s,
+couverture, code de retour). Une cible en faute n'arrête pas les autres : la commande échoue à la
+fin et la nomme, avec sa sortie et son artefact. Ctrl+C arrête toutes les cibles lancées ; une
+cible qui dépasse sa durée de 25 minutes est arrêtée. `cargo xtask ci` en lance 20 s chacune, 5 à
+la fois, sur un dossier temporaire qui ne contient que les amorces (la durée de l'étape ne dépend
+pas du corpus accumulé). Quand le corpus accumulé grossit (chargement long au démarrage d'un
 fuzzing), le réduire aux entrées qui apportent de la couverture :
 
 ```bash

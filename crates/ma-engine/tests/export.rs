@@ -411,7 +411,24 @@ fn text_export_follows_the_language() {
             "Contrôle de conformité vidéo\u{a0}: ",
             "Video conformance check: ",
         ];
-        let after = 5 + usize::from(said.iter().any(|x| check.starts_with(x)));
+        let mut after = 5 + usize::from(said.iter().any(|x| check.starts_with(x)));
+        // La passe des buffers aussi, qui attend l'onglet Timing ; l'analyse de timing peut courir encore.
+        let passes = [
+            "Analyse de timing\u{a0}: ",
+            "Timing analysis: ",
+            "Contrôle des buffers\u{a0}: pas fait",
+            "Buffer check: not run",
+            "Jugé en partie\u{a0}: ",
+            "Judged in part: ",
+        ];
+        let begins = |n| {
+            let l: &str = text.lines().nth(n).unwrap_or_default();
+            passes.iter().any(|x| l.starts_with(x))
+        };
+        assert!(begins(after), "{text}");
+        while begins(after) {
+            after += 1;
+        }
         assert_eq!(
             text.lines().nth(after),
             Some(""),

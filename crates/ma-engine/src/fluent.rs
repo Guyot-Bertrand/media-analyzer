@@ -194,6 +194,287 @@ mod tests {
         }
     }
 
+    /// Règles de timing : chaque cas se rend en entier dans les deux langues, piste comprise.
+    #[ma_trace::covers("RPT.HINT.01")]
+    #[test]
+    fn timing_rules_render_in_full() {
+        let text = |t: &str| ParamValue::Text(t.to_owned());
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for (id, name, cases) in [
+                ("tim-margin-low", "side", ["late", "early"]),
+                ("tim-pts-before-dts", "", ["", ""]),
+                ("tim-dts-not-increasing", "change", ["same", "back"]),
+                ("tim-dts-without-pts", "", ["", ""]),
+                ("tim-dts-redundant", "", ["", ""]),
+                ("tim-pts-missing", "place", ["start", "break"]),
+                ("tim-cadence-drift", "side", ["late", "early"]),
+                ("tim-cadence-step", "side", ["late", "early"]),
+                ("tim-av-drift", "side", ["late", "early"]),
+                ("buf-late", "", ["", ""]),
+            ] {
+                for case in cases {
+                    for count in [1, 3] {
+                        let m = msg(
+                            id,
+                            vec![
+                                (name, text(case)),
+                                ("threshold", ParamValue::UInt(40)),
+                                ("worst", ParamValue::UInt(38)),
+                                ("frac", text("004")),
+                                ("picture", ParamValue::UInt(7)),
+                                ("count", ParamValue::UInt(count)),
+                                ("duration", ParamValue::UInt(80)),
+                                ("clause", text("§2")),
+                            ],
+                        );
+                        let t = r.render(&m);
+                        assert!(t != id && !t.contains(['{', '}']), "{id} : {t}");
+                        if id != "tim-pts-missing" {
+                            assert_eq!(t.contains("80 ms"), count > 1, "{id} : {t}");
+                        }
+                    }
+                }
+                let hint = format!("{id}-hint");
+                assert_ne!(r.render(&msg(&hint, vec![])), hint);
+            }
+        }
+    }
+
+    /// « buffer » coupée, `buf-late` se tait : l'avertissement de marge dit alors lui-même le retard, et non
+    /// une marge positive.
+    #[ma_trace::covers("TIME.MARGIN.02", "UI.TIMING.08")]
+    #[test]
+    fn late_margin_reads_as_late_without_the_buffer_rules() {
+        use ma_core::{Codec, EpisodeTracker, StampFlags};
+        use ma_timing::{AuTimes, Families, Reading, TICKS, TimingRules};
+
+        let read = |margin, lang| {
+            let families = Families {
+                timing: true,
+                buffer: false,
+            };
+            let mut rules = TimingRules::new(40, None).only(families);
+            let mut out = EpisodeTracker::default();
+            rules.push(
+                &AuTimes {
+                    decode_idx: 7,
+                    pts: Some(7200),
+                    dts: Some(3600),
+                    stamps: Some(
+                        StampFlags::OWN_PES
+                            .with(StampFlags::PTS)
+                            .with(StampFlags::DTS),
+                    ),
+                    margin: Reading::Value(margin),
+                    ..AuTimes::default()
+                },
+                &mut out,
+            );
+            let list = out.finish().list;
+            assert_eq!(list.len(), 1);
+            let m = ma_timing::messages::message(&list[0], 40, Codec::H264);
+            assert_eq!((m.id, m.severity), ("tim-margin-low", Severity::Warning));
+            Renderer::new(lang).render(&crate::convert::message(&m))
+        };
+        let ms = TICKS / 1000;
+        for (margin, fr, en) in [
+            // Arrondi en s'éloignant de zéro : 38 ms et un tick.
+            (
+                -38 * ms - 1,
+                "38,001 ms après son instant de décodage",
+                "38.001 ms after its decoding instant",
+            ),
+            (-314, "0,012 ms après", "0.012 ms after"),
+        ] {
+            let text = read(margin, Locale::Fr);
+            assert!(text.starts_with("Image arrivée trop tard"), "{text}");
+            assert!(text.contains(fr) && text.contains("image 7"), "{text}");
+            assert!(!text.contains("si la marge baisse"), "{text}");
+            let text = read(margin, Locale::En);
+            assert!(text.starts_with("Picture arrived too late"), "{text}");
+            assert!(text.contains(en) && text.contains("picture 7"), "{text}");
+            assert!(!text.contains("if the margin keeps"), "{text}");
+        }
+        // Pas en retard : le texte de toujours, arrondi vers zéro.
+        for (margin, value) in [
+            (38 * ms + 26, "38,000 ms au plus bas"),
+            (-313, "0,000 ms au plus bas"),
+        ] {
+            let text = read(margin, Locale::Fr);
+            assert!(text.starts_with("Marge avant décodage faible"), "{text}");
+            assert!(text.contains(value), "{text}");
+        }
+        // Message rangé avant ce paramètre.
+        let old = Renderer::new(Locale::Fr).render(&msg("tim-margin-low", vec![]));
+        assert!(old.starts_with("Marge avant décodage faible"), "{old}");
+    }
+
+    /// Règles des buffers : de même, et chaque raison de ne pas juger.
+    #[ma_trace::covers("RPT.HINT.01", "TSTD.OVER.01")]
+    #[test]
+    fn buffer_rules_render_in_full() {
+        let text = |t: &str| ParamValue::Text(t.to_owned());
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for id in [
+                "buf-tb-overflow",
+                "buf-mb-overflow",
+                "buf-eb-overflow",
+                "buf-eb-underflow",
+                "buf-mb-underflow",
+                "buf-tb-not-empty",
+                "buf-mb-not-empty",
+                "buf-delay",
+                "buf-au-too-large",
+            ] {
+                for count in [1, 3] {
+                    let t = r.render(&msg(
+                        id,
+                        vec![
+                            ("worst", ParamValue::UInt(513)),
+                            ("frac", text("004")),
+                            ("size", ParamValue::UInt(512)),
+                            ("limit", ParamValue::UInt(10)),
+                            ("picture", ParamValue::UInt(7)),
+                            ("count", ParamValue::UInt(count)),
+                            ("duration", ParamValue::UInt(80)),
+                            ("clause", text("§2")),
+                        ],
+                    ));
+                    assert!(t != id && !t.contains(['{', '}']), "{id} : {t}");
+                    assert!(t.contains("513") && t.contains("(§2)"), "{id} : {t}");
+                    assert_eq!(t.contains("80 ms"), count > 1, "{id} : {t}");
+                }
+            }
+            // Images envoyées d'un bloc : TB et MB débordent ensemble, pour la même cause.
+            let hint = r.render(&msg("buf-mb-overflow-hint", vec![]));
+            assert!(hint.contains("(TB)"), "{hint}");
+            let reason = |code| r.render(&msg("buf-unjudged", vec![("reason", text(code))]));
+            let other = reason("other");
+            let mut texts = std::collections::BTreeSet::new();
+            for code in every_reason() {
+                let t = reason(code);
+                assert!(t != other && !t.contains(['{', '}']), "{code} : {t}");
+                assert!(texts.insert(t), "{code} : texte en double");
+            }
+        }
+    }
+
+    /// Codes de chaque [`Reason`] : le `match` ne laisse passer aucune variante nouvelle.
+    fn every_reason() -> Vec<&'static str> {
+        use ma_buffer::NoModel as N;
+        use ma_buffer::messages::Reason;
+        let models = [
+            N::LevelLimit,
+            N::NothingDeclared,
+            N::RateTooHigh,
+            N::BufferTooLarge,
+            N::UnknownSchedule,
+            N::SeveralCpbs,
+            N::NoClock,
+            N::Extreme,
+            N::UnknownLevel,
+            N::DpbTooLarge,
+            N::UnknownRate,
+        ];
+        for (n, m) in models.iter().enumerate() {
+            let rank = match m {
+                N::LevelLimit => 0,
+                N::NothingDeclared => 1,
+                N::RateTooHigh => 2,
+                N::BufferTooLarge => 3,
+                N::UnknownSchedule => 4,
+                N::SeveralCpbs => 5,
+                N::NoClock => 6,
+                N::Extreme => 7,
+                N::UnknownLevel => 8,
+                N::DpbTooLarge => 9,
+                N::UnknownRate => 10,
+            };
+            assert_eq!(n, rank);
+        }
+        let own = [
+            Reason::Encrypted,
+            Reason::UnknownProfile,
+            Reason::Mpeg1,
+            Reason::MaybeStill,
+        ];
+        let whys = ma_core::UnjudgedWhy::ALL.iter().map(|&w| Reason::Why(w));
+        let all = whys.chain(models.map(Reason::Model)).chain(own);
+        all.map(Reason::code).collect()
+    }
+
+    #[test]
+    fn hrd_rules_render_in_full() {
+        let text = |t: &str| ParamValue::Text(t.to_owned());
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for id in [
+                "buf-cpb-overflow",
+                "buf-cpb-underflow",
+                "buf-cpb-initial-delay",
+                "buf-cpb-initial-range",
+                "buf-cpb-initial-alt-range",
+                "tim-hrd-dts",
+                "tim-hrd-pts",
+                "tim-hrd-output",
+                "buf-estimated-underflow",
+            ] {
+                let mut seen = std::collections::BTreeSet::new();
+                for (hrd, side, kind, source) in [
+                    ("nal", "early", "zero", "declared"),
+                    ("vcl", "late", "long", "level"),
+                    ("vcl", "short", "long", "level"),
+                ] {
+                    let t = r.render(&msg(
+                        id,
+                        vec![
+                            ("hrd", text(hrd)),
+                            ("index", ParamValue::UInt(2)),
+                            ("side", text(side)),
+                            ("kind", text(kind)),
+                            ("source", text(source)),
+                            ("worst", ParamValue::UInt(513)),
+                            ("frac", text("004")),
+                            ("size", ParamValue::UInt(512)),
+                            ("rate", ParamValue::UInt(9_000)),
+                            ("max", ParamValue::UInt(100)),
+                            ("max_frac", text("011")),
+                            ("found", ParamValue::UInt(3)),
+                            ("found_frac", text("040001")),
+                            ("expected", ParamValue::UInt(2)),
+                            ("expected_frac", text("000001")),
+                            ("picture", ParamValue::UInt(7)),
+                            ("count", ParamValue::UInt(3)),
+                            ("duration", ParamValue::UInt(80)),
+                            ("clause", text("§2")),
+                        ],
+                    ));
+                    assert!(t != id && !t.contains(['{', '}']), "{id} : {t}");
+                    assert!(t.contains("80 ms") && t.contains(" 7"), "{id} : {t}");
+                    assert_eq!(
+                        t.contains("513"),
+                        !t.contains("interdit") && !t.contains("forbidden"),
+                        "{id} : {t}"
+                    );
+                    assert_eq!(
+                        t.contains("(§2)"),
+                        id != "buf-estimated-underflow",
+                        "{id} : {t}"
+                    );
+                    seen.insert(t);
+                }
+                // Chaque variante a son texte.
+                assert!(seen.len() > 1, "{id}");
+            }
+            let t = r.render(&msg("buf-hrd-no-sei", vec![("clause", text("§2"))]));
+            // La norme demande ces SEI : ne jamais dire que leur absence n'est pas une erreur.
+            assert!(t.contains("(§2)") && t.contains("buffering_period"), "{t}");
+            assert!(!t.contains("pas une erreur") && !t.contains("not an error"));
+        }
+    }
+
     /// Messages DASH avec tous leurs paramètres : `what` (`dash-adaptationset-mixed`) vaut
     /// `what`, les autres le texte `"x"`.
     fn dash_msg(id: &str, what: &str) -> MsgRef {

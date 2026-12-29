@@ -235,6 +235,11 @@ pub struct ReportRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub box_pos: Option<BoxPosView>,
+    /// Ajout v1 (M8f) : clé Fluent de la piste de solution, sans paramètre ; absente si le message n'en a
+    /// pas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hint: Option<String>,
 }
 
 /// Page du rapport.

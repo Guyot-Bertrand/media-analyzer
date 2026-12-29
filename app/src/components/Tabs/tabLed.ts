@@ -6,15 +6,15 @@
 // fini ne dit rien de conforme), enfin finie sans faute. Syntaxe : « conforme » seulement si la conformité de
 // toutes les vidéos a été jugée en entier, sinon « information » (syntaxe seule, règles non jugées, paramètres
 // illisibles). Transport : « information », jamais « conforme » (des indicateurs TR 101 290 peuvent rester non
-// évaluables).
+// évaluables). Timing : `timingLed`, la même que son panneau Défauts.
 import type { RunState } from "@contract";
 import type { LedState } from "../Led/Led";
 
 /** Onglets qui portent une LED. */
-export type LedTab = "syntax" | "transport";
+export type LedTab = "syntax" | "transport" | "timing";
 
 export function tabLed(
-  tab: LedTab,
+  tab: Exclude<LedTab, "timing">,
   run: RunState | null,
   counts: { errors: number; warnings: number } | null,
   judged = false,

@@ -25,6 +25,7 @@ use ma_bits::{Fast, Fault, Rbsp, rbsp_into};
 use ma_core::{Codec, ParamKind};
 use ma_h264::{Context, Parsed, Stage, Unit, rules};
 
+use crate::display::{PicTiming, frame_fields};
 use crate::events::{
     EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Redefinitions, Sets, fnv1a,
 };
@@ -71,6 +72,7 @@ struct Au {
     recovery: Option<(u32, bool)>,
     /// SPS redéfinis dans l'AU, jugés à la 1re tranche.
     redefined: Redefinitions,
+    timing: Option<PicTiming>,
 }
 
 pub(crate) struct H264 {
@@ -169,6 +171,27 @@ impl H264 {
         Some(self.ctx.pps(pps)?.sps_id)
     }
 
+    /// Durée affichée de l'image de la tranche `h`, de SPS `sps`.
+    fn display_fields(&self, h: &ma_h264::SliceHeader, sps: Option<u8>) -> u8 {
+        if h.field_pic {
+            return 1;
+        }
+        let Some(sps) = sps.and_then(|id| self.ctx.sps(id)) else {
+            return 0;
+        };
+        match sps.vui.as_ref().filter(|v| v.pic_struct_present) {
+            Some(v) => {
+                let delays = v.nal_hrd.as_ref().or(v.vcl_hrd.as_ref()).map_or(0, |h| {
+                    u32::from(h.cpb_removal_delay_length) + u32::from(h.dpb_output_delay_length)
+                });
+                let read = self.au.timing.and_then(|t| t.pic_struct(delays));
+                read.map_or(0, frame_fields)
+            }
+            None if sps.complete => 2,
+            None => 0,
+        }
+    }
+
     /// Genre du jeu que cite `syn-not-interpretable` dans une tranche : le SPS du PPS, vérifié
     /// le premier par `ma-h264`, puis le PPS.
     fn subject(&self) -> Option<ParamKind> {
@@ -211,9 +234,11 @@ impl H264 {
         if let Some(p) = slice_type.and_then(ma_h264::picture_type) {
             self.au.meta.picture = p;
         }
+        let active = self.active_sps(header.as_ref());
         if let Some(h) = header
             && h.stage >= Stage::Picture
         {
+            self.au.meta.display_fields = self.display_fields(&h, active);
             self.au.meta.frame_num = Some(h.frame_num);
             self.au.meta.field = match (h.field_pic, h.bottom_field) {
                 (false, _) => Field::Frame,
@@ -222,7 +247,7 @@ impl H264 {
             };
         }
         // Le SPS actif ne change qu'à un IDR (§7.4.1.2.1) ; un autre SPS peut changer.
-        let active = self.active_sps(header.as_ref()).filter(|_| t != 5);
+        let active = active.filter(|_| t != 5);
         let mut redefined = std::mem::take(&mut self.au.redefined);
         redefined.resolve(&mut self.ev, |_, id| Some(id) == active);
     }
@@ -349,6 +374,9 @@ impl NalParser for H264 {
                             .map(|cnt| (cnt, info.recovery_broken_link));
                     }
                     self.au.meta.captions |= info.captions;
+                    if self.au.timing.is_none() {
+                        self.au.timing = PicTiming::find(self.rbsp.data.get(1..).unwrap_or(&[]));
+                    }
                 }
             }
             7 => {

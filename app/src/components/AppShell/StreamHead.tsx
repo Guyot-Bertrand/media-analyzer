@@ -31,7 +31,7 @@ function streamNode(node: StructureNode, pid: number): StructureNode | null {
 }
 
 /** Codec du flux sélectionné, tel que l'arbre le nomme ; `null` s'il ne le nomme pas. */
-function codecOf(root: StructureNode | null, pid: number | null): string | null {
+export function codecOf(root: StructureNode | null, pid: number | null): string | null {
   if (root === null) return null;
   if (pid === null) return root.kind.type === "raw_es" ? CODEC_SHORT_NAMES[root.kind.codec] : null;
   const k = streamNode(root, pid)?.kind;

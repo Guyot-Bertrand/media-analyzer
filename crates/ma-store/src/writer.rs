@@ -26,10 +26,11 @@ use ma_core::{Message, TrackHorizon, TrackSegment, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
+use crate::curves::{self, CurveBatch};
 use crate::events::{self, EventRow};
 use crate::params::{self, ParamSetRow};
 use crate::report::ReportWriter;
-use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
+use crate::runs::{self, LiveRuns, RunId, RunKey, RunKind, RunStatus};
 use crate::store::TextRenderer;
 use crate::tr::{self, TrBatch};
 use crate::units::{
@@ -190,10 +191,23 @@ pub(crate) enum Cmd {
         run: RunId,
         batch: BrBatch,
     },
+    /// Résultats d'une piste de l'analyse `run` ([`crate::CurveBatch`], `CURVE_BATCH_ROWS` blocs au
+    /// plus).
+    Curves {
+        run: RunId,
+        batch: CurveBatch,
+    },
+    /// Messages d'indexation que l'analyse `run` remplace ([`crate::Store::mask_messages`]).
+    Mask {
+        run: RunId,
+        id: &'static str,
+        pid: u16,
+        ranges: Vec<(u32, u32)>,
+    },
     /// Commencer l'analyse `run` et supprimer l'analyse remplacée du même genre.
     BeginRun {
         run: RunId,
-        kind: RunKind,
+        key: RunKey,
         config: String,
         bytes_total: u64,
     },
@@ -201,6 +215,8 @@ pub(crate) enum Cmd {
         run: RunId,
         bytes_done: u64,
     },
+    /// Résultats caducs ([`crate::Store::void_run`]).
+    VoidRun(RunId),
     EndRun {
         run: RunId,
         status: RunStatus,
@@ -564,6 +580,36 @@ fn insert_frames<'a>(
     Ok(n)
 }
 
+/// Jetés si `run` n'est pas l'analyse courante de leur piste.
+fn insert_curves(
+    tx: &Transaction<'_>,
+    live: &LiveRuns,
+    run: RunId,
+    batch: &CurveBatch,
+) -> rusqlite::Result<u64> {
+    let of_track = |k: RunKey| k.1 == Some(batch.track);
+    if live.key(run).is_some_and(of_track) {
+        curves::insert(tx, run, batch)
+    } else {
+        Ok(0)
+    }
+}
+
+fn insert_messages(
+    tx: &Transaction<'_>,
+    report: &mut ReportWriter,
+    run: RunId,
+    msgs: &[Message],
+    verdicts: &VerdictBatch,
+) -> rusqlite::Result<u64> {
+    let (mut rows, seqs) = report.insert(tx, run, msgs)?;
+    if !verdicts.is_empty() {
+        rows += verdicts::insert(tx, run, verdicts, &seqs)?;
+    }
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_lines, reason = "un bras par commande de l'écrivain")]
 fn apply(
     tx: &Transaction<'_>,
     cmd: Cmd,
@@ -622,11 +668,7 @@ fn apply(
         } => {
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
             if live.is_live(run) {
-                let (rows, seqs) = report.insert(tx, run, &msgs)?;
-                p.rows += rows;
-                if !verdicts.is_empty() {
-                    p.rows += verdicts::insert(tx, run, &verdicts, &seqs)?;
-                }
+                p.rows += insert_messages(tx, report, run, &msgs, &verdicts)?;
             }
         }
         // Lots TR et débits d'une analyse remplacée, jamais commencée, de l'indexation (0) ou
@@ -641,21 +683,40 @@ fn apply(
                 p.rows += bitrate::insert(tx, run, &batch)?;
             }
         }
+        Cmd::Curves { run, batch } => p.rows += insert_curves(tx, live, run, &batch)?,
+        Cmd::Mask {
+            run,
+            id,
+            pid,
+            ranges,
+        } => {
+            if run != 0 && live.is_live(run) {
+                report.mask(tx, run, id, pid, &ranges)?;
+            }
+        }
         Cmd::BeginRun {
             run,
-            kind,
+            key,
             config,
             bytes_total,
         } => {
             // `None` : un commencement plus récent du même genre est déjà passé.
-            if let Some(prev) = live.begin(kind, run) {
-                runs::begin(tx, kind, run, prev, &config, bytes_total)?;
+            if let Some(prev) = live.begin(key, run) {
+                report.unmask(tx, prev)?;
+                runs::begin(tx, key, run, prev, &config, bytes_total)?;
                 report.forget_run(prev);
             }
         }
         Cmd::RunProgress { run, bytes_done } => {
             if live.is_live(run) {
                 runs::set_progress(tx, run, bytes_done)?;
+            }
+        }
+        Cmd::VoidRun(run) => {
+            if live.is_live(run) && run != 0 {
+                report.unmask(tx, run)?;
+                runs::clear(tx, run)?;
+                report.forget_run(run);
             }
         }
         Cmd::EndRun { run, status } => {

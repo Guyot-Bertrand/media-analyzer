@@ -32,8 +32,10 @@
 //! une trame et l'en-tête suivant ([`MAX_AUDIO_FRAME_BYTES`]).
 
 mod audio;
+mod buffers;
 mod decl;
 mod detect;
+mod display;
 mod events;
 mod facts;
 mod framer;
@@ -42,21 +44,29 @@ mod hevc;
 mod messages;
 mod mpeg2;
 mod recovery;
+mod refs;
 mod startcode;
 mod syntax;
+mod timing;
 
 pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
-pub use decl::{ColourDesc, DECL_FIELDS, StreamDecl, param_diff, param_set_ids, stream_decl};
+pub use buffers::{BufferDecl, BufferEntry, BufferPicture, BufferWalker, FixedRate, HrdDecl};
+pub use decl::{
+    ColourDesc, DECL_FIELDS, StreamDecl, TimingDecl, param_diff, param_set_ids, sequence_units,
+    stream_decl, timing_decl,
+};
 pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use facts::{ActiveIds, ContainerHdr, active_ids, sps_vps_id, video_facts};
-pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
+pub use ma_core::{AudioCodec, BufferingPeriod, Codec, InitialDelay, ParamKind, PictureType};
 pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
 pub use recovery::{DecodeOrderSearch, MAX_RECOVERY_FRAMES, RecoverySearch};
+pub use refs::RefsWalker;
 pub use syntax::{
     ActiveParam, AuData, AuSyntax, AuUnit, ColorTracker, DeclaredColors, MAX_DETAILED_NODES,
     MAX_DETAILED_UNITS, PocWalker, StoredParam, SyntaxContext, UnitRead, au_data, au_syntax, units,
 };
+pub use timing::{AuTiming, au_timing, au_timings};
 
 /// Octets gardés au plus pour une SEI, un AUD, une unité MPEG-2 hors tranche et toute unité
 /// qui n'est ni un jeu de paramètres ni une tranche.
@@ -286,6 +296,12 @@ pub struct AuMeta {
     /// HEVC seulement, si le SPS et le PPS du 1er segment sont connus. Sert à résoudre les points
     /// de reprise pendant l'indexation ; n'est pas indexé.
     pub poc: Option<Poc>,
+    /// Durée affichée, en trames (une trame : une demi-période d'image) ; 0 : inconnue, sinon 1 à
+    /// 6. H.264, HEVC : `pic_struct` si le SPS l'annonce, sinon 2 pour une image, 1 pour un champ
+    /// seul ; MPEG-2 : H.262 C.9 à C.12.
+    pub display_fields: u8,
+    /// HEVC codé en images entières : `pic_struct`, si le SPS l'annonce (0 et 3 à 8).
+    pub pic_struct: Option<u8>,
 }
 
 impl Default for AuMeta {
@@ -302,6 +318,8 @@ impl Default for AuMeta {
             captions: false,
             ends: AuEnds::default(),
             poc: None,
+            display_fields: 0,
+            pic_struct: None,
         }
     }
 }

@@ -125,4 +125,5 @@ Mesures du moteur, sans la fenêtre. La passe ne ralentit pas l'indexation : ell
 - Un flux élémentaire brut sans cadence sûre, ou un TS sans horodatage, n'est jamais entièrement vert : son débit ne peut pas être jugé, et la fiche le dit.
 - Un fichier qui change pendant le contrôle (enregistrement en cours) le fait échouer ; il faut le rouvrir.
 - Dolby Vision et HDR10+ n'ont été essayés que sur des données construites, faute de fichiers réels.
+- **Limites non vérifiées**, sur lesquelles « conforme » ne dit rien : compression minimale (`MinCR`), nombre de vecteurs et de slices par image en H.264, portée des vecteurs MPEG-2 (`f_code`), limites HEVC qui dépendent du tampon, listes de mise à l'échelle et outils des extensions de plage HEVC, bits par bloc.
 - Hors de cette étape : simulation des buffers et contrôle des horodatages (M8f), texte des sous-titres (M10).

@@ -2,7 +2,8 @@
 
 use std::ops::RangeInclusive;
 
-use ma_core::{AudioCodec, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
+use ma_core::{AudioCodec, Samples, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, Null, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 /// Durée maximale d'une unité prise en compte par [`crate::Store::units_overlapping`] (ticks
@@ -29,10 +30,9 @@ pub struct PcrRow {
     pub offset: u64,
     /// Ticks de 27 MHz, déroulés.
     pub pcr: i64,
-    /// `discontinuity_indicator` du paquet, ou discontinuité déclarée hors bande
-    /// (`EXT-X-DISCONTINUITY`, segment perdu) : l'indexeur la lit comme un indicateur
-    /// synthétique sur le 1er paquet de chaque PID après la jonction, donc marquée ici si ce
-    /// paquet porte un PCR.
+    /// Nouvelle base de temps annoncée : `discontinuity_indicator` du paquet, ou d'un paquet sans PCR
+    /// du même PID depuis le PCR d'avant, ou discontinuité déclarée hors bande depuis ce PCR
+    /// (`EXT-X-DISCONTINUITY`, segment perdu).
     pub discontinuity: bool,
 }
 
@@ -178,7 +178,7 @@ pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Res
             u.seg,
             u.seg_hint,
             u.damaged,
-            u.raw_time
+            Raw::of(u)
         ])?;
     }
     Ok(())
@@ -230,12 +230,18 @@ pub(crate) fn track_segments(c: &Connection, pid: u32) -> rusqlite::Result<Vec<T
     .collect()
 }
 
-pub(crate) fn pcrs(c: &Connection, pid: u16, from: u64, to: u64) -> rusqlite::Result<Vec<PcrRow>> {
+pub(crate) fn pcrs(
+    c: &Connection,
+    pid: u16,
+    from: u64,
+    to: u64,
+    limit: u32,
+) -> rusqlite::Result<Vec<PcrRow>> {
     let mut st = c.prepare_cached(
         "SELECT pid, packet_index, offset, pcr, discontinuity FROM pcrs \
-         WHERE pid = ?1 AND offset BETWEEN ?2 AND ?3 ORDER BY offset",
+         WHERE pid = ?1 AND offset BETWEEN ?2 AND ?3 ORDER BY offset LIMIT ?4",
     )?;
-    st.query_map(params![pid, sql_offset(from), sql_offset(to)], |r| {
+    st.query_map(params![pid, sql_offset(from), sql_offset(to), limit], |r| {
         Ok(PcrRow {
             pid: r.get(0)?,
             packet_index: r.get(1)?,
@@ -264,10 +270,69 @@ pub(crate) fn tracks(c: &Connection) -> rusqlite::Result<Vec<TrackRow>> {
     .collect()
 }
 
+/// Colonne `raw_time` de `units` : l'instant brut seul, en entier ; avec une durée exacte, un blob
+/// (nombre et fréquence, puis l'instant s'il existe, petit-boutistes).
+///
+/// Pas de colonne de plus : au-delà de 13, SQLite quitte sa comparaison rapide des clés, et l'index se
+/// construit nettement moins vite (test `units_keep_thirteen_columns`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Raw {
+    time: Option<i64>,
+    samples: Option<Samples>,
+}
+
+impl Raw {
+    fn of(u: &Unit) -> Raw {
+        Raw {
+            time: u.raw_time,
+            samples: u.samples,
+        }
+    }
+}
+
+impl ToSql for Raw {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let Some(s) = self.samples else {
+            return Ok(self.time.map_or(ToSqlOutput::from(Null), ToSqlOutput::from));
+        };
+        let mut out = Vec::with_capacity(16);
+        out.extend(s.count.to_le_bytes());
+        out.extend(s.rate.to_le_bytes());
+        out.extend(self.time.into_iter().flat_map(i64::to_le_bytes));
+        Ok(ToSqlOutput::from(out))
+    }
+}
+
+impl FromSql for Raw {
+    fn column_result(v: ValueRef<'_>) -> FromSqlResult<Raw> {
+        let ValueRef::Blob(b) = v else {
+            return Ok(Raw {
+                time: Option::column_result(v)?,
+                samples: None,
+            });
+        };
+        let bad = || FromSqlError::InvalidType;
+        let (count, rest) = b.split_first_chunk().ok_or_else(bad)?;
+        let (rate, rest) = rest.split_first_chunk().ok_or_else(bad)?;
+        let time = match rest {
+            [] => None,
+            _ => Some(i64::from_le_bytes(rest.try_into().map_err(|_| bad())?)),
+        };
+        Ok(Raw {
+            time,
+            samples: Some(Samples {
+                count: u32::from_le_bytes(*count),
+                rate: u32::from_le_bytes(*rate),
+            }),
+        })
+    }
+}
+
 const UNIT_COLUMNS: &str = "pid, seq, offset, size, kind, time_kind, pts33, duration, time, \
      seg, seg_hint, damaged, raw_time";
 
 fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
+    let Raw { time, samples } = r.get(12)?;
     Ok(Unit {
         pid: r.get(0)?,
         seq: r.get(1)?,
@@ -281,7 +346,8 @@ fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
         seg: r.get(9)?,
         seg_hint: r.get(10)?,
         damaged: r.get(11)?,
-        raw_time: r.get(12)?,
+        raw_time: time,
+        samples,
     })
 }
 
@@ -529,6 +595,7 @@ mod tests {
                     time_kind: TimeKind::Pts,
                     pts33,
                     raw_time: None,
+                    samples: None,
                     duration: Some(2160),
                     time,
                     seg: time.map(|_| seg),
@@ -611,6 +678,42 @@ mod tests {
         assert!(v.iter().all(|u| u.seg == Some(1)));
         for d in [d1, d2, d3, d4, d5, d6] {
             assert!(d < Duration::from_millis(20), "{d:?}");
+        }
+    }
+
+    /// Au-delà de 13 colonnes, SQLite compare les clés par sa voie lente : indexation 2 % plus longue.
+    #[test]
+    fn units_keep_thirteen_columns() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let n: u32 = c
+            .query_row("SELECT count(*) FROM pragma_table_info('units')", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 13);
+    }
+
+    #[test]
+    fn raw_column_round_trips() {
+        let c = Connection::open_in_memory().unwrap();
+        let samples = [
+            None,
+            Some(Samples {
+                count: u32::MAX,
+                rate: 44_100,
+            }),
+        ];
+        for time in [None, Some(0), Some(i64::MIN), Some(-1), Some(i64::MAX)] {
+            for samples in samples {
+                let raw = Raw { time, samples };
+                let back: Raw = c.query_row("SELECT ?1", [raw], |r| r.get(0)).unwrap();
+                assert_eq!(back, raw);
+            }
+        }
+        for len in [0, 1, 7, 9, 15, 17] {
+            let bad = c.query_row("SELECT zeroblob(?1)", [len], |r| r.get::<_, Raw>(0));
+            assert!(bad.is_err(), "{len}");
         }
     }
 }

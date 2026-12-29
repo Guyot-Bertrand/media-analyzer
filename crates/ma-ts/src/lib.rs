@@ -17,6 +17,7 @@ mod es_read;
 mod events;
 mod file;
 mod index;
+mod loss;
 mod messages;
 mod observe;
 mod packet;
@@ -41,15 +42,16 @@ pub use es_read::{EsMap, read_es};
 pub use events::{ID3_SCHEME, LONG_SECTION, MAX_TS_EVENTS, SCTE35_SCHEME, id3_frames};
 pub use file::{TsFile, TsSources};
 pub use index::{
-    AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, RECORD_BYTES,
-    Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
+    AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, MAX_PCR_PIDS,
+    RECORD_BYTES, Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
 };
+pub use loss::Loss;
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).
 pub use ma_es::SyntaxLevel;
 pub use ma_io::REVALIDATE_EVERY;
-pub use messages::MESSAGES;
+pub use messages::{MESSAGES, SCRAMBLED};
 pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
     AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, TS_PACKET_SIZE,
@@ -66,6 +68,6 @@ pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{
     AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, avc_descriptor,
     dovi_descriptor, dvb_string, hevc_descriptor, is_id3, parse_pat, parse_pmt, parse_sdt,
-    stream_kind, video_descriptors,
+    stream_kind, timing_descriptors, video_descriptors,
 };
 pub use tracks::{MARGIN_TICKS, MAX_SEGMENTS_PER_TRACK, stream_unit};
