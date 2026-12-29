@@ -1541,6 +1541,68 @@ const CUT: [&str; 5] = [
 /// Images coupées, au début de chaque vidéo.
 const CUT_PICTURES: usize = 60;
 
+/// Un paquet perdu parmi ceux des 60 premières images, tables et autres pistes comprises : autant
+/// d'images que dans le flux intact, et les horodatages lus sont les siens, dans le même ordre. `tried` choisit
+/// les paquets : rang dans le fichier, et rang dans l'image, compté du début ou de la fin selon le plus proche
+/// (`None` : pas de la vidéo).
+fn lose_one_packet(tried: impl Fn(u64, Option<usize>) -> bool) {
+    const PICTURES: usize = 60;
+    for name in ["h264_720p_closed", "hevc_720p_open_gop", "mpeg2_576i_open"] {
+        let ts = load(name);
+        // De quoi juger la dernière perte, sans relire tout le fichier à chaque essai.
+        let end = picture_map(&ts, VIDEO_PID)[PICTURES + 20].packets[0] as usize * 188;
+        let ts = &ts[..end];
+        let map = picture_map(ts, VIDEO_PID);
+        let edge = |n: u64| {
+            let own = map
+                .iter()
+                .find_map(|p| Some((p, p.packets.binary_search(&n).ok()?)));
+            own.map(|(p, i)| i.min(p.packets.len() - 1 - i))
+        };
+        let last = map[PICTURES].packets[0];
+        let packets: Vec<u64> = (0..last).filter(|&n| tried(n, edge(n))).collect();
+        assert!(packets.len() > PICTURES, "{name}");
+        in_parallel(packets.len(), |i| {
+            let n = packets[i];
+            let what = format!("{name}, paquet {n}");
+            let cut = drop_packets(ts, &[n]);
+            assert_eq!(cut.len(), ts.len() - 188, "{what}");
+            let (_, got, _) = indexed(cut);
+            // Sans la 1re PAT ou la 1re PMT, les images d'avant la suivante ne sont pas indexées.
+            let table = [0, common::PMT_PID].contains(&common::pid_of(&ts[n as usize * 188..]));
+            let fewer = got.len() < map.len() && table;
+            assert!(
+                got.len() == map.len() || fewer,
+                "{what} : {} images",
+                got.len()
+            );
+            let mut intact = map.iter();
+            for g in got.iter().filter(|g| g.au.pts_source == StampSource::Read) {
+                let read = (g.au.pts_raw, g.au.dts);
+                assert!(
+                    intact.any(|m| (m.pts, Some(m.dts)) == read),
+                    "{what} : {read:?} n'est pas du flux, ou pas à sa place"
+                );
+            }
+        });
+    }
+}
+
+/// Les tables et les autres pistes, les deux premiers et les deux derniers paquets de chaque image, et un paquet
+/// sur 32.
+#[covers("LOST.PIC.01", "LOST.PIC.03")]
+#[test]
+fn a_lost_packet_adds_no_picture() {
+    lose_one_packet(|n, edge| edge.is_none_or(|e| e < 2) || n.is_multiple_of(32));
+}
+
+/// Tous les paquets, l'un après l'autre.
+#[test]
+#[ignore = "19 644 indexations, plus de 7 min sur huit fils : à lancer à la main (docs/25-mesures-m8f-bis.md §2)"]
+fn any_lost_packet_adds_no_picture() {
+    lose_one_packet(|_, _| true);
+}
+
 /// Applique `f` à chaque rang de `0..n`, sur huit fils.
 fn in_parallel(n: usize, f: impl Fn(usize) + Sync) {
     let f = &f;
