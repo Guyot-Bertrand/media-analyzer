@@ -37,6 +37,8 @@ struct Raised {
     faults: BTreeMap<(u32, String), Sum>,
     /// Messages, tels que le rapport les montre.
     messages: BTreeMap<String, Severity>,
+    /// Règles jugées sur chaque vidéo, sans l'estimation, qui ne juge rien.
+    judged: BTreeMap<u32, BTreeSet<String>>,
 }
 
 impl Raised {
@@ -63,7 +65,15 @@ fn raised(media: &dyn MediaFile) -> Raised {
             .expect("buffers");
         let failure = buffers.failure(v.id);
         assert!(failure.is_none(), "{failure:?}");
+        let judged = out.judged.entry(v.id).or_default();
         for run in [first, second] {
+            let (rules, _) = store.rule_results(run, v.id).expect("règles");
+            let rules = rules.into_iter().filter(|r| r.judged);
+            judged.extend(
+                rules
+                    .map(|r| r.rule)
+                    .filter(|r| *r != "buf-estimated-underflow"),
+            );
             for e in store.episodes(run, v.id).expect("épisodes") {
                 if e.rule == "buf-unjudged" {
                     continue;
@@ -128,8 +138,9 @@ fn variant(path: &Path) -> Raised {
 /// Fichier, vidéo, règle.
 type Proven = (&'static str, u32, &'static str, Sum);
 
-/// Défauts vrais de fichiers sains pour le reste (`timing_except` du manifeste) : chaque valeur de buffer est
-/// retrouvée par une simulation naïve, écrite à part (`docs/24-mesures-m8f.md`). Avec leur vidéo, leur première
+/// Défauts vrais de fichiers sains pour le reste (`timing_except` du manifeste) : une simulation
+/// naïve, écrite à part, accuse les mêmes fichiers, à 1,5 % près (origine de l'écart non cherchée) ; elle ne couvre pas
+/// `buf-mb-not-empty` (`docs/24-mesures-m8f.md`). Avec leur vidéo, leur première
 /// image, leur pire valeur et leur nombre d'épisodes : une faute de plus, ou qui empire, se voit. Ils viennent de
 /// `FFmpeg`, qui multiplexe sans suivre le T-STD, et de la mise en boucle.
 const PROVEN: [Proven; 24] = [
@@ -158,7 +169,8 @@ const PROVEN: [Proven; 24] = [
     ("mpeg2_576i_open", 256, "buf-mb-overflow", (8, 295_985, 1)),
     // FFmpeg ajoute à chaque image un délimiteur de 6 octets que x264 n'a pas compté dans son HRD :
     // 4,4 périodes de 90 kHz de plus par GOP. Relu en boucle, 24,5 Mb/s au niveau 3.2, dont MB se vide à
-    // 24 Mb/s : il se remplit, en 13 s.
+    // 24 Mb/s : il se remplit, en 13 s. Sa pire valeur est celle du plafond de la simulation (65 536 morceaux), qui
+    // repart alors de zéro ; le vrai flux déborde plus encore.
     ("ts_cbr25_loop", 256, "buf-cpb-initial-delay", (25, 39, 23)),
     (
         "ts_cbr25_loop",
@@ -212,11 +224,27 @@ fn check(name: &str, found: &Raised) {
     let known = PROVEN.iter().chain(&ITU).filter(|p| p.0 == name);
     let known: BTreeMap<_, _> = known.map(|p| ((p.1, p.2.to_owned()), p.3)).collect();
     assert_eq!(found.faults, known, "{name}");
+    // « Aucun constat » ne vaut que si quelque chose a été jugé.
+    assert!(!found.judged.is_empty(), "{name} : aucune vidéo");
+    for (video, rules) in &found.judged {
+        assert!(!rules.is_empty(), "{name} {video} : rien n'est jugé");
+    }
     let rules: BTreeSet<_> = known.keys().map(|k| k.1.as_str()).collect();
     for (id, severity) in &found.messages {
         let info = *severity == Severity::Info;
         assert!(info || rules.contains(id.as_str()), "{name} : {id}");
     }
+}
+
+#[covers("BUF.CLEAN.01")]
+#[test]
+#[should_panic(expected = "rien n'est jugé")]
+fn a_file_that_nothing_judges_is_not_clean() {
+    let silent = Raised {
+        judged: BTreeMap::from([(1, BTreeSet::new())]),
+        ..Raised::default()
+    };
+    check("muet", &silent);
 }
 
 /// Le manifeste et la table disent les mêmes règles.
@@ -284,14 +312,15 @@ mod clean_corpus_no_timing_error_or_warning {
         }
     }
 
-    /// Un gros fichier, s'il est là (`cargo xtask corpus gen --big`).
+    /// Un gros fichier. Absent, l'essai échoue : rien n'aurait été contrôlé.
     fn big(name: &str) {
         let of = all().iter().find(|e| e.name == name).expect(name);
         assert!(of.clean && of.big, "{name}");
-        match corpus_file_if_present(name) {
-            Some(path) => check(name, &file(&path)),
-            None => eprintln!("{name} absent : non contrôlé"),
-        }
+        let path = corpus_file_if_present(name);
+        let path = path.unwrap_or_else(|| {
+            panic!("{name} absent : non contrôlé (cargo xtask corpus gen --big)")
+        });
+        check(name, &file(&path));
     }
 
     const BIG: [&str; 4] = ["uhd_big", "mpts_long", "ts_cbr25_loop", "mp4_long"];

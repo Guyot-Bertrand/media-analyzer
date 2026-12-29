@@ -21,7 +21,7 @@ use naive::{Fault, Flow};
 const SECOND: i64 = 27_000_000;
 const MS: i64 = SECOND / 1000;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Log {
     tb: Vec<(i64, u64)>,
     mb: Vec<(i64, u64)>,
@@ -1566,9 +1566,10 @@ fn backlog_restarts_and_says_so() {
     assert_eq!(out.faults[before..], [("buf-eb-underflow", 10, 1122 - 374)]);
 }
 
-/// Flux d'images de 100 paquets, reçues à `rate` ; un paquet sur 23 porte moins de charge, comme avec un PCR. Rend
-/// le plus gros état.
-fn sustained(p: TstdParams, rate: u64, count: usize, rng: &mut Rng, out: &mut Log) -> usize {
+/// Flux d'images de 100 paquets, reçues à `rate` ; un paquet sur 23 porte moins de charge, comme avec un PCR. `cut` :
+/// le modèle est arrêté et relu tous les 1 000 paquets. Rend le plus gros état.
+fn sustained(p: TstdParams, rate: u64, count: usize, cut: bool, out: &mut Log) -> usize {
+    let rng = &mut Rng::new(7);
     let mut model = Tstd::new(p);
     let (mut t, mut payload, mut idx, mut most) = (0, 0, 0, 0);
     for n in 0..count {
@@ -1599,7 +1600,7 @@ fn sustained(p: TstdParams, rate: u64, count: usize, rng: &mut Rng, out: &mut Lo
             model.access_unit(&au(idx, payload - 1, t + SECOND / 2), out);
             idx += 1;
         }
-        if n % 1_000 == 500 {
+        if cut && n % 1_000 == 500 {
             let state = model.save();
             most = most.max(state.len());
             model = Tstd::restore(&state).unwrap();
@@ -1621,7 +1622,11 @@ fn a_lasting_overflow_keeps_a_small_state() {
             ..plain()
         };
         let mut out = Log::default();
-        let most = sustained(p, rate, 24_000, &mut Rng::new(7), &mut out);
+        let most = sustained(p, rate, 24_000, true, &mut out);
+        // D'une traite : les mêmes niveaux, les mêmes fautes.
+        let mut whole = Log::default();
+        sustained(p, rate, 24_000, false, &mut whole);
+        assert!(out == whole, "{rate} {must_empty}");
         assert!(!out.unjudged.contains(&UnjudgedWhy::Backlog));
         assert!(out.ids().contains(&"buf-mb-overflow") || rate > 36_000_000);
         assert!(most < 100_000, "{rate} : {most}");
