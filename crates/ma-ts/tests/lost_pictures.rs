@@ -403,28 +403,96 @@ fn scrambled_never_start_lost() {
     }
 }
 
-/// Le début d'un seul des deux champs d'une image est perdu : toujours une entrée par image, abîmée.
+/// Le début d'un des deux champs d'une image, ou des deux, est perdu : toujours une entrée par image,
+/// que la structure du flux soit déjà connue ou non. Un champ P lu seul ne dit pas le type de l'image
+/// (I et P vont par paire).
 #[covers("LOST.PIC.01")]
 #[test]
-fn one_field_start_lost_adds_no_picture() {
+fn field_start_lost_adds_no_picture() {
     let ts = split_heads(&paired_fields(30), VIDEO_PID);
     let map = picture_map(&ts, VIDEO_PID);
-    for k in [13, 24] {
+    // Paquet qui suit l'en-tête PES de chaque champ de l'image `k`.
+    let heads = |k: usize| {
         let p = &map[k].packets;
         let second = (1..p.len())
             .find(|&i| ts[p[i] as usize * 188 + 1] & 0x40 != 0)
             .unwrap();
-        for (what, head) in [("1er champ", 0), ("2e champ", second)] {
-            let (_, got, sink) = indexed(amputated(&ts, &[p[head + 1]]));
-            assert_all_there(&got, &map, what);
+        [p[1], p[second + 1]]
+    };
+    for k in [0, 1, 13, 24, 29] {
+        let [first, second] = heads(k);
+        let own = if k % 12 == 0 {
+            PictureType::I
+        } else {
+            PictureType::P
+        };
+        for (field, gone, kind) in [
+            ("1er champ", vec![first], PictureType::Unknown),
+            ("2e champ", vec![second], own),
+            ("deux champs", vec![first, second], PictureType::Unknown),
+        ] {
+            let what = format!("image {k}, {field}");
+            let (_, got, sink) = indexed(amputated(&ts, &gone));
+            assert_all_there(&got, &map, &what);
+            assert!(got.iter().all(|g| g.au.fields == 2), "{what}");
             let g = &got[k];
+            let integrity = if gone.len() == 2 {
+                Integrity::StartLost(LostStart {
+                    why: LostWhy::SliceStart,
+                    count: LostCount::One,
+                    packets: Some(2),
+                })
+            } else {
+                Integrity::Damaged
+            };
             assert_eq!(
-                (g.au.integrity, g.au.fields),
-                (Integrity::Damaged, 2),
+                (g.au.integrity, g.entry.picture),
+                (integrity, kind),
                 "{what}"
             );
             assert_eq!(got.iter().filter(|g| g.au.damaged).count(), 1, "{what}");
-            assert!(reports(&sink).is_empty(), "{what}");
+            assert_eq!(reports(&sink).len(), gone.len() - 1, "{what}");
+        }
+    }
+    // Images de suite, structure inconnue puis connue.
+    for (what, gone) in [
+        ("0 et 1", [heads(0), heads(1)].concat()),
+        (
+            "0 et le 1er champ de 1",
+            vec![heads(0)[0], heads(0)[1], heads(1)[0]],
+        ),
+        ("13 et 14", [heads(13), heads(14)].concat()),
+        (
+            "2e champ de 13 et 1er de 14",
+            vec![heads(13)[1], heads(14)[0]],
+        ),
+    ] {
+        let (_, got, _) = indexed(amputated(&ts, &gone));
+        assert_all_there(&got, &map, what);
+        assert!(got.iter().all(|g| g.au.fields == 2), "{what}");
+    }
+}
+
+/// Deux images de suite au début perdu, codées en images entières : deux entrées, jamais une paire.
+#[covers("LOST.PIC.01")]
+#[test]
+fn consecutive_frames_are_not_fields() {
+    for name in ONE_PES_EACH {
+        let ts = split_heads(&load(name), VIDEO_PID);
+        let map = picture_map(&ts, VIDEO_PID);
+        for ks in [vec![0, 1], vec![0, 1, 2], vec![20, 21]] {
+            let gone: Vec<u64> = ks
+                .iter()
+                .flat_map(|&k| {
+                    let p = &map[k];
+                    let slice = p.packets.iter().position(|&n| n == p.first_slice).unwrap();
+                    p.packets[1..=slice].to_vec()
+                })
+                .collect();
+            let what = format!("{name}, images {ks:?}");
+            let (_, got, _) = indexed(drop_packets(&ts, &gone));
+            assert_all_there(&got, &map, &what);
+            assert_eq!(lost(&got), ks, "{what}");
         }
     }
 }

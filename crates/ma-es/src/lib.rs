@@ -343,8 +343,8 @@ pub trait AuFramer: Send {
     fn push(&mut self, data: &[u8], out: &mut Vec<AuBoundary>);
     /// Des octets manquent ici, entre ceux déjà poussés et les suivants : l'AU ouverte est entamée.
     /// Entamée et sans tranche, elle est close au délimiteur suivant, ou à la première unité qui
-    /// ouvre une image au début d'un PES ([`AuFramer::pes_start`]) ; sinon elle le serait dans
-    /// l'image suivante.
+    /// ouvre une image au début d'un PES ([`AuFramer::pes_start`]), sauf si elle a elle-même
+    /// commencé par un délimiteur ; sinon elle le serait dans l'image suivante.
     fn lose(&mut self);
     /// Un PES où une image doit commencer (il porte un PTS) commence ici. Sans effet si rien n'est
     /// entamé. Ne pas le signaler pour un PES sans PTS : il peut continuer l'image d'avant.

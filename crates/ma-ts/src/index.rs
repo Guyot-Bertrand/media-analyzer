@@ -48,7 +48,10 @@
 //!   image qui commence dans son PES (H.222.0 §2.4.3.7) ; si des octets y manquent et qu'aucune
 //!   AU n'y commence, une entrée prend ses octets, ôtés à l'AU d'avant. Un PES sans PTS n'en donne
 //!   jamais : il peut continuer une image. L'entrée a les horodatages lus, un type inconnu, et ne
-//!   compte que comme image de référence d'un point de reprise. Des paquets embrouillés seuls ne
+//!   compte que comme image de référence d'un point de reprise. Dans une vidéo codée par champs,
+//!   elle est un champ si sa voisine, la parité ou l'écart des PTS le disent : l'image reste une
+//!   seule entrée, au début perdu si ses deux champs le sont, sinon abîmée ; de type inconnu si
+//!   seul un 2e champ P est lu (il suit un I ou un P). Des paquets embrouillés seuls ne
 //!   sont pas une perte : rien de cela ne joue.
 //! - **Segments de PTS** (R14) : un RAP dont le PTS recule de plus d'1 s sous le maximum du
 //!   segment, ou le 1er RAP commencé à partir du paquet d'un `discontinuity_indicator` sur le
@@ -174,6 +177,8 @@ const MAX_PENDING: usize = 4096;
 const MAX_PENDING_BYTES: u64 = 64 << 20;
 /// PCR en attente de publication au plus (au-delà : versés à l'index sans attendre).
 const MAX_PCR_PENDING: usize = 4096;
+/// AU au début perdu retenues au plus, tant que la structure (images ou champs) est inconnue.
+const MAX_HELD: usize = 8;
 /// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
 pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
 /// Changements de PID du PCR suivis au plus par vidéo ([`TsIndex::pcr_pids`]).
@@ -2111,10 +2116,13 @@ enum Kind {
 struct EntryBuilder {
     pid: u16,
     codec: Codec,
-    /// 1er champ d'une paire possible ; dans un flux codé par champs, aussi une AU au début perdu.
-    held: Option<ResolvedAu>,
+    /// AU qui attendent la suite pour former une entrée : le 1er champ d'une paire possible, ou une AU
+    /// au début perdu et ce qui la suit, jusqu'à savoir si elle est un champ (`MAX_HELD`).
+    held: VecDeque<ResolvedAu>,
     /// Parité du 1er champ de la dernière paire.
     first_field: Option<Field>,
+    /// Écart de PTS des champs de la dernière paire dont les deux en ont un.
+    field_gap: Option<u64>,
     pts_unwrap: TsUnwrapper,
     /// DTS de l'entrée précédente (réel, ou estimé sur la grille des durées d'image).
     last_dts: Option<i64>,
@@ -2196,8 +2204,9 @@ impl EntryBuilder {
         EntryBuilder {
             pid,
             codec,
-            held: None,
+            held: VecDeque::new(),
             first_field: None,
+            field_gap: None,
             pts_unwrap: TsUnwrapper::new(33),
             last_dts: None,
             dts_prev: None,
@@ -2253,58 +2262,49 @@ impl EntryBuilder {
 
     fn push(&mut self, au: ResolvedAu, sink: &mut dyn MessageSink) {
         self.last_end_offset = au.end.packet_offset;
-        if let Some(mut first) = self.held.take() {
-            if self.pairs(&first, &au) {
-                if first.start_lost.take().is_some() {
-                    // Le champ lu dit ce qu'est l'image, sans en faire un point d'accès.
-                    first.meta = AuMeta {
-                        rap: RapClass::None,
-                        ..au.meta
-                    };
-                } else {
-                    self.first_field = Some(first.meta.field);
-                }
-                self.add(first, Some(au), sink);
-                return;
-            }
-            self.add(first, None, sink);
-        }
-        let whole = if au.start_lost.is_some() {
-            self.first_field.is_none()
-        } else {
-            au.meta.field == Field::Frame
-        };
-        if whole {
-            self.add(au, None, sink);
-        } else {
-            self.held = Some(au);
-        }
+        self.held.push_back(au);
+        self.settle(false, sink);
     }
 
-    /// Fin du flux : un champ seul devient une entrée.
+    /// Fin du flux : ce qui attendait une suite devient une ou plusieurs entrées.
     fn flush(&mut self, sink: &mut dyn MessageSink) {
-        if let Some(first) = self.held.take() {
-            self.add(first, None, sink);
+        self.settle(true, sink);
+    }
+
+    /// Ajoute les entrées que les AU retenues suffisent à former ; `end` : aucune autre ne vient.
+    fn settle(&mut self, end: bool, sink: &mut dyn MessageSink) {
+        while let Some(paired) = self.next_is_pair(end) {
+            let Some(mut first) = self.held.pop_front() else {
+                return;
+            };
+            let second = if paired { self.held.pop_front() } else { None };
+            if let Some(s) = &second {
+                self.join(&mut first, s);
+            }
+            self.add(first, second, sink);
         }
     }
 
-    /// `b` est le champ complémentaire de `a`, qu'il suit immédiatement. Le début d'un des deux peut
-    /// être perdu : après un 1er champ, `b` est le 2e ; avant un champ de la parité des 2es, `a` est
-    /// le 1er.
-    fn pairs(&self, a: &ResolvedAu, b: &ResolvedAu) -> bool {
-        match (a.start_lost, b.start_lost) {
-            (None, None) => {}
-            (None, Some(_)) => return a.es_end == b.es_start,
-            (Some(_), None) => {
-                let second = match self.first_field {
-                    Some(Field::Top) => Field::Bottom,
-                    Some(Field::Bottom) => Field::Top,
-                    _ => return false,
-                };
-                return b.meta.field == second && a.es_end == b.es_start;
-            }
-            (Some(_), Some(_)) => return false,
+    /// La 1re AU retenue forme une image avec la suivante ; `None` : à dire plus tard (ou aucune AU).
+    fn next_is_pair(&self, end: bool) -> Option<bool> {
+        let a = self.held.front()?;
+        let frame = a.start_lost.is_none() && a.meta.field == Field::Frame;
+        let Some(b) = self.held.get(1).filter(|_| !frame) else {
+            return (frame || end).then_some(false);
+        };
+        if a.es_end != b.es_start {
+            return Some(false);
         }
+        match (a.start_lost, b.start_lost) {
+            (None, None) => Some(self.complementary(a, b)),
+            (None, Some(_)) => Some(true),
+            (Some(_), None) => self.lost_field_before(a, b, end),
+            (Some(_), Some(_)) => self.both_fields_lost(a, b, end),
+        }
+    }
+
+    /// `b` est le champ complémentaire de `a`, qu'il suit immédiatement.
+    fn complementary(&self, a: &ResolvedAu, b: &ResolvedAu) -> bool {
         let opposite = matches!(
             (a.meta.field, b.meta.field),
             (Field::Top, Field::Bottom) | (Field::Bottom, Field::Top)
@@ -2312,6 +2312,95 @@ impl EntryBuilder {
         let same_frame = self.codec != Codec::H264
             || (a.meta.frame_num.is_some() && a.meta.frame_num == b.meta.frame_num);
         opposite && same_frame && a.es_end == b.es_start
+    }
+
+    /// `a`, au début perdu, est le 1er champ de l'image dont `b`, lue, est le 2e : la parité des 1ers
+    /// champs le dit. Avant la 1re paire, l'AU d'après le dit : soit `b` fait une paire avec elle (`a`
+    /// est une autre image, entière), soit `b` a déjà la sienne.
+    fn lost_field_before(&self, a: &ResolvedAu, b: &ResolvedAu, end: bool) -> Option<bool> {
+        if b.meta.field == Field::Frame {
+            return Some(false);
+        }
+        if let Some(first) = self.first_field {
+            return Some(b.meta.field != first);
+        }
+        let Some(c) = self.held.get(2) else {
+            return end.then_some(true);
+        };
+        if c.start_lost.is_none() && !self.complementary(b, c) {
+            return Some(true);
+        }
+        Some(match (pts_gap(a, b), pts_gap(b, c)) {
+            // Deux champs d'une image sont à une demi-durée d'image, le plus petit écart possible.
+            (Some(ab), Some(bc)) => is_field_gap(ab, bc),
+            // PTS sur les 1ers champs seulement.
+            _ if b.pts.is_none() => true,
+            _ if c.pts.is_none() => false,
+            // `a` n'est pas datée : seul `frame_num` (H.264) dit que `b` et `c` vont ensemble.
+            _ => self.codec != Codec::H264 || c.start_lost.is_some(),
+        })
+    }
+
+    /// `a` et `b`, toutes deux au début perdu, sont les deux champs d'une image : leur écart de PTS est
+    /// celui de deux champs. Avant la 1re paire, la 1re AU lue ensuite dit si la vidéo est codée par
+    /// champs, et la suivante cet écart.
+    fn both_fields_lost(&self, a: &ResolvedAu, b: &ResolvedAu, end: bool) -> Option<bool> {
+        let ab = pts_gap(a, b);
+        if let Some(field) = self.field_gap {
+            return Some(ab.is_none_or(|ab| is_field_gap(ab, field)));
+        }
+        if self.first_field.is_some() {
+            return Some(ab.is_none());
+        }
+        let Some(i) = (2..self.held.len()).find(|&i| self.held[i].start_lost.is_none()) else {
+            return (end || self.held.len() > MAX_HELD).then_some(false);
+        };
+        let read = &self.held[i];
+        if read.meta.field == Field::Frame {
+            return Some(false);
+        }
+        let near = match self.held.get(i + 1) {
+            Some(next) => next,
+            None if end => &self.held[i - 1],
+            None => return None,
+        };
+        Some(match (ab, pts_gap(read, near)) {
+            (Some(ab), Some(field)) => is_field_gap(ab, field),
+            _ => ab.is_none(),
+        })
+    }
+
+    /// `second` complète l'image de `first` : ce que la paire apprend, et ce qu'un 1er champ au début
+    /// perdu tient du 2e.
+    fn join(&mut self, first: &mut ResolvedAu, second: &ResolvedAu) {
+        self.field_gap = pts_gap(first, second).or(self.field_gap);
+        match (first.start_lost, second.start_lost) {
+            (None, _) => self.first_field = Some(first.meta.field),
+            (Some(_), Some(_)) => {
+                first.lost_packets = at_least(first.lost_packets, second.lost_packets);
+            }
+            (Some(_), None) => {
+                self.first_field = Some(match second.meta.field {
+                    Field::Top => Field::Bottom,
+                    _ => Field::Top,
+                });
+                first.start_lost = None;
+                // Un point d'accès commence par son 1er champ : celui-ci n'en est plus un. Un 2e champ
+                // P suit aussi bien un I qu'un P.
+                let picture = match second.meta.picture {
+                    PictureType::P => PictureType::Unknown,
+                    known => known,
+                };
+                first.meta = AuMeta {
+                    picture,
+                    rap: RapClass::None,
+                    params: first.meta.params,
+                    captions: first.meta.captions,
+                    ends: first.meta.ends,
+                    ..second.meta
+                };
+            }
+        }
     }
 
     /// Durée d'image lue dans le segment courant, `None` sans au moins deux PTS ou DTS réels : la
@@ -2597,7 +2686,7 @@ impl EntryBuilder {
         let (pts, dts) = if let (Some((p, d)), Some(pts)) = (raw, unwrapped) {
             self.seg_dts.explicit |= d.is_some();
             let dts = pts - d.map_or(0, |d| wrap_diff(p, d));
-            let known = first.start_lost.is_none();
+            let known = first.meta.picture != PictureType::Unknown;
             self.learn(pts, dts, decode_idx, known.then_some(kind));
             (pts, Some(dts))
         } else {
@@ -2622,7 +2711,7 @@ impl EntryBuilder {
 
     /// Point d'accès et image de tête d'une entrée de PTS `pts`.
     fn classify(&mut self, meta: &AuMeta, pts: i64) -> (RapTag, Leading) {
-        // Début perdu : rien n'en est su.
+        // Début perdu, ou champ P seul lu : ni son type ni son rôle ne sont sus.
         if meta.picture == PictureType::Unknown {
             return (RapTag::None, Leading::None);
         }
@@ -3281,6 +3370,17 @@ fn at_least(a: Option<u8>, b: Option<u8>) -> Option<u8> {
     }
 }
 
+/// Écart entre les PTS lus de deux AU.
+fn pts_gap(a: &ResolvedAu, b: &ResolvedAu) -> Option<u64> {
+    Some(wrap_diff(a.pts?, b.pts?).unsigned_abs())
+}
+
+/// `gap` est l'écart de deux champs d'une image, `field` étant un tel écart ou plus : moins d'une
+/// fois et demie (l'arrondi à 90 kHz varie d'une unité), quand deux images sont au moins à deux fois.
+fn is_field_gap(gap: u64, field: u64) -> bool {
+    gap.saturating_mul(2) < field.saturating_mul(3)
+}
+
 /// Horodatages du PES `s`, tels que les a sa 1re AU.
 fn stamps_of(s: &PesStart) -> StampFlags {
     [
@@ -3304,6 +3404,8 @@ struct Track {
     pes_seq: u64,
     chunks: VecDeque<ChunkRec>,
     pes: VecDeque<PesRec>,
+    /// PES de `pes` qui cachent une image, `MAX_GAPS` au plus.
+    hiding: usize,
     gaps: VecDeque<Gap>,
     out: Vec<AuBoundary>,
     /// Événements du découpeur, vidés après chaque `push` (tampon réutilisé).
@@ -3326,6 +3428,7 @@ impl Track {
             pes_seq: 0,
             chunks: VecDeque::new(),
             pes: VecDeque::new(),
+            hiding: 0,
             gaps: VecDeque::new(),
             out: Vec::new(),
             events: Vec::new(),
@@ -3358,18 +3461,10 @@ impl Track {
             if s.pts.is_some() {
                 self.framer.pes_start();
             }
-            // Trop de PES sans octet d'affilée (entrée hostile) : les suivants sont remplacés.
-            let full = self
-                .pes
-                .len()
-                .checked_sub(MAX_GAPS)
-                .is_some_and(|i| self.pes[i].es_start == self.es_total);
             match self.pes.back_mut() {
                 // PES précédent sans aucun octet d'ES : remplacé (même numéro), sauf si une perte
                 // y cache une image.
-                Some(last)
-                    if last.es_start == self.es_total && (full || !last.hides_a_picture()) =>
-                {
+                Some(last) if last.es_start == self.es_total && !last.hides_a_picture() => {
                     *last = PesRec { id: last.id, ..rec }
                 }
                 _ => {
@@ -3439,7 +3534,15 @@ impl Track {
             return;
         }
         self.framer.lose();
+        // Entrée hostile : au-delà de `MAX_GAPS` images cachées à la fois, les suivantes ne sont pas
+        // gardées ; la fin d'une seule AU les rendrait toutes d'un coup.
         if let Some(p) = self.pes.back_mut() {
+            if !p.hides_a_picture() && !p.taken && p.pts.is_some() {
+                if self.hiding == MAX_GAPS {
+                    return;
+                }
+                self.hiding += 1;
+            }
             let loss = p.loss.get_or_insert(PesLoss {
                 at: gap.at,
                 packet: gap.packet,
@@ -3534,7 +3637,7 @@ impl Track {
         }
         let out = std::mem::take(&mut self.out);
         for b in &out {
-            if self.pes.iter().any(PesRec::hides_a_picture) {
+            if self.hiding > 0 {
                 self.reveal(b, sink);
             } else if let Some(au) = self.resolve(b, None, sink) {
                 self.builder.push(au, sink);
@@ -3566,6 +3669,7 @@ impl Track {
                 continue;
             }
             p.taken = true;
+            self.hiding -= 1;
             if p.id < owner {
                 before.push(*p);
             } else {
@@ -3711,6 +3815,7 @@ impl Track {
             StampFlags::NONE
         };
         if !pes.taken {
+            self.hiding -= usize::from(pes.hides_a_picture());
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
             if !self.gaps.iter().any(|g| g.at > from && g.at <= to) {
@@ -3749,9 +3854,12 @@ impl Track {
             self.chunks.pop_front();
         }
         let keep_pes = self.chunks.front().map_or(self.pes_seq, |c| c.pes);
-        while self.pes.front().is_some_and(|p| {
-            (p.id < keep_pes && !p.hides_a_picture()) || self.pes.len() > MAX_CHUNKS + 1
-        }) {
+        while let Some(p) = self.pes.front() {
+            let hides = p.hides_a_picture();
+            if (p.id >= keep_pes || hides) && self.pes.len() <= MAX_CHUNKS + 1 {
+                break;
+            }
+            self.hiding -= usize::from(hides);
             self.pes.pop_front();
         }
         let floor = self
@@ -6661,6 +6769,137 @@ mod tests {
         }
     }
 
+    /// Type inconnu d'une image seulement abîmée (1er champ perdu, 2e champ P lu) : gardé.
+    #[test]
+    fn damaged_picture_of_unknown_type_roundtrips() {
+        let r = Record {
+            picture: PictureType::Unknown,
+            fields: 2,
+            ..base_record()
+        };
+        let mut row = Vec::new();
+        r.to_bytes(&mut row);
+        assert_eq!(Record::from_bytes(&row), Some(r));
+        let (au, e) = (r.au(), r.entry(4));
+        assert_eq!(au.integrity, Integrity::Damaged);
+        assert_eq!((e.picture, e.start_lost), (PictureType::Unknown, false));
+    }
+
+    /// AU au début perdu n° `i`.
+    fn lost_au(i: u64, pts: Option<u64>) -> ResolvedAu {
+        ResolvedAu {
+            loss: Some(i),
+            start_lost: Some(LostWhy::SliceStart),
+            lost_packets: Some(1),
+            ..rau(i, pts, AuMeta::default())
+        }
+    }
+
+    /// Entrées (champs, type, début perdu) d'une suite d'AU.
+    fn paired(codec: Codec, aus: Vec<ResolvedAu>) -> Vec<(u8, PictureType, bool)> {
+        let mut b = EntryBuilder::new(0x100, codec, 0, None);
+        let mut sink = VecSink::default();
+        for au in aus {
+            b.push(au, &mut sink);
+        }
+        b.flush(&mut sink);
+        b.pending
+            .iter()
+            .map(|e| (e.rec.fields, e.rec.picture, e.rec.entry(0).start_lost))
+            .collect()
+    }
+
+    /// Début de vidéo, structure encore inconnue : l'image perdue est un champ, ou une image entière,
+    /// selon ce qui la suit.
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn lost_start_before_the_first_pair() {
+        use PictureType::{B, I, P, Unknown};
+        let field = |i, pts, picture, field, num| {
+            rau(
+                i,
+                pts,
+                AuMeta {
+                    field,
+                    frame_num: num,
+                    ..meta(RapClass::None, picture != B, picture)
+                },
+            )
+        };
+        let top = |i, t, picture, n| field(i, t, picture, Field::Top, Some(n));
+        let bottom = |i, t, picture, n| field(i, t, picture, Field::Bottom, Some(n));
+        let frame = |i, t| rau(i, Some(t), meta(RapClass::None, true, P));
+        for codec in [Codec::H264, Codec::Mpeg2] {
+            // Image entière perdue, puis des paires : elle est seule. Champs à 1501 ou 1502 (59,94 Hz).
+            let got = paired(
+                codec,
+                vec![
+                    lost_au(0, Some(10_000)),
+                    top(1, Some(13_003), P, 1),
+                    bottom(2, Some(14_504), P, 1),
+                    top(3, Some(16_006), P, 2),
+                    bottom(4, Some(17_507), P, 2),
+                ],
+            );
+            assert_eq!(
+                got,
+                [(1, Unknown, true), (2, P, false), (2, P, false)],
+                "{codec:?}"
+            );
+            // Champ perdu : B le dit, P non ; PTS sur les 1ers champs seulement, ou arrondis.
+            for (kind, shown) in [(B, B), (I, I), (P, Unknown)] {
+                for (second, next) in [(Some(11_502), Some(13_003)), (None, Some(13_003))] {
+                    let got = paired(
+                        codec,
+                        vec![
+                            lost_au(0, Some(10_000)),
+                            bottom(1, second, kind, 1),
+                            top(2, next, P, 2),
+                            bottom(3, second.map(|_| 14_504), P, 2),
+                        ],
+                    );
+                    assert_eq!(got, [(2, shown, false), (2, P, false)], "{codec:?}");
+                }
+            }
+            // Champ perdu, un seul champ lu, fin du flux.
+            let got = paired(
+                codec,
+                vec![lost_au(0, Some(10_000)), bottom(1, Some(11_501), B, 1)],
+            );
+            assert_eq!(got, [(2, B, false)], "{codec:?}");
+            // Images entières : jamais appariées, même quand la durée d'image n'est pas connue.
+            let mut aus: Vec<_> = (0..12)
+                .map(|i| lost_au(i, Some(10_000 + 3600 * i)))
+                .collect();
+            aus.push(frame(12, 60_000));
+            let got = paired(codec, aus);
+            assert_eq!(got.len(), 13, "{codec:?}");
+            assert_eq!(got.last(), Some(&(1, P, false)), "{codec:?}");
+            // Flux qui passe des images entières aux champs sur une perte.
+            let got = paired(
+                codec,
+                vec![
+                    frame(0, 10_000),
+                    frame(1, 13_600),
+                    lost_au(2, Some(17_200)),
+                    bottom(3, Some(19_000), P, 3),
+                    top(4, Some(20_800), P, 4),
+                    bottom(5, Some(22_600), P, 4),
+                ],
+            );
+            assert_eq!(
+                got,
+                [
+                    (1, P, false),
+                    (1, P, false),
+                    (2, Unknown, false),
+                    (2, P, false)
+                ],
+                "{codec:?}"
+            );
+        }
+    }
+
     /// Codes connus, mais que les drapeaux contredisent.
     #[test]
     fn record_rejects_contradictions() {
@@ -7837,14 +8076,44 @@ mod tests {
         let mut t = Track::new(0x100, Codec::Mpeg2, 0, None, SyntaxLevel::Full);
         let mut sink = VecSink::default();
         // 10 000 PES sans octet d'ES, compteur qui saute de 2 à chaque paquet (un trou chacun) : chacun
-        // annonce une image perdue, gardée dans la limite de `MAX_GAPS`.
+        // annonce une image perdue, gardée dans la limite de `MAX_GAPS` ; plus le PES en cours.
         let packets: Vec<[u8; 188]> = (0..10_000u64)
             .flat_map(|i| pes_packets(0x100, (2 * i) as u8, &pes_bytes(Some(i), None, &[]), 184))
             .collect();
         feed_track(&mut t, &packets, &mut sink);
         let [chunks, pes, gaps, _, _] = t.sizes();
-        assert_eq!((chunks, pes, gaps), (0, MAX_GAPS, 1));
+        assert_eq!((chunks, pes, gaps), (0, MAX_GAPS + 1, 1));
         assert!(sink.messages.iter().filter(|m| m.id == "ts-cc-gap").count() > 9000);
+    }
+
+    /// Un octet d'ES par PES, dans une seule longue unité, un trou devant chacun : la fin de l'unité ne
+    /// rend pas une image par PES.
+    #[test]
+    fn hidden_pictures_are_bounded() {
+        let mut t = Track::new(0x100, Codec::Mpeg2, 0, None, SyntaxLevel::Full);
+        let mut sink = VecSink::default();
+        let one = |i: u64, es: &[u8]| {
+            pes_packets(0x100, (2 * i) as u8, &pes_bytes(Some(i), None, es), 184)
+        };
+        let n = 3 * MAX_GAPS as u64;
+        let mut packets = one(0, &au(1, 3));
+        packets.extend((1..n).flat_map(|i| one(i, &[0x55])));
+        feed_track(&mut t, &packets, &mut sink);
+        let hiding = t.pes.iter().filter(|p| p.hides_a_picture()).count();
+        assert_eq!((hiding, t.hiding), (MAX_GAPS, MAX_GAPS));
+        assert!(t.builder.added() <= 1);
+        // L'image suivante finit l'unité : tout ce qui était caché sort d'un coup.
+        for raw in one(n, &au(2, 3)).iter().chain(&one(n + 1, &au(2, 3))) {
+            let sp = ScannedPacket {
+                offset: n * 188,
+                index: n,
+                packet: crate::packet::parse_packet(raw).unwrap(),
+            };
+            t.push(&sp, &mut sink);
+        }
+        let added = t.builder.added() as usize;
+        assert!((MAX_GAPS..=MAX_GAPS + 3).contains(&added), "{added}");
+        assert_eq!(t.hiding, 0);
     }
 
     #[test]

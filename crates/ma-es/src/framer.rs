@@ -15,7 +15,8 @@
 //! Perte ([`AuFramer::lose`]) : les octets reçus restent poussés à la suite, mais l'AU ouverte est
 //! « entamée ». Entamée et sans tranche, elle est close au délimiteur suivant, ou à l'unité qui
 //! ouvre une AU et commence un PES ([`AuFramer::pes_start`]) ; un SPS, un PPS ou une SEI au milieu
-//! du PES est à elle. Sans perte, rien de cela ne joue.
+//! du PES est à elle. Si un délimiteur l'a ouverte, seul un délimiteur la clôt : une image peut être
+//! répartie sur plusieurs PES, le dernier au PTS de la suivante. Sans perte, rien de cela ne joue.
 
 use crate::events::EsEvent;
 use crate::startcode::{trailing_dropped, zeros_after};
@@ -89,6 +90,8 @@ struct Pending {
 struct OpenAu {
     start: u64,
     has_slice: bool,
+    /// Un délimiteur l'a ouverte : la suivante a le sien aussi.
+    delimited: bool,
     /// Des octets y manquent.
     lost: bool,
 }
@@ -160,12 +163,11 @@ impl<P: NalParser> Framer<P> {
             kind,
             NalKind::Delimiter | NalKind::Opener | NalKind::FirstSlice
         );
-        let ends_lost = kind == NalKind::Delimiter || p.at_pes;
+        let delimiter = kind == NalKind::Delimiter;
         let opens = opener
-            && self
-                .au
-                .as_ref()
-                .is_none_or(|a| a.has_slice || (a.lost && ends_lost));
+            && self.au.as_ref().is_none_or(|a| {
+                a.has_slice || (a.lost && (delimiter || (p.at_pes && !a.delimited)))
+            });
         if opens {
             if let Some(a) = self.au.take() {
                 self.close(&a, p.start, out);
@@ -173,6 +175,7 @@ impl<P: NalParser> Framer<P> {
             self.au = Some(OpenAu {
                 start: p.start,
                 has_slice: false,
+                delimited: delimiter,
                 lost: false,
             });
         }
@@ -394,6 +397,32 @@ mod tests {
             run(&[Push(&IDR[..3]), Pes, Push(&IDR[3..])]),
             [(0, 20, true)]
         );
+    }
+
+    /// Une image ouverte par son délimiteur a le sien : seul un autre délimiteur la ferme, même si un
+    /// PES (au PTS d'une image suivante) commence sur sa tranche.
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn a_delimited_picture_closes_at_a_delimiter_only() {
+        for head in [&SPS[..], &[]] {
+            let end = 6 + head.len() as u64 + 5 + 8;
+            assert_eq!(
+                cuts(
+                    H264::default(),
+                    &[
+                        Push(&AUD),
+                        Push(head),
+                        Lose,
+                        Push(&REST),
+                        Pes,
+                        Push(&IDR),
+                        Push(&AUD),
+                        Push(&IDR),
+                    ]
+                ),
+                [(0, end, true), (end, end + 14, true)]
+            );
+        }
     }
 
     #[ma_trace::covers("LOST.PIC.01")]
