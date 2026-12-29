@@ -808,7 +808,73 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
 
 ## Étape M8f-bis, entre M8f et M8g
 
-Décidée par le porteur : image perdue visible dans le bandeau d'images, et export d'un diagnostic en texte. Conception et plan : `docs/superpowers/specs/2026-12-28-m8f-bis-image-perdue-diagnostic-design.md` et `docs/superpowers/plans/2026-12-28-m8f-bis-image-perdue-diagnostic.md`.
+Décidée par le porteur : image perdue visible dans le bandeau d'images, et export d'un diagnostic en texte. Conception et plan : `docs/superpowers/specs/2026-12-28-m8f-bis-image-perdue-diagnostic-design.md` et `docs/superpowers/plans/2026-12-28-m8f-bis-image-perdue-diagnostic.md`. Mesures : `25-mesures-m8f-bis.md`. Reste la relecture globale et la clôture (Tâche 13).
+
+## Reports de M8f-bis
+
+- **Questions au porteur** :
+  - Une capture brute dont un début d'image précède la première PMT n'est jamais verte : cette image est dite `before-pmt`, avec sa raison, et bloque le vert. C'est très courant sur une capture prise au vol. Faut-il en faire un bord normal, comme l'image coupée par le début de la capture, ou seulement quand la PMT arrive vite (moins de 0,5 s) ? Rien n'est changé en attendant.
+  - Le chemin du média ouvert est accepté comme destination d'un export, qui le remplace (tous les exports, antérieur). À refuser dans `export_path` ?
+  - Choix faits, à confirmer : le PTS de l'image coupée par le début de la capture est toujours inconnu (rien ne le distingue de celui d'une voisine) ; deux fichiers mis bout à bout sans annonce donnent une case « nombre inconnu », dont le texte cite les deux causes possibles.
+- **Pertes que le moteur ne voit pas, ou pas toutes** :
+  - Perte d'un multiple exact de 16 paquets : invisible au compteur, donc sans case. Si une autre perte est proche, tout l'écart lui est attribué. De même, une resynchronisation dans la tête qui a mangé 16 n paquets de la vidéo ne donne que `ts-resync`.
+  - Perte de 16 n + 15 paquets : l'index la voit (un doublon doit avoir la même charge), mais pas `LossTracker` (`ma-ts/src/loss.rs`), qui ne compare que les compteurs ; le timing et les buffers, qui lisent ses pertes, ne la voient donc pas. À l'inverse, il prend un paquet envoyé trois fois pour une perte : la tête est alors dite `pes_start` au lieu de `capture_start`.
+  - Doublon reconnu à 32 octets de sa charge : deux charges différentes mais égales à ces endroits (bourrage) passent pour un doublon.
+  - Perte juste avant un `discontinuity_indicator` de la vidéo : le saut de compteur y est permis, rien n'est dit.
+  - Perte à côté d'images embrouillées : les images perdues ne sont pas comptées, puisque rien ne dit combien il y en a d'embrouillées.
+  - Une perte qu'aucun compteur ne montre avant la tête (vidéo seule après la PMT) laisse l'image dite « tronquée au début du fichier ». Une perte d'une autre piste à cheval sur la tête donne `pes_start`, même si elle vient après. Des octets parasites dans la tête, à compteur continu, la laissent `capture_start` (décidé : `ts-resync` les signale).
+- **Compte et places** :
+  - Cadence variable : le nombre est dit inconnu dès que deux comptes sont possibles ; si l'écart admet « aucune image perdue », rien n'est ajouté et l'image d'avant reste abîmée. Un changement de cadence à l'endroit d'une perte, ou quelques images avant, est jugé à l'ancienne cadence : une image peut être ajoutée à tort.
+  - Longue coupure : au-delà de 10 s, une seule case « environ N images », numéros suivants approchés. Un saut d'horloge en avant de plus de 10 s, sans annonce, tombe dans ce cas : deux captures à 5 h d'écart donnent des centaines de milliers d'images.
+  - PES de plusieurs images : les manquantes sont au bon rang, leur PTS est souvent inconnu.
+  - Deux pertes dans la même image ne donnent pas « plusieurs pertes » ; les octets d'entre elles restent à l'image d'avant. Si la borne d'événements est atteinte juste après une perte, ses images ne sont pas comptées.
+  - Limite HLS reconstituée : le compte suit la règle ordinaire ; seule la mention « reconstitué » est ajoutée.
+- **Vidéo codée par champs, MPEG-2** :
+  - Parité des champs pas encore connue (perte avant la 1re paire) : aucune image n'est ajoutée ; un champ perdu sans PTS ni suite utile est apparié par défaut.
+  - Un appariement faux au départ se propage jusqu'à la prochaine image codée en trame : paires décalées d'un champ, points d'accès sur un 2e champ manqués.
+  - MPEG-2, sans `frame_num` : avant la 1re paire, une image entière perdue à un champ d'écart de la paire suivante est prise pour son 1er champ. En champs tout I, la parité n'est jamais trouvée : 64 access units d'attente et une entrée de tête en trop.
+  - Sans délimiteur (surtout MPEG-2) : une image au début perdu suivie d'un PES sans PTS reste fondue dans la suivante, comme une image perdue dans un PES sans PTS, ou la 2e d'un PES groupé dont le délimiteur est perdu aussi. Même effet quand certaines images seulement ont un délimiteur.
+  - MPEG-2, séquence et GOP dans un PES, en-tête d'image au début du suivant, perte entre les deux : l'image peut être coupée en deux.
+- **Reconnaissance d'une image abîmée** :
+  - Image entamée dont une autre tranche se lit : elle reste « abîmée », et non « début perdu », car le décodeur en rend une partie (B3 du plan).
+  - Type par défaut quand le PPS (H.264) ou le 1er segment (HEVC) manque : affiché « P » ou « I » comme s'il était lu (antérieur).
+  - Très rares : code de début de tranche à cheval sur deux PES, ou PTS répété au milieu d'une image (une entrée de trop après une perte) ; image de plus de 32 Mio dite « ignorée » puis « début perdu » ; tranche embrouillée et vraie perte ailleurs dans l'image (cause inexacte) ; PES chiffré à son propre niveau (seules les images touchées par une perte ont une entrée) ; deux pertes, dont l'en-tête du 2e PES seul reçu (type pris à la mauvaise image).
+- **Début de capture et PMT** :
+  - Tous les octets d'avant le premier début de PES font une seule image, même si le PES en groupait plusieurs ; le message en dit la taille, comptée depuis la PMT seulement.
+  - Les images entières reçues avant la PMT ne sont pas indexées : `ts-pictures-before-pmt` compte des débuts de PES (approché en champs ou en PES groupés), avec l'image à cheval sur la PMT et les paquets de la fin d'image qui précède. Les paquets embrouillés n'y sont pas comptés. Un paquet de la tête envoyé trois fois compte deux fois dans ses octets.
+  - Vidéo sans aucun début de PES : ni entrée, ni message.
+  - Capture filtrée dont la PAT ne cite pas toutes les PMT : un programme ajouté en cours de fichier peut être dit « tronqué au début du fichier ».
+- **Dépendances et décodage** :
+  - Marque trop large : une B HEVC abîmée que rien n'utilise, une B de tête **perdue**, ou une RADL abîmée marquent tout le GOP jusqu'au point d'accès suivant.
+  - HEVC en matériel : les images dépendantes sont refusées, alors que le logiciel en rendrait une partie ; elles comptent dans `CorruptFrames` avec des octets intacts. Après une perte, une vraie panne du GPU n'est vue qu'au point d'accès suivant. Un point de reprise P qui échoue après une perte fait passer en logiciel.
+  - HEVC sans PTS : après la perte d'une RASL, les suivantes de la même CRA ne sont plus reconnues comme siennes (décodage essayé, cause exacte), et une RASL saine peut être refusée.
+  - `limit_for` (`ma-decode`) parcourt sans borne ni annulation une suite d'images perdues (20 000 au plus par vidéo, puis une par perte) à chaque demande. Après un saut, une cible refusée n'est reconnue qu'à la vidange, et la demande suivante redécode depuis le point d'accès : à mesurer en HEVC matériel, GOP long.
+  - Sans aucune image décodable, « précédente » et « suivante » n'atteignent pas l'image perdue ; « Aller à » y mène. Au-delà de 262 144 images de début non décodables, « suivante » rend « inconnu », même sans perte.
+- **Analyses** :
+  - Sans aucun point d'accès, les 16 images d'après l'image coupée ne sont jugées ni en cadence ni en A/V, sous la raison de cette image ; le vert reste possible (décidé, plutôt que d'accuser à tort).
+  - Voisines d'une perte : comptées sous « le début de l'image est perdu », alors que le leur est reçu. Après un début perdu, une autre perte de la même séquence n'est plus dite « abîmée » dans la fiche.
+  - Une seule image de tête coupée fait parcourir toute la séquence à chaque lecture de la fiche (`rated_facts`) ; `first_received` parcourt les premières images perdues sans regarder l'arrêt.
+  - Après une image au PTS inconnu, le point de reprise du timing garde sa clé interne (effet limité au seuil de saut).
+- **Contrat et textes du moteur** :
+  - `pic.structure` d'une image au début perdu sort « frame » dans l'export, comme si elle était lue (le panneau montre « — »). Un PTS déduit sort sans marque dans l'export de l'image (le CSV du timing le laisse vide).
+  - `missing_reference` ne dit pas que le numéro est en ordre de présentation ; il n'est essayé qu'avec une cause perdue, jamais abîmée.
+- **Interface** :
+  - « Longue perte » est faux quand le compte est approché parce que `MAX_LOST_PICTURES` est atteint. « Au moins n paquets perdus » vaut pour toute la perte, mais se lit par image.
+  - Image sans octet : les infobulles de position parlent du début de son PES, le groupe Séquence montre « — ». « Taille » d'un début perdu donne les octets reçus sous l'infobulle de l'image entière.
+  - Vue : avant la lecture de l'image, le titre générique dit un instant « le reste ne suffit pas », et l'alerte est annoncée deux fois.
+  - `decode-failed` couvre aussi une panne du GPU ou du décodeur : « non décodable » accuse alors l'image à tort.
+  - « PTS − PTS0 » reste vide si plus de 32 images de tête ont un PTS inconnu. Contraste de « non décodable » sur les hachures non vérifié (thème clair).
+- **Export de diagnostic** :
+  - Partage qui ne répond pas : chaque export annulé laisse un fil bloqué jusqu'au retour de l'appel, sans plafond ; le fichier de destination est encore créé sur le fil de la tâche ; après 3 s, `diagnostic.txt` est proposé sans vérifier qu'il est libre.
+  - Plus de 16 paquets d'octets parasites au début du fichier peuvent faire manquer les paquets d'une image proche (dit par `missing-lines`). Un octet de charge isolé peut sortir comme type d'unité après un paquet perdu. L'image choisie compte deux fois dans la borne de 400 entrées. Une lecture qui échoue avant le paquet connu est d'abord dite `out-of-grid`. Session en échec : types d'unités vidéo absents sans le dire.
+  - Masquage : une adresse IP ou un nombre de 10 chiffres au plus dans la version d'un FFmpeg de construction maison passe ; `Code` et `From<&'static str>` ne sont fermés que par convention. Les noms fabriqués sont en français dans un export anglais (dit par le dialogue).
+  - `on_settings` : l'échec de construction du décodeur manque au journal de décodage. Source MP4 : le dialogue annonce des paquets TS, que le fichier exporté dit absents.
+  - Sans essai : paquets de 192 et 204 octets, disque plein en route, destination en lien symbolique.
+  - Dialogue d'erreur : corps et boutons en 16 px, contre 12 à 13 ailleurs (antérieur).
+- **Essais** :
+  - Sensibles à la charge : `open_goes_opening_then_ready_and_reports_the_file` (seuil de 100 ms), `progress_is_reported_at_least_once_per_second`, `many_tracks_backlog_memory_bounded`, `cancel_under_500ms` (une demande d'annulation de plus que prévu, une fois).
+  - `lost_analyses.rs` compare des ensembles d'identifiants : un défaut de plus du même identifiant passerait, et les fautes de syntaxe n'y sont pas comparées. `skippable_pictures_look_before_their_access` n'essaie pas une tête au début perdu.
+  - Jamais vus rouges : `the_only_picture_is_kept`, `scrambled_head_creates_nothing`, `returning_pid_has_no_head`, `loss_between_a_cut_field_and_the_next_one`, et trois essais de `lost_analyses.rs`.
 
 ## Version complète de M8, à la fin de M8g
 
@@ -816,7 +882,7 @@ Décision du porteur : la version complète de M8 (**0.10.0** proposée) sort à
 
 - [ ] Proposer le numéro au porteur ; le changer partout (workspace, `app/package.json`, configuration Tauri, `fuzz/Cargo.lock` ; `build: version <x>`) ; `version_files_carry_the_workspace_version` vert.
 - [ ] Avis RUSTSEC-2026-0724 (`zbus`) : dernière vérification avant publication (« Reports de M8e »).
-- [ ] Notes `docs/versions/<x>.md` à partir des brouillons de `18-mesures-m8b.md` §6, `20-mesures-m8c.md` §6, `21-mesures-m8d.md`, `23-mesures-m8e.md` §8, des mesures de M8f et de M8g, et des « Reports » : formats lus, contrôles, téléchargement et copie locale, conformité vidéo, timing et buffers, mesures, limites connues (direct et xlink en M14, audio en M9), défauts de la 0.9.0 corrigés. `README.md` et `INSTALL.md` à jour, M8 marqué fait ici. Aucune donnée personnelle.
+- [ ] Notes `docs/versions/<x>.md` à partir des brouillons de `18-mesures-m8b.md` §6, `20-mesures-m8c.md` §6, `21-mesures-m8d.md`, `23-mesures-m8e.md` §8, `25-mesures-m8f-bis.md` §4, des mesures de M8f et de M8g, et des « Reports » : formats lus, contrôles, téléchargement et copie locale, conformité vidéo, timing et buffers, mesures, limites connues (direct et xlink en M14, audio en M9), défauts de la 0.9.0 corrigés. `README.md` et `INSTALL.md` à jour, M8 marqué fait ici. Aucune donnée personnelle.
 - [ ] `packaging/ci/docker-trial.sh` pour 22.04, 24.04, 26.04 et Fedora 44, sous la garde de charge : les quatre paquets se construisent et `media-analyzer --version` donne `<x>` dans chaque conteneur.
 - [ ] Commit `docs(<x>): notes de version de M8, README, INSTALL`.
 - [ ] Demander au porteur son accord explicite pour : fusion dans `main` (si pas déjà faite), étiquette `v<x>`, poussée de `main` et de l'étiquette (par le porteur), publication. **Rien de cela sans cet accord.**

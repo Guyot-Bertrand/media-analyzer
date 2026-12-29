@@ -224,6 +224,12 @@ VA-API échouent au lieu d'être sautés. Sans périphérique, ils affichent `VA
 exécuté`, et la couverture de `ma-ffmpeg` est affichée sans être bloquante (avertissement
 `couverture de ma-ffmpeg non garantie : pas de VA-API`).
 
+### Balayage des pertes d'un paquet (à la main)
+
+`cargo nextest run -p ma-ts --test lost_pictures --run-ignored only any_lost_packet` retire un paquet
+à chaque position des 60 premières images de trois vidéos (environ 7 min sur huit fils). La suite
+ordinaire n'en lance qu'une partie ; à relancer après un changement de `crates/ma-ts/src/lost.rs`.
+
 ### ACL POSIX dans les tests
 
 Un test de `ma-store` (`open_dir_check_reads_the_acl_of_the_descriptor`) pose une ACL POSIX sur un
@@ -404,6 +410,11 @@ plus 30 min par série) et la construction (quelques secondes en cache, une diza
 froid) ; `@nfs`, jamais exécuté jusqu'ici, en ajoute (estimé 5 à 10 min). Prérequis : `uhd_big` et `tr_flood_5m` (`cargo xtask corpus gen --big` : environ 4 Go et
 0,8 Go, plus 0,8 Go pour `ts_cbr25_loop`, sa source) et les outils des tests de la fenêtre (§4).
 Limite : 6 h (`timeout`).
+
+PERF.LOST.01 et PERF.TIMING.01 comparent l'indexation de `mpts_long` à celle d'une version de référence, en
+14 tours alternés : `MA_MEASURE_INDEX_REF` donne le chemin de son `index_bench` (release), construit
+comme le dit l'en-tête de `xtask/src/measure/timing_bench.rs`. Sans cette variable, le critère manque
+et l'exigence n'est pas tenue.
 
 PERF.NET.01 se mesure sur un partage NFS à 5 ms de latence monté par
 `packaging/ci/nfs-latency.sh` (`up`, puis `down` même en échec : démontage, conteneur arrêté) :
