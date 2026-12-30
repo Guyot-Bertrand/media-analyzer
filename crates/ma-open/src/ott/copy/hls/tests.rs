@@ -637,6 +637,11 @@ fn random_playlists_stay_inside() {
         "U",
         "RI=",
         "xURI=",
+        "\\\"",
+        "A=\"\\\",B=\",",
+        "+",
+        "fi+le:",
+        "#EXT-X-STREAM-INF:",
         "A=\"x\"",
         "\u{85}",
         ":",
@@ -749,7 +754,7 @@ fn localized_inside(text: &str, draw: impl Fn(&Url) -> usize) {
                 || v.starts_with("http://")
                 || v.starts_with("https://")
                 // Clé d'un autre schéma (`skd:`…) : dite en ligne.
-                || out.kept.iter().any(|r| super::absolute(r, false) == v || super::absolute(r, true) == v),
+                || out.kept.iter().any(|r| super::absolute(r) == v),
             "{v:?} : {text:?} ⇒ {:?}",
             out.text
         );
@@ -905,25 +910,65 @@ fn keys_and_unchosen_variants_are_told_apart() {
     assert_eq!(out.unchosen, unchosen.map(u));
 }
 
-/// Valeur sans guillemets : une virgule de l'adresse y finirait la valeur.
+/// Valeur sans guillemets : une virgule la finirait, et VLC y saute des caractères. Toujours écrite
+/// entre guillemets, refus compris.
 #[ma_trace::covers("COPY.PLAY.01")]
 #[test]
-fn unquoted_addresses_keep_their_commas_encoded() {
-    let text = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=k\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n";
+fn uri_values_are_always_quoted() {
+    let text = concat!(
+        "#EXTM3U\n#EXT-X-KEY:URI=k,METHOD=AES-128\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n",
+        "#EXT-X-KEY:METHOD=AES-128,URI=file:///k\n#EXT-X-KEY:METHOD=AES-128,URI=fi+le:///k\n",
+        "#EXT-X-MAP:URI=i.mp4\n",
+    );
     let (mut room, cancel) = (u64::MAX, AtomicBool::new(false));
     let (base, at) = (u("https://b.invalid/x,y/p.m3u8"), local("v1/index.m3u8"));
-    let out = localize(text, &base, &at, &|_| Fate::Refused, &mut room, &cancel).unwrap();
+    let fate = |_: &Url| Fate::Local(local("v1/init.mp4"));
+    let out = localize(text, &base, &at, &fate, &mut room, &cancel).unwrap();
     assert_eq!(
         out.text,
-        concat!(
-            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=https://b.invalid/x%2Cy/k\n",
-            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://b.invalid/x,y/k\"\n",
+        format!(
+            concat!(
+                "#EXTM3U\n#EXT-X-KEY:URI=\"https://b.invalid/x,y/k\",METHOD=AES-128\n",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"https://b.invalid/x,y/k\"\n",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"{}\"\n",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"fi+le:///k\"\n",
+                "#EXT-X-MAP:URI=\"init.mp4\"\n",
+            ),
+            REFUSED_URI
         )
     );
+    let kept = ["https://b.invalid/x,y/k", "fi+le:///k"];
     assert_eq!(
         (out.kept, out.refused),
-        (vec![u("https://b.invalid/x,y/k")], vec![])
+        (kept.map(u).to_vec(), vec![u("file:///k")])
     );
+}
+
+/// `EXT-X-STREAM-INF` sans adresse jusqu'à la fin : `hls.js` prendrait le dernier caractère du texte
+/// pour elle. La balise, sans effet, et les commentaires qui la suivent deviennent « # ».
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn dangling_variant_reads_no_comment() {
+    let inf = "#EXT-X-STREAM-INF:BANDWIDTH=1";
+    let known = [(
+        "https://b.invalid/x/y/v",
+        Fate::Local(local("v1/index.m3u8")),
+    )];
+    for (tail, want) in [
+        (format!("{inf}\n# a/\n"), "#\n#\n".to_owned()),
+        (
+            format!("{inf}\n\n# a\n{inf}\n#EXT-X-VERSION:3"),
+            "#\n\n#\n#\n#EXT-X-VERSION:3".to_owned(),
+        ),
+        (
+            format!("# a\n{inf}\n# b\nv\n# c\n"),
+            format!("# a\n{inf}\n# b\nv1/index.m3u8\n# c\n"),
+        ),
+    ] {
+        let out = localized(&format!("#EXTM3U\n{inf}\nv\n{tail}"), "master.m3u8", &known);
+        assert_eq!(out.text, format!("#EXTM3U\n{inf}\nv1/index.m3u8\n{want}"));
+        assert_eq!(out.refused, []);
+    }
 }
 
 /// Lignes que `hls.js` ou VLC lisent autrement que nous : aucune ne garde d'adresse du serveur. Un
@@ -971,14 +1016,21 @@ fn unchanged_lines_name_nothing_for_other_players() {
         "#EXT-X-MAP:xURI=\"file:///etc/passwd\"",
         "#EXT-X-MAP:\u{feff}URI=\"file:///etc/passwd\"",
         "#EXT-X-MAP:URI= ../../secret.mp4",
+        "#EXT-X-MAP:A=\"\\\",B=\",xURI=../../secret.mp4,C=\"",
+        "#EXT-X-MAP:NAME=\"a\\\\b\",URI=\"i.mp4\"",
         "#EXT-X-MAP:U,RI=\"file:///etc/passwd\"",
         "#EXT-X-MAP:A= \"x,URI=../../secret.mp4\"",
         "#EXT-X-MAP:A=\"x\"U,RI=../../secret.mp4",
         "#EXT-X-DATERANGE:ID=\"1\",aX-ASSET-LIST=\"file:///x\"",
         "#EXT-X-STREAM-INF:BANDWIDTH=1,NAME=\"x",
     ] {
-        let out = localized(&format!("#EXTM3U\n{line}\n"), "index.m3u8", &[]);
-        assert_eq!(out.text, format!("#EXTM3U\n{refused}\n"), "{line:?}");
+        let known = [(
+            "https://b.invalid/x/y/v",
+            Fate::Local(local("v1/index.m3u8")),
+        )];
+        let out = localized(&format!("#EXTM3U\n{line}\nv\n"), "index.m3u8", &known);
+        let want = format!("#EXTM3U\n{refused}\nv1/index.m3u8\n");
+        assert_eq!(out.text, want, "{line:?}");
         assert_eq!(out.refused.len(), 1, "{line:?}");
     }
     // Dernière ligne sans fin : `hls.js` y prend le titre pour une adresse.
@@ -1035,6 +1087,18 @@ fn hls_js_uris(text: &str) -> Vec<String> {
             }
         }
     }
+    // Sans adresse après elle, l'expression recule jusqu'au dernier caractère du texte.
+    for (at, _) in text.match_indices("#EXT-X-STREAM-INF:") {
+        let mut lines = text[at..].split(['\n', '\r']).filter(|l| !l.is_empty());
+        if lines.clone().skip(1).all(|l| l.starts_with('#')) {
+            out.extend(
+                lines
+                    .next_back()
+                    .and_then(|l| l.chars().last())
+                    .map(String::from),
+            );
+        }
+    }
     for (at, _) in text.match_indices("#EXT-X-") {
         let line = &text[at..];
         let line = &line[..line.find(eol).unwrap_or(line.len())];
@@ -1063,28 +1127,78 @@ fn hls_js_uris(text: &str) -> Vec<String> {
 
 const URI_NAMES: [&str; 4] = ["URI", "SERVER-URI", "X-ASSET-URI", "X-ASSET-LIST"];
 
-/// Adresses que VLC lit dans `text` : d'un nom d'attribut il ne garde que A-Z et « - », virgules et
-/// guillemets sautés ; lu comme un M3U simple, une directive suit « # », même après des blancs et sans
-/// casse.
+/// Attributs de `field`, transcrits de `AttributesTag::parseAttributes` (VLC 3.0.21), octet par octet :
+/// d'un nom, seuls A-Z et « - » restent ; « \ » n'agit qu'entre guillemets et protège l'octet suivant ;
+/// hors guillemets, les octets hors de « - » à « z » sont sautés. Valeurs comme `quotedString` les rend.
+fn vlc_attributes(field: &str) -> Vec<(String, String)> {
+    let mut bytes = field.bytes().peekable();
+    let mut out = Vec::new();
+    while bytes.peek().is_some() {
+        let mut name = String::new();
+        for c in bytes.by_ref() {
+            match c {
+                b'A'..=b'Z' | b'-' => name.push(char::from(c)),
+                b'=' => break,
+                _ => {}
+            }
+        }
+        let (mut value, mut quoted) = (Vec::new(), false);
+        while let Some(c) = bytes.next() {
+            match c {
+                b'\\' if quoted => value.extend(bytes.next()),
+                b',' if !quoted => break,
+                b'"' => {
+                    quoted = !quoted;
+                    value.push(c);
+                    if !quoted {
+                        break;
+                    }
+                }
+                _ if !quoted && !(b'-'..=b'z').contains(&c) => {}
+                _ => value.push(c),
+            }
+        }
+        if value.first() == Some(&b'"') {
+            value.remove(0);
+            value.pop();
+        }
+        out.push((name, String::from_utf8_lossy(&value).into_owned()));
+    }
+    out
+}
+
+/// Lecteur VLC de l'essai, contre les sorties de son code compilé.
+#[test]
+fn vlc_reader_is_faithful() {
+    let read = |s: &str| {
+        let all = vlc_attributes(s).into_iter();
+        all.filter(|(n, _)| n == "URI")
+            .map(|(_, v)| v)
+            .collect::<Vec<_>>()
+    };
+    let hidden = "A=\"\\\",B=\",xURI=../../secret.mp4,C=\"";
+    assert_eq!(read(hidden), ["../../secret.mp4"]);
+    assert_eq!(
+        read("METHOD=AES-128,URI=fi+le:///etc/passwd"),
+        ["file:///etc/passwd"]
+    );
+    assert_eq!(
+        read("URI=https://b.invalid/x%2Cy/k"),
+        ["https://b.invalid/x2Cy/k"]
+    );
+    assert_eq!(read("URI=\"init.mp4\""), ["init.mp4"]);
+}
+
+/// Adresses que VLC lit dans `text`, comme playlist HLS ([`vlc_attributes`]) ou M3U simple (`m3u.c`) :
+/// là, une directive suit « # », même après des blancs et sans casse.
 fn vlc_uris(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         if line.starts_with("#EXT-X-") {
-            let mut list = line.split_once(':').map_or("", |(_, l)| l);
-            while let Some((name, value)) = list.split_once('=') {
-                let name: String = name
-                    .chars()
-                    .filter(|c| c.is_ascii_uppercase() || *c == '-')
-                    .collect();
-                let (v, after) = match value.strip_prefix('"') {
-                    Some(q) => q.split_once('"').unwrap_or((q, "")),
-                    None => value.split_once(',').unwrap_or((value, "")),
-                };
-                if URI_NAMES.contains(&&*name) && !v.is_empty() {
-                    out.push(v.to_owned());
-                }
-                list = after;
-            }
+            let list = line.split_once(':').map_or("", |(_, l)| l);
+            let named = |(n, _): &(String, String)| URI_NAMES.contains(&&**n);
+            let found = vlc_attributes(list).into_iter().filter(named);
+            out.extend(found.map(|(_, v)| v).filter(|v| !v.is_empty()));
         } else if line.starts_with('#') {
             let directive = line
                 .trim_start_matches([' ', '\t', '#'])

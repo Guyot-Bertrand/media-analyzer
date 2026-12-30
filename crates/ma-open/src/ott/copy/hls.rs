@@ -222,16 +222,23 @@ pub(super) fn localize(
     let mut refused = Vec::new();
     let text = plainly(text, base, cancel, &mut refused)?;
     let first = map_uris(&text, room, cancel, base, |uri, stays, bare| {
-        let (by, remote) = match target(uri, base, stays, fate) {
-            Ok((_, Some(name))) => (name.from(at), None),
-            Ok((url, None)) => (absolute(&url, bare), Some(url)),
+        let by = match target(uri, base, stays, fate) {
+            Ok((url, name)) => {
+                let (by, remote) = match name {
+                    Some(name) => (name.from(at), None),
+                    None => (absolute(&url), Some(url)),
+                };
+                written.entry(by.clone()).or_insert(remote);
+                by
+            }
             Err(url) => {
                 refused.push(url);
-                return Some(REFUSED_URI.to_owned());
+                REFUSED_URI.to_owned()
             }
         };
-        written.entry(by.clone()).or_insert(remote);
-        Some(by)
+        // Hors guillemets, une virgule finirait la valeur, et VLC y saute des caractères
+        // (`fi+le:` ⇒ `file:`).
+        Some(if bare { format!("\"{by}\"") } else { by })
     })?;
     refused.extend(first.refused);
     let mut text = first.text.unwrap_or(text);
@@ -296,7 +303,7 @@ fn target(
             Fate::Refused => return Err(url),
         }
     }
-    if stays_remote(&absolute(&url, false)) == Remote::Keep {
+    if stays_remote(&absolute(&url)) == Remote::Keep {
         Ok((url, None))
     } else {
         Err(url)
@@ -305,14 +312,12 @@ fn target(
 
 /// Adresse `url` telle qu'elle s'écrit dans une playlist : sans guillemet ni « \ », qui y ferment ou
 /// protègent (un schéma opaque et une requête les gardent), ni « #EXT », que `hls.js` lit au milieu
-/// d'une ligne. `bare` : valeur sans guillemets, qu'une virgule finirait.
-fn absolute(url: &Url, bare: bool) -> String {
-    let s = url
-        .as_str()
+/// d'une ligne.
+fn absolute(url: &Url) -> String {
+    url.as_str()
         .replace('"', "%22")
         .replace('\\', "%5C")
-        .replace("#EXT", "#%45XT");
-    if bare { s.replace(',', "%2C") } else { s }
+        .replace("#EXT", "#%45XT")
 }
 
 /// Attributs dont la valeur est une URI, pour un lecteur ou un autre.
@@ -327,7 +332,8 @@ enum Plain {
 
 /// `text`, dont les balises et les commentaires sont écrits sans rien que d'autres lecteurs
 /// (`hls.js` 1.6, VLC) prendraient pour une adresse ([`plain_tag`]) ; mêmes lignes, à peine plus
-/// longues. Nos analyses lisent la playlist reçue : l'ornement ôté ici ne leur manque pas. Seules les
+/// longues. Un `EXT-X-STREAM-INF` sans adresse après lui, et les commentaires qui le suivent,
+/// deviennent « # » : `hls.js` prendrait pour elle le dernier caractère du texte. Nos analyses lisent la playlist reçue : l'ornement ôté ici ne leur manque pas. Seules les
 /// balises refusées vont dans `refused`.
 fn plainly(
     text: &str,
@@ -339,15 +345,22 @@ fn plainly(
     let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
     let mut out = String::with_capacity(text.len() + 64);
     out.push_str(&text[..bom]);
-    for line in text[bom..].split_inclusive('\n') {
+    let lines = || text[bom..].split_inclusive('\n').enumerate();
+    let is_uri = |l: &str| !unspaced(l).is_empty() && !unspaced(l).starts_with('#');
+    let last_uri = lines().filter(|(_, l)| is_uri(l)).last().map(|(i, _)| i);
+    let mut dangling = false;
+    for (i, line) in lines() {
         if ticker.tick() {
             return Err(cancelled(base));
         }
         let body = line.trim_end_matches(['\n', '\r']);
         let end = &line[body.len()..];
-        // Un NUL en fin de ligne y ferait une ligne de plus.
-        let tag = body.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-        if tag.starts_with('#') {
+        let tag = unspaced(body);
+        let inf = last_uri < Some(i) && tag.starts_with("#EXT-X-STREAM-INF:");
+        dangling |= inf;
+        if inf || dangling && tag.starts_with('#') && !tag.starts_with("#EXT") {
+            out.push('#');
+        } else if tag.starts_with('#') {
             match plain_tag(tag, !end.is_empty()) {
                 Plain::Text(s) => out.push_str(&s),
                 Plain::Refused => {
@@ -364,12 +377,17 @@ fn plainly(
     Ok(out)
 }
 
+/// `line` sans les blancs qui l'entourent, ni les NUL : en fin de ligne, un NUL en ferait une de plus.
+fn unspaced(line: &str) -> &str {
+    line.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+}
+
 /// La balise ou le commentaire `tag` (sans blanc autour), lu de même par tous ; `ended` : sa ligne a
 /// une fin.
 ///
 /// - Fins de ligne d'Unicode (U+2028…) et de Python (VT, FF, U+0085…) : un blanc.
-/// - Commentaire où « ext », un CR ou un NUL apparaît, balise hors `#EXT-X-`, `EXTINF` et `EXTM3U`, segment annoncé
-///   (`EXT-X-PREFETCH`) : « # ». `hls.js` cherche ses balises partout, VLC après des blancs et sans
+/// - Commentaire où « ext », un CR ou un NUL apparaît, balise hors `#EXT-X-`, `EXTINF` et `EXTM3U`,
+///   segment annoncé (`EXT-X-PREFETCH`) : « # ». `hls.js` cherche ses balises partout, VLC après des blancs et sans
 ///   casse (`#EXTALBUMARTURL:file:…`).
 /// - « #EXT » au milieu d'une balise : « _EXT ».
 /// - `EXTINF` : [`plain_extinf`]. Listes d'attributs : [`ambiguous`].
@@ -427,7 +445,7 @@ fn plain_extinf(list: &str, ended: bool) -> String {
 }
 
 /// Vrai si la liste d'attributs `list` ne se lit pas de même partout alors qu'une URI peut y être
-/// citée : morceau sans « = », valeur précédée ou suivie d'un blanc ou d'autre chose, guillemet dans
+/// citée : « \ » (VLC y protège un guillemet), morceau sans « = », valeur précédée ou suivie d'un blanc ou d'autre chose, guillemet dans
 /// une valeur qui n'en a pas, ou nom à guillemet, ou qui se lit `URI` une fois réduit à A-Z et « - » (VLC). Un
 /// guillemet non fermé suffit, même sans URI.
 fn ambiguous(list: &str) -> bool {
@@ -442,6 +460,9 @@ fn ambiguous(list: &str) -> bool {
     let all = reduced(list);
     if !URI_NAMES.iter().any(|n| all.contains(n)) {
         return false;
+    }
+    if list.contains('\\') {
+        return true;
     }
     let mut rest = list;
     while !rest.is_empty() {
