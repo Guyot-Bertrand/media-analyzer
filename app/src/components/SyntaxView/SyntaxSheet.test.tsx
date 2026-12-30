@@ -478,6 +478,8 @@ describe("syntax tab with the sheet", () => {
     }) as never);
     show(t, { state: checkJob("running", 0.9) });
     await askFault();
+    // Fiche lue, contrôle en cours : sans elle, le bandeau manque aussi, et ne dirait pas que le contrôle est fini.
+    await screen.findByTestId("sheet-banner");
     await waitFor(() => expect(t.calls.some((c) => c.method === "report_of_frame")).toBe(true));
     now = { ...now, pass: { type: "done" } };
     act(() => t.emit({ type: "resync" }));

@@ -1041,7 +1041,7 @@ fn progress_is_reported_at_least_once_per_second() {
     let t = engine_with_hooks(five_seconds());
     let s = open_indexed(&t, "tr_cc");
     let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
-    let mut last = Instant::now();
+    let mut last: Option<Instant> = None;
     let mut gaps = Vec::new();
     let deadline = Instant::now() + WAIT;
     loop {
@@ -1052,8 +1052,14 @@ fn progress_is_reported_at_least_once_per_second() {
         if info.job != job {
             continue;
         }
-        gaps.push(last.elapsed());
-        last = Instant::now();
+        // Le contrôle vidéo, lancé d'office à l'index complet, prend parfois la passe de fichier le premier :
+        // l'attente qui suit n'est pas l'analyse.
+        if info.state == JobState::Pending {
+            continue;
+        }
+        if let Some(last) = last.replace(Instant::now()) {
+            gaps.push(last.elapsed());
+        }
         if matches!(
             info.state,
             JobState::Done | JobState::Cancelled | JobState::Failed
