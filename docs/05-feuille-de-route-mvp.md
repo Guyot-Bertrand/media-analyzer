@@ -914,6 +914,7 @@ Mesures : `docs/26-mesures-m8g.md`. Limites pour l'utilisateur : `INSTALL.md`, �
 - **Comportements retenus** :
   - Nouvelle copie un autre jour : nouvelle date, « -2 » seulement le même jour.
   - Une playlist retirée du serveur empêche de compléter toute copie qui la contient ; sortie : déplacer la copie ou changer de destination.
+- **PMT tardive** : si la première PMT arrive juste avant une image d'accès complète, avec ses paramètres, la vidéo peut être dite conforme ; les images reçues avant la PMT ne sont pas lues (message `ts-pictures-before-pmt`).
 - **Confinement**, ce que le noyau ne permet pas de fermer :
   - Sans `openat2`, un sous-dossier monté depuis le même système de fichiers n'est pas vu (lecture, écriture et suppression possibles), ni un fichier seul monté (lecture). Aucun mode ne distingue un lien dur.
   - Entre le dernier contrôle et le renommage ou la suppression, un fichier de la copie échangé par un autre programme est perdu ; sans `RENAME_NOREPLACE` ni lien dur, un fichier créé à cet instant peut être remplacé.
