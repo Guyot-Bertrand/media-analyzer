@@ -987,6 +987,11 @@ pub trait MediaFile: Send + Sync {
     fn bmff(&self) -> Option<&crate::bmff::BmffMedia> {
         None
     }
+    /// Une passe de fichier retélécharge le média, en tout ou en partie : MP4 et fMP4 venus d'un serveur, TS en
+    /// HTTP simple. Pas une variante HLS en TS, dont l'indexation a gardé les segments en cache.
+    fn downloaded(&self) -> bool {
+        false
+    }
     /// Index d'un flux de transport (époques, segments de PTS) ; `None` pour un autre format.
     fn ts_index(&self) -> Option<&Arc<ma_ts::TsIndex>> {
         None

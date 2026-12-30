@@ -2,11 +2,13 @@
 //! (`Engine::start_analysis`), décision automatique à la fin de l'indexation, relance sur un
 //! changement des réglages `[tr101290]` (D15).
 //!
+//! - **Média à télécharger** ([`MediaFile::downloaded`]) : aucune passe ne part seule, `Always` compris
+//!   ([`AnalysisWait::RemoteMedia`]). MP4 et fMP4 distants (décision du porteur R14 de M8e) : en HTTP,
+//!   l'indexation n'en lit que les en-têtes et la passe le télécharge ; les segments d'une variante HLS ou
+//!   DASH, lus entiers à l'indexation, ne sont redemandés que si le cache les a lâchés. TS en HTTP simple
+//!   (décision du porteur du 2026-12-30) : chaque passe le retélécharge en entier.
 //! - **Contrôle vidéo** (syntaxe et conformité) : décidé dès l'index complet, sans attendre le mode de
-//!   décodage : lancé, sauf si le réglage est `OnDemand`, ou si le média est un MP4 ou un fMP4
-//!   distant (décision du porteur R14 de M8e, `Always` compris). En HTTP, l'indexation n'en lit que les
-//!   en-têtes et la passe le télécharge ; les segments d'une variante HLS ou DASH, lus entiers à
-//!   l'indexation, ne sont redemandés que si le cache les a lâchés. Avec `conformance.auto` ou toutes les règles coupés, la
+//!   décodage : lancé, sauf si le réglage est `OnDemand` ou si le média est à télécharger. Avec `conformance.auto` ou toutes les règles coupés, la
 //!   syntaxe part seule, selon la table ci-dessous. [`syntax_start`] tient toute la règle ;
 //!   sa raison sort dans `AnalysisStatus::wait`. Une demande faite avant n'est pas soumise deux fois.
 //! - **Décision du transport**, prise une fois par session, au premier instant où l'indexation est finie (index
@@ -52,7 +54,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
-use ma_open::{BmffMedia, Gap, MediaFile, VideoTrack};
+use ma_open::{Gap, MediaFile, VideoTrack};
 
 use crate::api::{
     AnalysisKind, AnalysisWait, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind,
@@ -81,8 +83,8 @@ pub(crate) fn launches(policy: LaunchPolicy, mode: DecodeModeName) -> Option<boo
     }
 }
 
-/// Le contrôle vidéo part-il seul ? `Err` : pourquoi il attend une demande. `download` : MP4 ou
-/// fMP4 distant (voir [`AnalysisWait::RemoteMedia`]).
+/// Le contrôle vidéo part-il seul ? `Err` : pourquoi il attend une demande. `download` : média
+/// à télécharger (voir [`AnalysisWait::RemoteMedia`]).
 pub(crate) fn syntax_start(policy: LaunchPolicy, download: bool) -> Result<(), AnalysisWait> {
     match policy {
         _ if download => Err(AnalysisWait::RemoteMedia),
@@ -158,7 +160,7 @@ impl Core {
         let mut kinds = transport::available(media.as_ref());
         kinds.retain(|k| !matches!(k, AnalysisKind::Timing | AnalysisKind::Buffers));
         let has_syntax = kinds.contains(&AnalysisKind::Syntax);
-        let download = media.bmff().is_some_and(BmffMedia::downloaded);
+        let download = media.downloaded();
         let off = conformance_off(&settings);
         let syntax = match off {
             None => Some(syntax_start(policy, download)),
@@ -171,6 +173,8 @@ impl Core {
         // Contrôle vidéo seul disponible : sa décision est la seule.
         let ts = if kinds == [AnalysisKind::Syntax] {
             syntax
+        } else if download {
+            Some(Err(AnalysisWait::RemoteMedia))
         } else {
             launches(policy, mode).map(|launch| if launch { Ok(()) } else { Err(waits) })
         };
@@ -375,7 +379,7 @@ impl Core {
                 Some(Ok(())) => none(State::Waiting, None),
                 // Pas encore décidé : ce qui ne partira pas est déjà connu.
                 None => {
-                    let download = media.bmff().is_some_and(BmffMedia::downloaded);
+                    let download = media.downloaded();
                     let start = syntax_start(settings.analysis.launch, download);
                     match start.err().or_else(|| conformance_off(&settings)) {
                         Some(wait) => off(wait),

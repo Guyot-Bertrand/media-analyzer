@@ -3,8 +3,8 @@
 //! - **Lancement** : elle relit la vidéo ; elle est donc une passe de fichier, qui attend son tour derrière
 //!   celles déjà demandées. Elle part, pour la vidéo choisie seulement, à la première ouverture de l'onglet
 //!   (`TimingViewRequest::opened`), ou, si le réglage le dit, après l'indexation, quel que soit le décodage ;
-//!   `analysis.launch` = `OnDemand` la fait alors attendre l'onglet. Un MP4 ou un fMP4 distant n'est jamais relu
-//!   sans demande (`start_analysis`).
+//!   `analysis.launch` = `OnDemand` la fait alors attendre l'onglet. Un MP4 ou un fMP4 distant, ou un TS en HTTP
+//!   simple, n'est jamais relu sans demande (`start_analysis`).
 //! - **Une par vidéo** : finie, arrêtée ou en échec, elle ne repart que sur demande. Choisir une autre vidéo
 //!   arrête la sienne, dont la courbe reste ; elle repart quand l'onglet revient sur cette vidéo.
 //! - **Règles** : un changement de sous-famille ne la refait pas, car elle relirait le fichier sans demande : la
@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 use std::sync::Arc;
 
 use ma_core::{AxisTime, Codec};
-use ma_open::{BmffMedia, Families, FineCurves, MAX_FINE, MediaFile};
+use ma_open::{Families, FineCurves, MAX_FINE, MediaFile};
 use ma_store::{CurveId, CurveInfoRow, CurveSegmentRow, ReadLane, Store, curve_points_end};
 
 use crate::api::{
@@ -81,10 +81,6 @@ impl Now {
     fn over(&self) -> bool {
         !matches!(self.state, PassState::Waiting | PassState::Running { .. })
     }
-}
-
-fn downloaded(media: &dyn MediaFile) -> bool {
-    media.bmff().is_some_and(BmffMedia::downloaded)
 }
 
 // ------------------------------------------------------------------ lancement
@@ -157,7 +153,7 @@ impl Core {
     pub(crate) fn buffers_start(&self, media: &dyn MediaFile) -> Result<(), AnalysisWait> {
         let settings = self.settings.get();
         let on_open = settings.timing.unwrap_or_default().buffers == BuffersLaunch::OnOpen;
-        if downloaded(media) {
+        if media.downloaded() {
             Err(AnalysisWait::RemoteMedia)
         } else if on_open || settings.analysis.launch == LaunchPolicy::OnDemand {
             Err(AnalysisWait::OnDemand)
@@ -201,7 +197,7 @@ impl Core {
         media: &Arc<dyn MediaFile>,
         video: u32,
     ) {
-        if downloaded(media.as_ref()) {
+        if media.downloaded() {
             return;
         }
         let mut d = session.lock();

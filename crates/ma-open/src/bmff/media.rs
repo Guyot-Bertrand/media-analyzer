@@ -4075,6 +4075,10 @@ impl MediaFile for BmffMedia {
         Some(self)
     }
 
+    fn downloaded(&self) -> bool {
+        BmffMedia::downloaded(self)
+    }
+
     /// `offset` : 1er octet de l'échantillon ; `pts`/`dts` : instants du flux (tables, sans liste
     /// d'édition) en 90 kHz ; `size` : octets de l'échantillon.
     fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {

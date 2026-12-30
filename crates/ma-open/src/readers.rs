@@ -214,6 +214,7 @@ impl TsReader {
         let FormatKind::Ts { format, start } = kind else {
             return Err(OpenError::Unrecognized);
         };
+        let downloaded = matches!(file, Source::Http(_));
         let mut analysis = self.analysis.clone();
         if extras.ott.is_some() {
             analysis.discontinuities = Arc::clone(&extras.discontinuities);
@@ -284,6 +285,7 @@ impl TsReader {
             ott: extras.ott,
             session: extras.session,
             encrypted: extras.encrypted,
+            downloaded,
             full,
         }))
     }
@@ -448,6 +450,8 @@ struct TsMedia {
     /// source d'AU ([`MediaFile::source`] rend `None`), le moteur ne décode jamais une tranche
     /// chiffrée ; l'index (images, alignement, transport) reste.
     encrypted: bool,
+    /// Fichier lu en HTTP simple ([`MediaFile::downloaded`]).
+    downloaded: bool,
     /// Borne de l'espace de travail atteinte ([`IndexGuard`]) : l'arrêt de l'indexation est
     /// [`OpenError::WorkspaceFull`], pas un abandon.
     full: Arc<AtomicBool>,
@@ -477,6 +481,10 @@ impl TsMedia {
 impl MediaFile for TsMedia {
     fn format(&self) -> FormatKind {
         self.kind
+    }
+
+    fn downloaded(&self) -> bool {
+        self.downloaded
     }
 
     fn videos(&self) -> Vec<VideoTrack> {
@@ -1144,6 +1152,7 @@ mod tests {
             ott: None,
             session: None,
             encrypted: false,
+            downloaded: false,
             full: Arc::new(AtomicBool::new(false)),
         };
         transport
@@ -1257,6 +1266,7 @@ mod tests {
             ott: None,
             session: None,
             encrypted: false,
+            downloaded: false,
             full: Arc::new(AtomicBool::new(false)),
         };
         entered

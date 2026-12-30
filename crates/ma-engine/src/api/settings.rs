@@ -133,14 +133,15 @@ pub enum LaunchPolicy {
     /// Selon le mode de décodage seul (option C) : lancées en décodage matériel ; laissées à la
     /// demande en décodage logiciel, sans décodeur, sans piste vidéo ou avec `hw_decode = off`
     /// (les analyses ralentiraient la navigation). La décision attend le mode de décodage s'il
-    /// n'est pas encore connu. Le contrôle vidéo ne l'attend pas et se lance dans tous les cas, sauf
-    /// sur un MP4 ou un fMP4 distant (voir `AnalysisWait::RemoteMedia`).
+    /// n'est pas encore connu. Le contrôle vidéo ne l'attend pas et se lance dans tous les cas. Aucune
+    /// ne part seule sur un MP4 ou un fMP4 distant, ni sur un TS en HTTP simple (voir
+    /// `AnalysisWait::RemoteMedia`).
     #[default]
     Auto,
     /// Jamais lancées seules : `Event::AnalysisAvailable`, puis `Engine::start_analysis`.
     OnDemand,
-    /// Toujours lancées, sans attendre le mode de décodage ; sauf le contrôle vidéo d'un MP4 ou d'un
-    /// fMP4 distant, qui attend une demande.
+    /// Toujours lancées, sans attendre le mode de décodage ; sauf sur un MP4 ou un fMP4 distant et sur
+    /// un TS en HTTP simple, où elles attendent une demande.
     Always,
 }
 
