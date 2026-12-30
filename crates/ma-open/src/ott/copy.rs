@@ -104,6 +104,9 @@ mod dash;
 mod hls;
 mod mpd;
 mod place;
+// Employé à partir de la Tâche 2 de M8g ; les noms attendent jusque-là.
+#[allow(dead_code)]
+mod names;
 
 pub use dash::{CopyRep, DashCopyChoice, FileSizes, plan_dash, plan_dash_sized, plan_dash_with};
 
