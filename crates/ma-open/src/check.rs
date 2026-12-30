@@ -285,7 +285,7 @@ impl<'a> TrackPass<'a> {
             stale: false,
             unread: false,
             resumed_at: None,
-            early: (!matches!(track.of, Carrier::Bmff(_))).then_some(Unread::Start),
+            early: target.before_access(track),
             access: false,
         }
     }
@@ -596,6 +596,23 @@ impl Target {
                 all.iter().skip(1).map(|s| s.first_decode_idx).collect()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Pourquoi des jeux de paramètres peuvent manquer dès la 1re entrée ; `None` : un MP4 les a à part.
+    fn before_access(&self, t: &Track) -> Option<Unread> {
+        match (self, t.pid()) {
+            (Target::Bmff { .. }, _) => None,
+            (Target::Ts { sources, .. }, Some(pid)) => {
+                let index = sources.index();
+                let late = index.with_video(pid, VideoIndex::begun_before_pmt);
+                Some(if late == Some(true) {
+                    Unread::BeforePmt
+                } else {
+                    Unread::Start
+                })
+            }
+            _ => Some(Unread::Start),
         }
     }
 

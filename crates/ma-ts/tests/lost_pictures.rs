@@ -24,6 +24,7 @@ use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_trace::covers;
 use ma_ts::{
     AuInfo, EsMap, IndexOptions, PacketFormat, PacketScanner, PesAssembler, ScanEvent, TsIndex,
+    VideoIndex,
 };
 
 const MESSAGE: &str = "ts-picture-start-lost";
@@ -2064,6 +2065,33 @@ fn a_near_pmt_needs_a_clock_and_no_loss() {
         }
     }
     assert_eq!(why(mute), LostWhy::BeforePmt);
+}
+
+/// PMT exactement entre deux images : aucune n'est coupée, mais l'index dit que la vidéo a commencé avant
+/// elle, sauf si elle arrive aussitôt après le début du fichier, sans perte avant elle ; après elle, une perte
+/// n'y change rien.
+#[covers("LOST.PIC.02")]
+#[test]
+fn a_pmt_between_two_pictures_is_known() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let at = |k: usize| with_pmts(&ts, &[(map[k].packets[0], true)]);
+    let begun = |ts: Vec<u8>| {
+        let (index, got, _) = indexed(ts);
+        assert!(got.iter().all(|g| g.start_lost().is_none()));
+        index.with_video(VIDEO_PID, VideoIndex::begun_before_pmt)
+    };
+    // 25 images par seconde.
+    for (k, late) in [(0, false), (5, false), (25, true)] {
+        assert_eq!(begun(at(k)), Some(late), "image {k}");
+    }
+    assert_eq!(
+        begun(drop_packets(&at(5), &map[2].packets[1..3])),
+        Some(true)
+    );
+    // Une image d'après, PMT comprise dans le décalage.
+    let inside: Vec<u64> = map[8].packets[1..3].iter().map(|p| p + 1).collect();
+    assert_eq!(begun(drop_packets(&at(5), &inside)), Some(false));
 }
 
 /// La capture commence dans une image, et la PMT arrive avant sa fin : son début est bien avant le

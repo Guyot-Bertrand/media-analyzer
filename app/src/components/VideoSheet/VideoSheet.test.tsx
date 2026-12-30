@@ -809,7 +809,7 @@ describe("final review of the milestone", () => {
     lost.unmount();
     // Pas lu : jamais dit perdu, ni reçu.
     await show(engine(of("before_pmt")));
-    expect(summary()).toContain("vidéo non jugée en entier (début d'image avant la PMT)");
+    expect(summary()).toContain("vidéo non jugée en entier (début de la vidéo avant la PMT)");
     expect(summary()).not.toContain("perdu");
   });
 

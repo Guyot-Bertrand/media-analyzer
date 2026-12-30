@@ -888,6 +888,47 @@ fn a_late_pmt_is_not_called_normal() {
     }
 }
 
+/// La même, exactement entre deux images : aucune n'est coupée, mais celles d'avant la PMT n'ont pas été lues.
+/// Reçue aussitôt après le début de la capture, elle reste un bord normal.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_late_pmt_between_two_pictures_is_not_called_normal() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        // PMT 5 images avant le point d'accès ; puis capture prise 8 images avant lui.
+        let last = *map[second - 6].packets.last().unwrap();
+        let from = map[second - 8].packets[0];
+        let cut = cut_before(&ts, from);
+        let added = cut.len() as u64 / 188 - (ts.len() as u64 / 188 - from);
+        for (ts, access, why, not) in [
+            (
+                first_pmt_after(&ts, last),
+                "before_pmt",
+                "before_pmt",
+                "before_access",
+            ),
+            (
+                first_pmt_after(&cut, last - from + added),
+                "later",
+                "before_access",
+                "before_pmt",
+            ),
+        ] {
+            let path = write_temp(&dir, "late.ts", &ts);
+            let (missing, said, gaps) = early(&path, "vid-pass-before-access");
+            let what = format!("{name}, {access}");
+            assert_eq!(missing, [], "{what}");
+            assert_eq!(said, [(5, 0, access.to_owned())], "{what}");
+            let whys: Vec<_> = gaps.iter().map(|g| g.why).collect();
+            assert!(whys.contains(&why), "{what} : {whys:?}");
+            assert!(!whys.contains(&not), "{what} : {whys:?}");
+        }
+    }
+}
+
 /// SPS et PPS reçus trop tard : l'image du premier point d'accès, elle, est en faute, une seule fois.
 #[covers("LOST.ANA.01", "VCONF.RUN.01")]
 #[test]

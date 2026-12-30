@@ -785,13 +785,15 @@ pub struct VideoIndex {
     es_bytes: u64,
     /// Entrées publiées dont le début est perdu.
     start_lost: u32,
+    /// Voir [`VideoIndex::begun_before_pmt`].
+    begun_before_pmt: bool,
     /// Positions, croissantes, des access units écartées de l'index (trop grandes, non situées) ; au
     /// plus [`MAX_SKIPPED`] : tout ce qui suit la dernière est alors tenu pour incomplet.
     skipped: Vec<u64>,
 }
 
 impl VideoIndex {
-    fn new(pid: u16, codec: Codec) -> Self {
+    fn new(pid: u16, codec: Codec, begun_before_pmt: bool) -> Self {
         VideoIndex {
             pid,
             codec,
@@ -799,6 +801,7 @@ impl VideoIndex {
             segments: Vec::new(),
             es_bytes: 0,
             start_lost: 0,
+            begun_before_pmt,
             skipped: Vec::new(),
         }
     }
@@ -836,6 +839,14 @@ impl VideoIndex {
     #[must_use]
     pub fn start_lost(&self) -> u32 {
         self.start_lost
+    }
+
+    /// La vidéo a pu commencer avant la PMT qui la déclare, sans être lue, et rien ne dit cette PMT reçue
+    /// aussitôt après le début du fichier (même règle que [`LostWhy::BeforePmt`]). Vrai même si aucune image
+    /// n'est coupée : la PMT tombe alors entre deux images. Définitif une fois l'indexation finie.
+    #[must_use]
+    pub fn begun_before_pmt(&self) -> bool {
+        self.begun_before_pmt
     }
 
     #[must_use]
@@ -3792,6 +3803,8 @@ struct Track {
     /// Raison d'une tête (octets reçus avant le premier début de PES) ; `None` : ils sont ignorés, car la
     /// capture ne commence pas là (PID qui revient, vidéo apparue après une jonction déclarée).
     head: Option<LostWhy>,
+    /// Paquet qui a fini la PMT par laquelle la vidéo est déclarée.
+    pmt_packet: u64,
     framer: Box<dyn AuFramer>,
     es_total: u64,
     pes_seq: u64,
@@ -3821,6 +3834,7 @@ impl Track {
             codec,
             asm: PesAssembler::new(pid),
             head: None,
+            pmt_packet: 0,
             framer: ma_es::framer_with(codec, FramerOptions { syntax }),
             es_total: 0,
             pes_seq: 0,
@@ -4502,15 +4516,18 @@ impl StartClock {
         clock.is_some()
     }
 
-    /// Raison d'une image coupée en tête de la piste `t` ([`BeforePmt::declare`]) ; la première PMT du programme,
-    /// finie à l'offset `pmt`, est à dater.
+    /// Raison d'une image coupée en tête de la piste `t` ([`BeforePmt::declare`]), sauf après une jonction
+    /// déclarée (`junctions`), où ce n'est pas la capture qui commence ; la première PMT du programme, finie à
+    /// l'offset `pmt` par le paquet `packet`, est à dater.
     fn head(
         &mut self,
         t: &mut Track,
-        head: Option<(LostWhy, bool)>,
+        (why, junctions): ((LostWhy, bool), u32),
         structure: &TsStructure,
-        pmt: u64,
+        (pmt, packet): (u64, u64),
     ) {
+        t.pmt_packet = packet;
+        let head = (junctions == 0).then_some(why);
         t.head = head.map(|h| h.0);
         if head == Some((LostWhy::BeforePmt, true)) && self.declare(structure, t.pid, pmt) {
             t.gate.date_pmt();
@@ -4551,15 +4568,9 @@ impl BeforePmt {
     }
 
     /// La vidéo `pid` vient d'être déclarée. Raison d'une image coupée en tête : son début a pu être reçu
-    /// sans être lu, sinon il précède le fichier ; `None` après une jonction déclarée (`junctions`), où ce
-    /// n'est pas la capture qui commence.
+    /// sans être lu, sinon il précède le fichier.
     /// Avec, si cette PMT est la première du programme : elle peut être une table reçue aussitôt après le début.
-    fn declare(
-        &mut self,
-        structure: &TsStructure,
-        pid: u16,
-        junctions: u32,
-    ) -> Option<(LostWhy, bool)> {
+    fn declare(&mut self, structure: &TsStructure, pid: u16) -> (LostWhy, bool) {
         self.declared.push(pid);
         let mut declaring = structure
             .programs
@@ -4572,7 +4583,7 @@ impl BeforePmt {
         } else {
             LostWhy::CaptureStart
         };
-        (junctions == 0).then_some((why, !added))
+        (why, !added)
     }
 
     /// Dit les images reçues avant la PMT, à l'offset `offset`, qui vient de déclarer leur vidéo.
@@ -4835,8 +4846,17 @@ impl<'o> Indexer<'o> {
     fn pmt_dated(&mut self, pid: u16, near: bool) {
         let slot = usize::from(self.slot[usize::from(pid)]);
         let track = slot.checked_sub(1).and_then(|i| self.tracks.get_mut(i));
-        if let Some(track) = track.and_then(Option::as_mut) {
-            track.gate.pmt_dated(near);
+        let Some(track) = track.and_then(Option::as_mut) else {
+            return;
+        };
+        track.gate.pmt_dated(near);
+        // Une perte d'avant cette PMT : ce n'est pas un bord normal.
+        let damaged = self.losses.damaged_from();
+        if near && damaged.is_none_or(|d| d >= track.pmt_packet) {
+            let mut sh = self.out.write();
+            if let Some(v) = sh.videos.iter_mut().find(|v| v.pid == pid) {
+                v.begun_before_pmt = false;
+            }
         }
     }
 
@@ -5030,7 +5050,7 @@ impl<'o> Indexer<'o> {
         self.structure.push(p, sink);
         if self.structure.generation() != self.generation {
             self.generation = self.structure.generation();
-            self.follow_structure(p.offset, sink)?;
+            self.follow_structure((p.offset, p.index), sink)?;
             self.before_pmt.follow(&self.structure);
         }
         for (pid, near) in self.start_clock.see(p, self.before_pmt.counting) {
@@ -5122,12 +5142,13 @@ impl<'o> Indexer<'o> {
     }
 
     /// Suit une nouvelle structure : PID vidéo retirés figés (fin de flux), nouveaux PID indexés,
-    /// PID de PCR mis à jour. Les messages sont émis hors du verrou.
+    /// PID de PCR mis à jour. Les messages sont émis hors du verrou. `at` : offset et numéro du paquet lu.
     fn follow_structure(
         &mut self,
-        offset: u64,
+        at: (u64, u64),
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
+        let offset = at.0;
         let structure = self.structure.structure();
         let mut wanted: Vec<(u16, Codec)> = Vec::new();
         for st in structure.programs.iter().flat_map(|p| &p.streams) {
@@ -5170,10 +5191,12 @@ impl<'o> Indexer<'o> {
                     // Même PID, autre codec : non indexé (un PID n'a qu'un index).
                     Some(_) => {}
                     None => {
-                        sh.videos.push(VideoIndex::new(pid, codec));
+                        let why = self.before_pmt.declare(&structure, pid);
+                        let begun = why.0 == LostWhy::BeforePmt;
+                        sh.videos.push(VideoIndex::new(pid, codec, begun));
                         let mut t = Track::new(pid, codec, 0, None, self.syntax);
-                        let head = self.before_pmt.declare(&structure, pid, self.declared);
-                        self.start_clock.head(&mut t, head, &structure, offset);
+                        let why = (why, self.declared);
+                        self.start_clock.head(&mut t, why, &structure, at);
                         self.tracks.push(Some(t));
                         self.serials.push(0);
                         self.frame_steps.push(None);
@@ -9426,7 +9449,7 @@ mod tests {
         let idx = TsIndex::for_test(PacketFormat::Ts188, 0);
         {
             let mut sh = idx.write();
-            let mut v = VideoIndex::new(0x100, Codec::Mpeg2);
+            let mut v = VideoIndex::new(0x100, Codec::Mpeg2, false);
             let e = FrameEntry {
                 decode_idx: 0,
                 pres_idx: 0,
