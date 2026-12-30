@@ -249,9 +249,10 @@ exemple.invalid-2026-12-30/
   même si un autre programme l'a changé entre-temps.
 - **Segment abîmé après la copie** (fichier tronqué, écrasé ou modifié par un autre programme, disque en
   défaut) : relancer la copie. S'il a changé de taille, il est téléchargé de nouveau et remplacé, et le
-  bilan le compte ; si le serveur ne le donne plus, il est gardé et la raison est dite. S'il a gardé sa
+  bilan le compte ; si le serveur ne le donne plus, il est gardé et la raison est dite ; de même si
+  le serveur répond par une page d'erreur. S'il a gardé sa
   taille, rien ne le voit : supprimer ce fichier, puis relancer la copie. Un manifeste changé est remis
-  de même, sauf un manifeste réécrit d'une copie arrêtée : le supprimer, puis relancer. Une
+  de même (sans être compté si la relance élargit aussi le choix), sauf un manifeste réécrit d'une copie arrêtée : le supprimer, puis relancer. Une
   `correspondance.txt` abîmée ne se répare pas : la relance fait une nouvelle copie.
 - **Dupliquer une copie** : avec `cp -a`, qui garde les dates. Après `cp -r`, ou avec un outil ou un disque
   qui arrondit les dates, une copie finie se complète et se répare aussi, d'après sa table ; seul un segment
@@ -273,7 +274,8 @@ MPD, un autre « & » ou « $$ » donne un avertissement : FFmpeg peut lire un d
 - Les Representations DASH non choisies ne figurent pas dans le MPD réécrit : la copie se lit sans le
   serveur. Si une Period n'a rien de copié, elle disparaît et les suivantes prennent sa place.
 - La copie d'un direct se lit comme un contenu fini : les segments pris au moment de la copie, du premier au
-  dernier. Exception : un MPD dont une durée est inconnue reste en direct, et un lecteur peut en attendre
+  dernier. La durée est fixée avant le téléchargement : un segment que le serveur a retiré entre-temps, au
+  début le plus souvent, reste annoncé et est dit absent. Exception : un MPD dont une durée est inconnue reste en direct, et un lecteur peut en attendre
   la suite.
 - FFmpeg ne lit qu'une Period d'un MPD, en ligne comme dans une copie, et s'arrête avec le premier flux fini.
 - VLC ne lit pas une Representation à `SegmentBase` dont le segment d'initialisation est un fichier à part.

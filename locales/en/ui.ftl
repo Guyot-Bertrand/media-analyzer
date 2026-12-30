@@ -2819,6 +2819,10 @@ dash-copy-online = { $n ->
     [one] { $count } chosen Representation will be read online (an address the copy cannot make local): the copy will not be fully readable offline.
    *[other] { $count } chosen Representations will be read online (addresses the copy cannot make local): the copy will not be fully readable offline.
 }
+dash-copy-added = { $n ->
+    [one] { $count } Representation added: a checked Representation depends on it.
+   *[other] { $count } Representations added: checked Representations depend on them.
+}
 dash-copy-partial = { $n ->
     [one] { $count } Representation not chosen will not be copied; the copy will report it when opened.
    *[other] { $count } Representations not chosen will not be copied; the copy will report them when opened.

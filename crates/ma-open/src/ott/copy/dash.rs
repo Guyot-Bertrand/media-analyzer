@@ -14,6 +14,8 @@
 //!   absente avec sa raison. La table garde celles de ses adresses qui se calculent et que rien d'autre
 //!   ne demande ([`CopyPlan::uncopiable`]) : aucune, si son adressage est incalculable. Une entrée d'une
 //!   liste qui n'est pas en `http(s)` ne coûte qu'elle-même ; irrésoluble, la Representation entière.
+//! - **Couche dépendante** (`@dependencyId`) : ses bases sont copiées avec elle ; l'une n'étant pas
+//!   copiable, elle ne l'est pas non plus.
 //! - **Choix gardé** : la liste des Representations est explicite, « les vidéos » comprises : jointe à un
 //!   autre choix ([`TableChoice::union`]), aucune ne se perd.
 
@@ -138,6 +140,7 @@ pub fn plan_dash_sized(
         return Err(over(BudgetCause::Representations, false));
     }
     let live = model.kind == MpdType::Dynamic;
+    let choice = &with_bases(&model, choice);
 
     let mut b = Builder::new(*limits, names);
     b.live = live;
@@ -232,6 +235,11 @@ pub fn plan_dash_sized(
             fates.insert(rep, uris::RepFate::Refused);
             let at = served.witness(&mut sg, rep);
             // Pas « refusée » : l'adresse montrée est valide, c'est la Representation qui ne va pas.
+            b.missing.push(at, MissingReason::Uncopiable);
+        }
+        for rep in orphans(&model, &fates) {
+            fates.insert(rep, uris::RepFate::Refused);
+            let at = served.witness(&mut sg, rep);
             b.missing.push(at, MissingReason::Uncopiable);
         }
         for u in out.refused {
@@ -343,6 +351,90 @@ pub(super) fn rewrite_any(text: &str, base: &Url, draw: u8) -> Option<super::Any
         names: HashSet::new(),
         kept: HashSet::new(),
     })
+}
+
+/// Representations citées par le `@dependencyId` de chacune, dans sa Period.
+fn dependencies(model: &Mpd) -> HashMap<RepRef, Vec<RepRef>> {
+    let mut out = HashMap::new();
+    if all_reps(model).all(|(_, _, r, _)| r.dependency_ids.is_empty()) {
+        return out;
+    }
+    let mut ids: HashMap<(u32, &str), RepRef> = HashMap::new();
+    for (rep, _, r, _) in all_reps(model) {
+        if let Some(id) = &r.id {
+            ids.entry((rep.period, id)).or_insert(rep);
+        }
+    }
+    for (rep, _, r, _) in all_reps(model) {
+        let on = r.dependency_ids.iter();
+        let on = on.filter_map(|id| ids.get(&(rep.period, id.as_str())));
+        let on: Vec<RepRef> = on.copied().filter(|on| *on != rep).collect();
+        if !on.is_empty() {
+            out.insert(rep, on);
+        }
+    }
+    out
+}
+
+/// `choice`, plus les Representations dont dépend une couche choisie : seule, elle ne se décode pas.
+fn with_bases(model: &Mpd, choice: &DashCopyChoice) -> DashCopyChoice {
+    let on = dependencies(model);
+    if on.is_empty() {
+        return choice.clone();
+    }
+    let wanted: Option<HashSet<RepRef>> = choice.reps.as_ref().map(|v| v.iter().copied().collect());
+    let (mut chosen, mut named) = (HashSet::new(), Vec::new());
+    for (rep, a, r, _) in all_reps(model) {
+        let kind = rep_kind(a, r);
+        if is_chosen(choice, wanted.as_ref(), rep, kind) {
+            chosen.insert(rep);
+        }
+        let video = wanted.is_none() && kind == ContentKind::Video;
+        if video || wanted.as_ref().is_some_and(|w| w.contains(&rep)) {
+            named.push(rep);
+        }
+    }
+    let before = named.len();
+    let mut left: Vec<RepRef> = chosen.iter().copied().collect();
+    while let Some(rep) = left.pop() {
+        for base in on.get(&rep).into_iter().flatten() {
+            if chosen.insert(*base) {
+                named.push(*base);
+                left.push(*base);
+            }
+        }
+    }
+    if named.len() == before {
+        return choice.clone();
+    }
+    named.sort_unstable();
+    DashCopyChoice {
+        reps: Some(named),
+        ..choice.clone()
+    }
+}
+
+/// Couches copiées dont une base ne l'est pas, de proche en proche.
+fn orphans(model: &Mpd, fates: &HashMap<RepRef, uris::RepFate>) -> Vec<RepRef> {
+    let local = |r: &RepRef| matches!(fates.get(r), Some(uris::RepFate::Local { .. }));
+    let mut layers: HashMap<RepRef, Vec<RepRef>> = HashMap::new();
+    for (rep, on) in dependencies(model) {
+        for base in on {
+            layers.entry(base).or_default().push(rep);
+        }
+    }
+    let mut left: Vec<RepRef> = layers.keys().copied().filter(|r| !local(r)).collect();
+    let mut out: HashSet<RepRef> = HashSet::new();
+    while let Some(base) = left.pop() {
+        for layer in layers.get(&base).into_iter().flatten() {
+            if local(layer) && out.insert(*layer) {
+                left.push(*layer);
+            }
+        }
+    }
+    let mut out: Vec<RepRef> = out.into_iter().collect();
+    out.sort_unstable();
+    out
 }
 
 /// `choice`, sa liste écrite en entier : `None` y vaut les vidéos de `reps`.

@@ -158,6 +158,96 @@ fn no_reference_to_what_is_removed_remains() {
     assert!(!out.contains("id=\"x\"") && out.contains("id=\"y\""));
 }
 
+/// `ContentProtection` dont la source part avec son `AdaptationSet` : le premier élément gardé qui la
+/// cite la reçoit entière, espaces de noms compris ; les suivants la citent encore.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn a_protection_keeps_its_source() {
+    let set = |id: u32, inside: &str| {
+        let r = own(&format!("r{id}"), "duration=\"2\"", "");
+        format!("<AdaptationSet id=\"{id}\" {inside}{r}</AdaptationSet>\n")
+    };
+    let cites = |more: &str| format!("><ContentProtection schemeIdUri=\"urn:x\" ref=\"k\"{more}/>");
+    let text = fixed(&format!(
+        "<Period>{}{}{}{}</Period>",
+        set(
+            1,
+            "xmlns:cenc=\"urn:mpeg:cenc:2013\"><ContentProtection schemeIdUri=\"urn:x\" refId=\"k\" cenc:default_KID=\"00000000-0000-0000-0000-000000000001\"><cenc:pssh>AAAA\nBBBB</cenc:pssh></ContentProtection>"
+        ),
+        set(2, &cites("")),
+        set(3, &cites(" value=\"v\"")),
+        set(
+            4,
+            "><ContentProtection schemeIdUri=\"urn:y\" ref=\"nowhere\"/>"
+        ),
+    ));
+    let all = [rep(0, 0, 0), rep(0, 1, 0), rep(0, 2, 0), rep(0, 3, 0)];
+    let out = offline(&text, &all[1..], 0).text;
+    let m = model(&out);
+    let first = &m.periods[0].adaptation_sets[0].content_protection[0];
+    assert_eq!(first.default_kids.len(), 1, "{out}");
+    assert_eq!(out.matches("AAAA BBBB").count(), 1, "{out}");
+    assert_eq!(out.matches("refId=\"k\"").count(), 1, "{out}");
+    assert_eq!(out.matches(" ref=\"k\"").count(), 1, "{out}");
+    assert!(out.find("refId=\"k\"") < out.find(" ref=\"k\""));
+    assert!(out.contains("ref=\"nowhere\""));
+    let line = |t: &str| t.lines().position(|l| l.contains("id=\"3\"")).unwrap();
+    assert_eq!(line(&out), line(&text));
+    // Source gardée : rien ne bouge.
+    let out = offline(&text, &all[..3], 0).text;
+    assert_eq!(out.matches(" ref=\"k\"").count(), 2, "{out}");
+    assert_eq!(out.matches("<cenc:pssh>").count(), 1);
+}
+
+/// Source d'une autre Period, retirée : placée une fois. Préfixe qui désigne un autre espace de noms chez
+/// qui cite : la citation reste telle quelle, jamais un contenu lu de travers.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn a_protection_crosses_periods_not_namespaces() {
+    let period = |id: u32, scope: &str, inside: &str| {
+        let r = own(&format!("r{id}"), "duration=\"2\"", "");
+        format!(
+            "<Period duration=\"PT4S\"><AdaptationSet {scope}>{inside}{r}</AdaptationSet></Period>"
+        )
+    };
+    let source = "<ContentProtection schemeIdUri=\"urn:x\" refId=\"k\"><p:pssh>AAAA</p:pssh></ContentProtection>";
+    let cites = "<ContentProtection schemeIdUri=\"urn:x\" ref=\"k\"/>";
+    for (scope, moved) in [("", 1), ("xmlns:p=\"urn:a\"", 1), ("xmlns:p=\"urn:b\"", 0)] {
+        let text = fixed(&format!(
+            "{}{}{}",
+            period(1, "xmlns:p=\"urn:a\"", source),
+            period(2, scope, cites),
+            period(3, scope, cites)
+        ));
+        let out = offline(&text, &[rep(1, 0, 0), rep(2, 0, 0)], 0).text;
+        assert_eq!(out.matches("AAAA").count(), moved, "{out}");
+        assert_eq!(out.matches(cites).count(), 2 - moved, "{out}");
+        assert_eq!(model(&out).periods.len(), 2);
+    }
+}
+
+/// Repli DVB : retiré quand l'ensemble qu'il désigne n'est pas copié, gardé sinon.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn a_fallback_set_not_copied_is_not_cited() {
+    let scheme = "urn:dvb:dash:fallback_adaptation_set:2014";
+    let set = |id: u32, inside: &str| {
+        let r = own(&format!("r{id}"), "duration=\"2\"", "");
+        format!("<AdaptationSet id=\"{id}\">{inside}{r}</AdaptationSet>")
+    };
+    let to = format!("<SupplementalProperty schemeIdUri=\"{scheme}\" value=\"2\"/>");
+    let text = fixed(&format!(
+        "<Period>{}{}{}</Period>",
+        set(1, &to),
+        set(2, ""),
+        set(3, "")
+    ));
+    let out = offline(&text, &[rep(0, 0, 0), rep(0, 2, 0)], 0).text;
+    assert!(!out.contains(scheme), "{out}");
+    let out = offline(&text, &[rep(0, 0, 0), rep(0, 1, 0)], 0).text;
+    assert!(out.contains(&to), "{out}");
+}
+
 /// Durée fixe : la fenêtre est écrite, numéros gardés, et la Period commence au premier segment copié.
 #[test]
 #[covers("COPY.PLAY.01")]

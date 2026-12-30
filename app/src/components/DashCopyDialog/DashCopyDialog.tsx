@@ -7,7 +7,7 @@
 // l'estimation (`useCopyEstimate`).
 //
 // La fenêtre dit avant de lancer ce que la copie ne sera pas : Representations non choisies (non
-// copiées), Representations lues en ligne (`online` : copie pas entièrement hors ligne), instantané d'un direct, éléments xlink ni résolus ni copiés.
+// copiées), bases ajoutées parce qu'une couche choisie en dépend, Representations lues en ligne (`online` : copie pas entièrement hors ligne), instantané d'un direct, éléments xlink ni résolus ni copiés.
 // Elle montre le dossier où la copie s'écrira et les risques de son chemin (M8g, `CopyFolderNote`) ; un
 // dossier choisi refusé est l'échec du plan, dit ici, avant tout lancement.
 // Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
@@ -115,6 +115,8 @@ export function DashCopyDialog({
   const tooLarge = over && !resumed;
   const ready = plan !== null && !none && !tooLarge;
   const left = plan === null ? 0 : plan.reps.filter((r) => !r.chosen).length;
+  // Bases ajoutées par le moteur : une couche cochée en dépend.
+  const added = plan === null || estimate.status !== "ready" ? 0 : plan.reps.filter((r) => r.chosen && isListed(r) && !checked.has(keyOf(r.key))).length;
   const live = plan?.live === true || (list.status === "ready" && list.view.live);
   const xlinks = list.status === "ready" ? list.view.xlinks : 0;
   const bytes = (n: number): string => formatBytes(n, l);
@@ -303,6 +305,7 @@ export function DashCopyDialog({
             )}
             {live && note("dash-copy-live", "warn", t("dash-copy-live"))}
             {plan !== null && !none && plan.online > 0 && note("dash-copy-online", "warn", t("dash-copy-online", { n: plan.online, count: formatInt(plan.online, l) }))}
+            {!none && added > 0 && note("dash-copy-added", "info", t("dash-copy-added", { n: added, count: formatInt(added, l) }))}
             {!none && left > 0 && note("dash-copy-partial", "info", t("dash-copy-partial", { n: left, count: formatInt(left, l) }))}
             {xlinks > 0 && note("dash-copy-xlinks", "info", t("dash-copy-xlinks", { n: xlinks, count: formatInt(xlinks, l) }))}
             {reason !== null && (

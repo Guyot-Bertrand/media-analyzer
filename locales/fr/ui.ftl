@@ -2819,6 +2819,10 @@ dash-copy-online = { $n ->
     [one] { $count } Representation choisie sera lue en ligne (adresse que la copie ne peut pas rendre locale) : la copie ne se lira pas entièrement hors ligne.
    *[other] { $count } Representations choisies seront lues en ligne (adresses que la copie ne peut pas rendre locales) : la copie ne se lira pas entièrement hors ligne.
 }
+dash-copy-added = { $n ->
+    [one] { $count } Representation ajoutée : une Representation cochée en dépend.
+   *[other] { $count } Representations ajoutées : des Representations cochées en dépendent.
+}
 dash-copy-partial = { $n ->
     [one] { $count } Representation non choisie ne sera pas copiée ; la copie la signalera à l'ouverture.
    *[other] { $count } Representations non choisies ne seront pas copiées ; la copie les signalera à l'ouverture.

@@ -572,7 +572,7 @@ fn lines_and_endings_unchanged() {
     assert_eq!(localized(bare, "index.m3u8", &[]).text, bare);
 }
 
-/// Clés, données de session, pilotage, intercalaires et indications LL-HLS : adresse absolue, dite
+/// Clés, données de session, pilotage et intercalaires : adresse absolue, dite
 /// une fois, jamais soumise au plan, même quand la même adresse est copiée.
 #[ma_trace::covers("COPY.PLAY.01")]
 #[test]
@@ -586,7 +586,6 @@ fn keys_steering_interstitials_stay_absolute() {
         "#EXT-X-KEY:METHOD=AES-128,URI=\"../k#1\",IV=0x02\n",
         "#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain;base64,AA==\"\n",
         "#EXT-X-DATERANGE:ID=\"1\",X-ASSET-URI=\"ad.m3u8\",X-ASSET-LIST=\"HTTPS://ad.invalid/l\"\n",
-        "#EXT-X-PART:DURATION=1,URI=\"a.ts\"\n",
         "#EXTINF:2,\na.ts\n",
     );
     let known = [(
@@ -606,7 +605,6 @@ fn keys_steering_interstitials_stay_absolute() {
             "#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain;base64,AA==\"\n",
             "#EXT-X-DATERANGE:ID=\"1\",X-ASSET-URI=\"https://b.invalid/x/y/ad.m3u8\",",
             "X-ASSET-LIST=\"https://ad.invalid/l\"\n",
-            "#EXT-X-PART:DURATION=1,URI=\"https://b.invalid/x/y/a.ts\"\n",
             "#EXTINF:2,\nseg-00001.ts\n",
         )
     );
@@ -621,7 +619,6 @@ fn keys_steering_interstitials_stay_absolute() {
             "data:text/plain;base64,AA==",
             "https://b.invalid/x/y/ad.m3u8",
             "https://ad.invalid/l",
-            "https://b.invalid/x/y/a.ts",
         ]
     );
     assert_eq!((out.unchosen, out.refused), (vec![], vec![]));
@@ -1148,6 +1145,34 @@ fn corpus_playlists_lose_nothing() {
         }
     }
     assert!(n >= 10, "{n}");
+}
+
+/// Balises de basse latence : retirées, sans qu'aucune ligne ne bouge ni qu'une adresse du serveur reste.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn low_latency_tags_are_removed() {
+    let text = concat!(
+        "#EXTM3U\n",
+        "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1\n",
+        "#EXT-X-PART-INF:PART-TARGET=0.3\n",
+        "#EXTINF:2,\na.ts\n",
+        "#EXT-X-PART:DURATION=1,URI=\"a.ts\",BYTERANGE=\"10@0\"\n",
+        "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"b.ts\"\n",
+        "#EXT-X-RENDITION-REPORT:URI=\"../v2/index.m3u8\",LAST-MSN=2\n",
+    );
+    let known = [(
+        "https://b.invalid/x/y/a.ts",
+        Fate::Local(local("v1/seg-00001.ts")),
+    )];
+    let out = localized(text, "v1/index.m3u8", &known);
+    assert_eq!(
+        out.text,
+        "#EXTM3U\n#\n#\n#EXTINF:2,\nseg-00001.ts\n#\n#\n#\n"
+    );
+    assert_eq!(
+        (out.kept, out.unchosen, out.refused),
+        (vec![], vec![], vec![])
+    );
 }
 
 /// Playlist d'un direct : finie, sans qu'aucune ligne ne bouge.

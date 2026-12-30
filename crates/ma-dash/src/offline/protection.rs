@@ -1,0 +1,264 @@
+//! `ContentProtection` d'un MPD réduit : l'élément cité par `@ref` peut être parti avec son
+//! `AdaptationSet`. Le premier élément gardé qui le cite reçoit alors ses attributs, son contenu et son
+//! `@refId` ; les suivants le citent toujours.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::rc::Rc;
+
+use quick_xml::NsReader;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::PrefixDeclaration;
+
+use super::{CANCEL_EVERY, escaped, value};
+use crate::MAX_MPD_BYTES;
+use crate::parse::{Ns, ns_kind};
+
+/// Déclarations d'espaces de noms retenues au plus, en tout ; au-delà, un élément n'est ni source ni
+/// citation.
+const MAX_BINDINGS: usize = 1 << 18;
+
+/// Espaces de noms en vigueur : (préfixe, adresse) ; vide : celui par défaut.
+type Bindings = Rc<Vec<(String, String)>>;
+
+/// Un `ContentProtection` qui cite, ou qui peut l'être.
+struct Protection {
+    period: Option<u32>,
+    id: Option<String>,
+    cites: Option<String>,
+    name: String,
+    /// Attributs écrits (« nom="valeur" »), sans les espaces de noms.
+    attributes: Vec<(String, String)>,
+    /// Les déclarations d'espaces de noms de l'élément, telles quelles.
+    declares: String,
+    bindings: Bindings,
+    whole: Range<usize>,
+    inner: Range<usize>,
+}
+
+impl Protection {
+    fn has(&self, attribute: &str) -> bool {
+        self.attributes.iter().any(|(k, _)| k == attribute)
+    }
+}
+
+/// Les `ContentProtection` de `text` à `@ref` ou `@refId`, dans l'ordre ; ceux d'un MPD illisible, jusqu'à
+/// l'erreur. `None` : annulé.
+fn protections(text: &str, cancelled: &mut dyn FnMut() -> bool) -> Option<Vec<Protection>> {
+    let mut reader = NsReader::from_str(text);
+    let place = |p: u64| usize::try_from(p).map_or(text.len(), |p| p.min(text.len()));
+    let mut out: Vec<Protection> = Vec::new();
+    let mut last: Bindings = Rc::default();
+    let (mut depth, mut periods, mut ticks, mut stored) = (0usize, 0u32, 0u32, 0usize);
+    // Élément ouvert, et sa profondeur : ce qu'il contient est à lui.
+    let mut open: Option<(usize, Option<Protection>)> = None;
+    loop {
+        if ticks.is_multiple_of(CANCEL_EVERY) && cancelled() {
+            return None;
+        }
+        ticks = ticks.wrapping_add(1);
+        let start = place(reader.buffer_position());
+        let Ok((ns, ev)) = reader.read_resolved_event() else {
+            return Some(out);
+        };
+        let dash = ns_kind(&ns) == Ns::Dash;
+        let (e, empty) = match ev {
+            Event::Eof => return Some(out),
+            Event::Start(e) => (e, false),
+            Event::Empty(e) => (e, true),
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if let Some((_, one)) = open.take_if(|(at, _)| *at == depth)
+                    && let Some(mut one) = one
+                {
+                    one.inner.end = start;
+                    one.whole.end = place(reader.buffer_position());
+                    out.push(one);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let local = e.local_name();
+        let local: &str = local.as_ref();
+        if dash && depth == 1 && local == "Period" {
+            periods += 1;
+        }
+        if dash && open.is_none() && local == "ContentProtection" {
+            let one = protection(&e, start..place(reader.buffer_position()));
+            let one = one.and_then(|mut one| {
+                one.period = periods.checked_sub(1).filter(|_| depth > 1);
+                let all = reader.resolver().bindings();
+                let all = all.map(|(p, n)| {
+                    let p: &str = match p {
+                        PrefixDeclaration::Default => "",
+                        PrefixDeclaration::Named(p) => p,
+                    };
+                    (p.to_owned(), n.into_inner().to_owned())
+                });
+                let all: Vec<_> = all.collect();
+                if *last != all {
+                    stored += all.len();
+                    if stored > MAX_BINDINGS {
+                        return None;
+                    }
+                    last = Rc::new(all);
+                }
+                one.bindings = Rc::clone(&last);
+                Some(one)
+            });
+            if empty {
+                out.extend(one);
+            } else {
+                open = Some((depth, one));
+            }
+        }
+        depth += usize::from(!empty);
+    }
+}
+
+/// L'élément de balise `e`, écrite en `tag` ; `None` : il ne cite pas et ne peut pas l'être, ou est mal
+/// écrit.
+fn protection(e: &BytesStart<'_>, tag: Range<usize>) -> Option<Protection> {
+    let (id, cites) = (value(e, "refId"), value(e, "ref"));
+    if id.is_none() && cites.is_none() {
+        return None;
+    }
+    let mut attributes = Vec::new();
+    let mut declares = String::new();
+    for a in e.attributes().with_checks(false) {
+        let a = a.ok()?;
+        let key: &str = a.key.as_ref();
+        let v: &str = &a.value;
+        let quote = if v.contains('"') { '\'' } else { '"' };
+        let raw = format!(" {key}={quote}{v}{quote}").replace('\n', " ");
+        if a.key.as_namespace_binding().is_some() {
+            declares.push_str(&raw);
+        } else {
+            attributes.push((key.to_owned(), raw));
+        }
+    }
+    Some(Protection {
+        period: None,
+        id,
+        cites,
+        name: AsRef::<str>::as_ref(&e.name()).to_owned(),
+        attributes,
+        declares,
+        bindings: Rc::default(),
+        inner: tag.end..tag.end,
+        whole: tag,
+    })
+}
+
+/// Rang de l'élément cité, par Period puis dans tout le MPD : le premier de ce nom.
+struct Sources<'a> {
+    here: HashMap<(Option<u32>, &'a str), usize>,
+    any: HashMap<&'a str, usize>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(all: &'a [Protection], period: impl Fn(Option<u32>) -> Option<u32>) -> Sources<'a> {
+        let (mut here, mut any) = (HashMap::new(), HashMap::new());
+        for (i, p) in all.iter().enumerate() {
+            if let Some(id) = p.id.as_deref() {
+                here.entry((period(p.period), id)).or_insert(i);
+                any.entry(id).or_insert(i);
+            }
+        }
+        Sources { here, any }
+    }
+
+    fn of(&self, period: Option<u32>, id: &str) -> Option<usize> {
+        let here = self.here.get(&(period, id));
+        here.or_else(|| self.any.get(id)).copied()
+    }
+}
+
+/// `out`, écrit depuis `text` sans les Period `lost`, où une citation dont la source est partie en reçoit
+/// le contenu. Une citation déjà pendante, ou dont les espaces de noms contredisent ceux de la source,
+/// reste telle quelle. Aucun saut de ligne n'est ajouté. `None` : annulé.
+pub(super) fn relinked(
+    text: &str,
+    out: String,
+    lost: &HashSet<u32>,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Option<String> {
+    if !text.contains("refId") {
+        return Some(out);
+    }
+    let was = protections(text, cancelled)?;
+    let now = protections(&out, cancelled)?;
+    let kept: Vec<u32> = {
+        let end = was.iter().filter_map(|p| p.period).max().unwrap_or(0);
+        (0..=end).filter(|p| !lost.contains(p)).collect()
+    };
+    // Rang, dans `text`, d'une Period de `out`.
+    let origin = |p: Option<u32>| p.and_then(|p| kept.get(p as usize).copied());
+    let (sources, left) = (Sources::new(&was, |p| p), Sources::new(&now, origin));
+    let mut placed: HashSet<usize> = HashSet::new();
+    let mut result = String::new();
+    let mut from = 0;
+    for one in &now {
+        let Some(id) = one.cites.as_deref() else {
+            continue;
+        };
+        let period = origin(one.period);
+        let Some(rank) = sources.of(period, id) else {
+            continue;
+        };
+        let source = &was[rank];
+        let same = |i: usize| out[now[i].whole.clone()] == text[source.whole.clone()];
+        if placed.contains(&rank) || left.of(period, id).is_some_and(same) {
+            continue;
+        }
+        let Some(by) = merged(one, &out, source, text) else {
+            continue;
+        };
+        if (result.len() + by.len() + out.len() - from) as u64 > 2 * MAX_MPD_BYTES {
+            break;
+        }
+        result.push_str(&out[from..one.whole.start]);
+        result.push_str(&by);
+        from = one.whole.end;
+        if one.id.is_none() {
+            placed.insert(rank);
+        }
+    }
+    if from == 0 {
+        return Some(out);
+    }
+    result.push_str(&out[from..]);
+    Some(result)
+}
+
+/// La citation `one` de `out`, avec ce que sa source, lue dans `text`, dit de plus ; `None` : un préfixe
+/// n'y désigne pas le même espace de noms.
+fn merged(one: &Protection, out: &str, source: &Protection, text: &str) -> Option<String> {
+    let mut by = format!("<{}{}", one.name, one.declares);
+    if !Rc::ptr_eq(&one.bindings, &source.bindings) {
+        let here: HashMap<&str, &str> = one
+            .bindings
+            .iter()
+            .map(|(p, n)| (p.as_str(), n.as_str()))
+            .collect();
+        for (prefix, name) in source.bindings.iter() {
+            match here.get(prefix.as_str()) {
+                Some(n) if n == name => {}
+                None if !prefix.is_empty() && !name.is_empty() => {
+                    let _ = write!(by, " xmlns:{prefix}=\"{}\"", escaped(name));
+                }
+                _ => return None,
+            }
+        }
+    }
+    let own = one.attributes.iter().filter(|(k, _)| k != "ref");
+    let more = source.attributes.iter().filter(|(k, _)| !one.has(k));
+    by.extend(own.chain(more).map(|(_, raw)| raw.as_str()));
+    by.push('>');
+    by.push_str(&out[one.inner.clone()]);
+    by.push_str(&text[source.inner.clone()].replace('\n', " "));
+    let _ = write!(by, "</{}>", one.name);
+    Some(by)
+}

@@ -1016,6 +1016,10 @@ impl Builder<'_> {
         Kind::Rep(Box::new(Representation {
             pos: Pos::default(),
             id: a.string("id"),
+            dependency_ids: a
+                .get("dependencyId")
+                .map(|v| v.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default(),
             bandwidth: self.num(a, "bandwidth"),
             width: self.num(a, "width").or(i.width),
             height: self.num(a, "height").or(i.height),

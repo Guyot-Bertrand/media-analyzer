@@ -487,6 +487,39 @@ fn chosen_reps_only() {
     assert_eq!(e.plan(&choice).estimate_bytes, 464_000 * 12 / 8);
 }
 
+/// Couche dépendante choisie sans sa base : la base est copiée aussi, et dite choisie ; le MPD réécrit
+/// garde leur lien. Base non copiable : la couche ne l'est pas non plus.
+#[covers("NET.DL.03", "COPY.PLAY.01")]
+#[test]
+fn a_dependent_layer_brings_its_base() {
+    let layer = || {
+        let from = "<Representation id=\"1\"";
+        replace(from, &format!("{from} dependencyId=\"0\""))
+    };
+    let e = env("dash_template_number", vec![layer()]);
+    let p = e.plan(&only(vec![rep(0, 1)]));
+    let chosen: Vec<bool> = p.reps.iter().map(|r| r.chosen).collect();
+    assert_eq!(chosen, [true, true, false]);
+    let both = e.plan(&only(vec![rep(0, 0), rep(0, 1)]));
+    assert_eq!(p.choice, both.choice);
+    let out = e.copy(&p);
+    assert!(out.missing.is_empty());
+    assert_eq!(received(&out.folder).len(), 2 * (1 + 6));
+    let text = std::fs::read_to_string(&out.manifest).unwrap();
+    assert!(text.contains("dependencyId=\"0\""), "{text}");
+    // La base seule ne demande rien.
+    let p = e.plan(&only(vec![rep(0, 0)]));
+    assert!(!p.reps[1].chosen);
+
+    let media = "seg-$RepresentationID$-$Number$.m4s";
+    let base = replace(media, &format!("file:///v/{media}"));
+    let e = env("dash_template_number", vec![layer(), base]);
+    let p = e.plan(&only(vec![rep(0, 1)]));
+    let why: Vec<_> = p.missing.iter().map(|m| &m.reason).collect();
+    assert!(why.contains(&&MissingReason::Uncopiable), "{why:?}");
+    assert!(p.items.is_empty(), "{}", p.items.len());
+}
+
 /// Modèle partagé (Ruling 57) : la Representation non copiée donne un seul message d'information ;
 /// un fichier manquant d'une Representation copiée reste une erreur.
 #[covers("NET.DL.03")]

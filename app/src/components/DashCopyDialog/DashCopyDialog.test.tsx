@@ -151,6 +151,27 @@ describe("DASH copy dialog", () => {
     expect(within(dialog).getByTestId("dash-copy-xlinks")).toHaveTextContent("2 éléments xlink");
   });
 
+  test("a base added by the engine is said", async () => {
+    covers("NET.DL.03");
+    const transport = engine(1e12);
+    const { dialog } = renderDialog(transport);
+    await waitFor(() => expect(within(dialog).getByTestId("dash-copy-start")).not.toHaveAttribute("aria-disabled"));
+    expect(within(dialog).queryByTestId("dash-copy-added")).toBeNull();
+    const all = REPS.map((r) => ({ ...r, chosen: true }));
+    transport.on("download_plan_dash", (): DashCopyPlanView => ({
+      reps: all,
+      estimate_bytes: 1000,
+      free_bytes: 1e12,
+      live: false,
+      mpd_rewritten: true,
+      xlinks: 0,
+      online: 0,
+      folder: FOLDER,
+    }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /720p/ }));
+    expect(await within(dialog).findByTestId("dash-copy-added")).toHaveTextContent("1 Representation ajoutée");
+  });
+
   test("the ampersand warning shows and does not block", async () => {
     covers("COPY.PATH.01");
     const folder: CopyFolder = { ...FOLDER, path: "/home/demo/A & B/cdn.lab-2026-12-30", risks: ["ampersand"] };

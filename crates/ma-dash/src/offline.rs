@@ -2,7 +2,8 @@
 //!
 //! - **Retirés** : les Representations que la copie n'a pas, puis l'`AdaptationSet` et la Period qui n'en
 //!   ont plus, et ce qui les citait (`@dependencyId`, `@associationId`, `Preselection`, `Subset`,
-//!   descripteurs de bascule, de lecture rapide et de continuité). Une Period retirée ne laisse pas de
+//!   descripteurs de bascule, de repli, de lecture rapide et de continuité). Un `ContentProtection` parti mais
+//!   cité passe à qui le cite ([`protection`]). Une Period retirée ne laisse pas de
 //!   trou : les autres se suivent, chacune avec sa durée écrite.
 //! - **Direct** : `type="static"`, sans les attributs du seul direct. Les segments de la fenêtre sont
 //!   écrits en `SegmentTimeline`, avec leur numéro et leur instant ; chaque Period commence à son
@@ -12,6 +13,8 @@
 //! - **Fidélité** : le résultat est relu ; s'il ne désigne pas les mêmes segments, ou si une durée est
 //!   inconnue, le MPD reste en direct : jamais écrit faux.
 //! - **Lignes** : autant qu'avant chaque élément gardé.
+
+mod protection;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -108,8 +111,10 @@ pub fn offline_mpd<S: std::hash::BuildHasher>(
             return None;
         }
         if let Some((some, times)) = ended {
-            let out = written(text, &Lost::new(&model, &some, true), &times, stop)?;
+            let lost = Lost::new(&model, &some, true);
+            let out = written(text, &lost, &times, stop)?;
             if let Ok(out) = out
+                && let out = protection::relinked(text, out, &lost.periods, stop)?
                 && was.same(&out, &some, &times)?
             {
                 return Some(Ok(OfflineMpd {
@@ -122,7 +127,7 @@ pub fn offline_mpd<S: std::hash::BuildHasher>(
     let lost = Lost::new(&model, &kept, false);
     let times = was.reduced(&lost);
     let out = match written(text, &lost, &times, stop)? {
-        Ok(out) => out,
+        Ok(out) => protection::relinked(text, out, &lost.periods, stop)?,
         Err(e) => return Some(Err(e)),
     };
     if was.same(&out, &kept, &times)? {
@@ -869,6 +874,7 @@ impl Writer<'_> {
         let gone = |id: &str| self.lost.set(period, id);
         match scheme.as_str() {
             "urn:mpeg:dash:adaptation-set-switching:2016"
+            | "urn:dvb:dash:fallback_adaptation_set:2014"
             | "http://dashif.org/guidelines/trickmode" => {
                 if !v.split([',', ' ']).any(gone) {
                     return true;

@@ -370,12 +370,23 @@ fn unspaced(line: &str) -> &str {
     line.trim_matches(|c: char| c.is_whitespace() || c == '\0')
 }
 
+/// Balises qui annoncent la suite d'un direct, ou la servent par morceaux : une copie est finie, et ses
+/// segments sont entiers. Leurs adresses y feraient revenir au serveur.
+const UPCOMING: &[&str] = &[
+    "EXT-X-PREFETCH",
+    "EXT-X-PART",
+    "EXT-X-PART-INF",
+    "EXT-X-PRELOAD-HINT",
+    "EXT-X-RENDITION-REPORT",
+    "EXT-X-SERVER-CONTROL",
+];
+
 /// La balise ou le commentaire `tag` (sans blanc autour), lu de même par tous ; `ended` : sa ligne a
 /// une fin.
 ///
 /// - Fins de ligne d'Unicode (U+2028…) et de Python (VT, FF, U+0085…) : un blanc.
 /// - Commentaire où « ext », un CR ou un NUL apparaît, balise hors `#EXT-X-`, `EXTINF` et `EXTM3U`,
-///   segment annoncé (`EXT-X-PREFETCH`) : « # ». `hls.js` cherche ses balises partout, VLC après des blancs et sans
+///   suite d'un direct ([`UPCOMING`]) : « # ». `hls.js` cherche ses balises partout, VLC après des blancs et sans
 ///   casse (`#EXTALBUMARTURL:file:…`).
 /// - « #EXT » au milieu d'une balise : « _EXT ».
 /// - `EXTINF` : [`plain_extinf`]. Listes d'attributs : [`ambiguous`].
@@ -401,7 +412,7 @@ fn plain_tag(tag: &str, ended: bool) -> Plain {
         Plain::Text(plain_extinf(&inner(list), ended))
     } else if name.starts_with("EXTM3U") {
         Plain::Text("#EXTM3U".to_owned())
-    } else if !name.starts_with("EXT-X-") || name == "EXT-X-PREFETCH" {
+    } else if !name.starts_with("EXT-X-") || UPCOMING.contains(&name) {
         gone
     } else if ambiguous(list) {
         Plain::Refused
