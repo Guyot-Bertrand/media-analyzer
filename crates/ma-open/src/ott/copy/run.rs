@@ -243,8 +243,8 @@ fn misplaced(e: DirError) -> MissingReason {
 
 /// Pourquoi le corps reçu dans `file` n'est pas gardé : un manifeste à la place d'un segment ou
 /// d'un init, un corps illisible, donc impossible à juger, ou une page d'erreur servie à la place de
-/// `old`, le fichier qu'il remplacerait ; `None` : gardé. `damaged` : nom de `old`, qui, abîmé, ne dit plus
-/// ce qu'il était.
+/// `old`, le fichier qu'il remplacerait ; `None` : gardé. `damaged` : nom de `old`, qui, abîmé, ne dit
+/// plus toujours ce qu'il était.
 fn refused_body(
     file: &File,
     old: Option<&File>,
@@ -253,11 +253,12 @@ fn refused_body(
     let Ok(head) = head_of(file) else {
         return Some(MissingReason::Unwritable);
     };
-    let worse = || match damaged {
-        Some(name) => unexpected(name, &head),
-        None => old
-            .and_then(|f| head_of(f).ok())
-            .is_some_and(|old| degraded(&old, &head)),
+    // Abîmé, sa tête peut être intacte.
+    let worse = || {
+        damaged.is_some_and(|name| unexpected(name, &head))
+            || old
+                .and_then(|f| head_of(f).ok())
+                .is_some_and(|old| degraded(&old, &head))
     };
     (is_manifest(&head) || worse()).then_some(MissingReason::NotMedia)
 }
@@ -268,14 +269,25 @@ fn degraded(old: &[u8], new: &[u8]) -> bool {
     Media::of_head(new).is_none() && (Media::of_head(old).is_some() || (text(new) && !text(old)))
 }
 
-/// `head`, tête du corps reçu pour `name`, n'est pas ce que son type demande : un corps vide, ou du texte
-/// (page d'erreur) qui n'est pas celui d'un sous-titre. Des octets non reconnus peuvent être chiffrés.
+/// `head`, tête du corps reçu pour `name`, n'est pas ce que son type demande : un corps vide, une page
+/// HTML quel que soit son encodage, du gzip, ou du texte qui n'est pas celui d'un sous-titre. Des octets
+/// non reconnus peuvent être chiffrés ; un sous-titre, commencer par un long commentaire.
 fn unexpected(name: &LocalName, head: &[u8]) -> bool {
-    let html = || head.to_ascii_lowercase().windows(5).any(|w| w == b"<html");
+    // UTF-16 : un octet sur deux est nul.
+    let plain = head.iter().filter(|b| **b != 0);
+    let plain: Vec<u8> = plain.map(u8::to_ascii_lowercase).collect();
+    let has = |mark: &[u8]| plain.windows(mark.len()).any(|w| w == mark);
+    if has(b"<html") || has(b"<!doctype html") || head.starts_with(&[0x1f, 0x8b, 8]) {
+        return true;
+    }
     let subtitle = match (Media::of_name(name), Media::of_head(head)) {
-        (Some(want @ (Media::Vtt | Media::Ttml)), got) => got == Some(want) && !html(),
+        (Some(want @ (Media::Vtt | Media::Ttml)), Some(got)) => got == want,
+        (Some(Media::Vtt | Media::Ttml), None) => {
+            let first = head.iter().find(|b| !b.is_ascii_whitespace());
+            first.is_some_and(|b| !b"{[".contains(b))
+        }
         // Type inconnu dès la copie.
-        (None, got) => got.is_some() && !html(),
+        (None, got) => got.is_some(),
         _ => false,
     };
     text(head) && !subtitle
@@ -1472,17 +1484,19 @@ mod tests {
         let page = b"<!DOCTYPE HTML><HTML><p><tt>404</tt></HTML>";
         let (vtt, ttml) = (b"WEBVTT\n\n", b"<?xml version=\"1.0\"?><tt xmlns=\"u\"/>");
         let key = [0x12, 0x00, 0xff, 0x80];
+        // Sous-titre dont la tête ne dit pas le type : long commentaire, en-tête absent.
+        let odd = b"<?xml version=\"1.0\"?><!-- long -->";
         for (ext, refused, kept) in [
             ("ts", vec![&page[..], b"", b"{}", vtt], vec![&key[..]]),
             (
                 "vtt",
                 vec![&page[..], b"", b"{}", ttml],
-                vec![&vtt[..], &key],
+                vec![&vtt[..], &key, b"00:01.000 --> 00:02.000\nA"],
             ),
             (
                 "ttml",
                 vec![&page[..], b"", b"{}", vtt],
-                vec![&ttml[..], &key],
+                vec![&ttml[..], &key, odd],
             ),
             (
                 "bin",

@@ -718,26 +718,33 @@ fn a_failed_repair_keeps_the_file() {
 #[covers("COPY.RESUME.01")]
 #[test]
 fn an_error_page_repairs_nothing() {
-    for page in ["<!DOCTYPE html><html><body>Erreur</body></html>", "{}", ""] {
-        let h = hls(1, 3);
+    let html = "<!DOCTYPE html><html><body>Accès refusé</body></html>";
+    let latin: Vec<u8> = html.chars().map(|c| u8::try_from(c).unwrap()).collect();
+    let wide: Vec<u8> = html.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let zipped = [&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3][..], &[0xb3; 40]].concat();
+    for page in [html.as_bytes(), b"{}", b"", &latin, &wide, &zipped] {
+        let h = hls(1, 4);
         let folder = h.run(&CopyChoice::default()).folder;
         let whole = contents(&folder);
-        let good = [h.served(0), h.served(1)];
+        let good = [h.served(0), h.served(1), h.served(2)];
         let seg = |k: usize| folder.join(format!("v1/seg-0000{k}.ts"));
         std::fs::write(seg(1), b"").unwrap();
         std::fs::write(seg(2), b"temoin").unwrap();
-        for k in 0..2 {
-            h.serve(k, page.as_bytes());
+        // Tronqué, sa tête est encore celle d'un TS.
+        std::fs::write(seg(3), &good[2][..1000]).unwrap();
+        for k in 0..3 {
+            h.serve(k, page);
         }
         let out = h.run(&CopyChoice::default());
-        assert_eq!(reasons(&out), [&MissingReason::NotMedia; 2], "{page}");
-        assert_eq!((out.repaired, out.replaced), (0, 0), "{page}");
+        assert_eq!(reasons(&out), [&MissingReason::NotMedia; 3], "{page:?}");
+        assert_eq!((out.repaired, out.replaced), (0, 0), "{page:?}");
         assert_eq!(std::fs::read(seg(1)).unwrap(), b"");
         witness(&seg(2));
+        assert_eq!(std::fs::read(seg(3)).unwrap(), good[2][..1000]);
         for (k, bytes) in good.iter().enumerate() {
             h.serve(k, bytes);
         }
-        assert_eq!(h.run(&CopyChoice::default()).repaired, 2, "{page}");
+        assert_eq!(h.run(&CopyChoice::default()).repaired, 3, "{page:?}");
         assert_eq!(contents(&folder), whole);
     }
 }
