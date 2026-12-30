@@ -198,6 +198,9 @@ pub struct CopyPlan {
     pub remote: Vec<Url>,
     /// Ressources choisies absentes dès le plan, chacune à son nom.
     pub absent: Vec<CopyAbsent>,
+    /// Adresses que seules demandaient des Representations non copiables : la table dit pourquoi elles
+    /// n'y sont pas.
+    pub uncopiable: Vec<Url>,
     /// Σ `BANDWIDTH` × durée / 8 des variantes (et playlists I-frame) choisies, en octets ; le
     /// débit déclaré d'une variante couvre ses rendus (RFC 8216 §4.3.4.2). 0 pour une playlist
     /// média seule (aucun débit déclaré) : le budget d'octets de [`run_copy`] borne alors la
@@ -234,6 +237,7 @@ impl std::fmt::Debug for CopyPlan {
             .field("choice", &self.choice)
             .field("items", &self.items)
             .field("absent", &self.absent)
+            .field("uncopiable", &self.uncopiable.len())
             .field("remote", &self.remote.len())
             .field("missing", &self.missing)
             .field("estimate_bytes", &self.estimate_bytes)
@@ -331,14 +335,16 @@ pub enum MissingReason {
     /// Le modèle réécrit désignerait par ce nom une autre ressource : sa Representation n'est pas
     /// copiée.
     NameCollision,
-    /// Representation dont aucun MPD réécrit ne désignerait fidèlement les fichiers ; l'adresse est
-    /// celle de sa première ressource.
+    /// Representation dont les adresses ne se calculent pas, ou dont aucun MPD réécrit ne désignerait
+    /// fidèlement les fichiers ; l'adresse est celle de sa première ressource, à défaut sa base.
     Uncopiable,
     /// Écriture locale impossible.
     Unwritable,
     /// Rien n'est écrit : `path`, dans la copie, est un lien symbolique, que la copie ne suit pas ;
     /// `outside` : il mène hors de la copie.
     Link { path: PathBuf, outside: bool },
+    /// Rien n'est écrit : `path`, dans la copie, est un autre système de fichiers, monté là.
+    Mount { path: PathBuf },
     /// Rien n'est écrit : `path` existe déjà et n'est pas de la copie.
     Occupied { path: PathBuf },
     /// Playlist illisible (pas une playlist média HLS).
@@ -1455,17 +1461,16 @@ pub fn plan_hls_with(
                 // Une adresse finale trop longue pour la table ne se garde pas.
                 let short = |r: (Url, PageText, MediaPlaylist)| {
                     let fits = r.0.as_str().len() <= MAX_URI_BYTES;
-                    let too_large = MissingReason::Unreachable(NetErrorKind::TooLarge);
-                    if fits { Ok(r) } else { Err(too_large) }
+                    if fits {
+                        Ok(r)
+                    } else {
+                        Err(MissingReason::Refused)
+                    }
                 };
                 let (last, body, media) = match parsed(got).and_then(short) {
                     Ok(read) => read,
                     Err(reason) => {
-                        let why = match &reason {
-                            MissingReason::Unreachable(kind) => Why::Net(kind.clone()),
-                            _ => Why::Unreadable,
-                        };
-                        b.absent(w.url.clone(), local, why)?;
+                        b.absent(w.url.clone(), local, run::why(&reason))?;
                         b.missing.push(w.url, reason);
                         continue;
                     }
@@ -1538,6 +1543,7 @@ pub fn plan_hls_with(
         missing: b.missing.list,
         missing_more: b.missing.more,
         variants,
+        uncopiable: Vec::new(),
         reps: Vec::new(),
         online: 0,
         xlinks: 0,

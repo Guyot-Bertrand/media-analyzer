@@ -83,7 +83,7 @@ err-unsupported-encrypted = Encrypted variant: pictures are indexed and navigabl
 err-unsupported-not-ott = Operation only possible on OTT content (HLS or DASH manifest).
 err-unsupported-not-mp4 = Operation only possible on an MP4 (ISO BMFF) file.
 err-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
-err-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
+err-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, impossible to copy, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
 err-init-incompatible = Initialization segment refused; the fragment stays open.
 err-download = Download failed.
 err-manifest = Unreadable manifest.
@@ -1806,6 +1806,7 @@ err-net-not-copied-pending = Not received yet, the local copy was interrupted: {
 err-net-not-copied-not-media = Not in the local copy, the server gave a manifest instead of media: { $url }.
 err-net-not-copied-unreadable = Not in the local copy, the playlist received is unreadable: { $url }.
 err-net-not-copied-place = Not in the local copy, its file could not be written: { $url }.
+err-net-not-copied-uncopiable = Not in the local copy, its Representation cannot be copied: { $url }.
 err-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
 
 ## Segments and Variants tabs (UI.SEG.TAB.01)
@@ -1861,6 +1862,7 @@ seg-error-not-copied-pending = not received yet, copy interrupted
 seg-error-not-copied-not-media = not copied: manifest received instead of media
 seg-error-not-copied-unreadable = not copied: playlist received unreadable
 seg-error-not-copied-place = not copied: file could not be written
+seg-error-not-copied-uncopiable = not copied: Representation impossible to copy
 seg-error-copy-altered = file of the copy missing, unreadable or changed
 seg-error-gap = declared by EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-click or Enter: first picture
@@ -2740,7 +2742,7 @@ download-missing-more = { $n ->
 }
 download-missing-list = Resources missing from the copy
 download-missing-refused = Refused or unresolvable URI: { $uri }
-download-cause-refused = refused (local file, outside the server or unresolvable)
+download-cause-refused = refused (local file, outside the server, too long or unresolvable)
 download-cause-unreachable = unreachable
 download-cause-status = HTTP status { $status }
 download-cause-too-large = too large (over { $limit })
@@ -2753,6 +2755,8 @@ download-cause-link = not written: “{ $path }” is a symbolic link { $outside
 }
 download-cause-occupied = not written: “{ $path }” already exists and was not replaced; delete it or choose another destination
 download-cause-unreadable = unreadable manifest
+download-cause-uncopiable = Representation impossible to copy: its addresses cannot be computed, or no rewritten MPD can designate them
+download-cause-mount = not written: “{ $path }” is another disk, mounted inside the copy
 download-close = Close
 download-close-tip = Close (Esc); the copy stays open
 hls-copy-title = HLS local copy

@@ -90,6 +90,7 @@ pub fn not_copied_code(why: NotCopied) -> &'static str {
         NotCopied::NotMedia => "not_media",
         NotCopied::Unreadable => "unreadable",
         NotCopied::Place => "place",
+        NotCopied::Uncopiable => "uncopiable",
     }
 }
 

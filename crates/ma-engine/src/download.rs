@@ -1551,7 +1551,8 @@ fn budget_cause(c: BudgetCause) -> &'static str {
 fn missing_resource(m: &Missing) -> MissingResource {
     let url = m.url.to_string();
     let cause = match &m.reason {
-        MissingReason::Refused | MissingReason::Uncopiable => MissingCause::Refused,
+        MissingReason::Refused => MissingCause::Refused,
+        MissingReason::Uncopiable => MissingCause::Uncopiable,
         MissingReason::Unreachable(k) => MissingCause::Unreachable {
             net: convert::net_failure(k, &url),
         },
@@ -1562,6 +1563,9 @@ fn missing_resource(m: &Missing) -> MissingResource {
         MissingReason::Link { path, outside } => MissingCause::Link {
             path: path.to_string_lossy().into_owned(),
             outside: *outside,
+        },
+        MissingReason::Mount { path } => MissingCause::Mount {
+            path: path.display().to_string(),
         },
         MissingReason::Occupied { path } => MissingCause::Occupied {
             path: path.to_string_lossy().into_owned(),
@@ -1721,6 +1725,11 @@ mod tests {
             outside: true,
         };
         assert_eq!(cause(link), want);
+        let mount = MissingReason::Mount { path: path.clone() };
+        let want = MissingCause::Mount {
+            path: shown.clone(),
+        };
+        assert_eq!(cause(mount), want);
         let taken = MissingReason::Occupied { path };
         assert_eq!(
             cause(taken),
@@ -1728,7 +1737,7 @@ mod tests {
                 path: shown.clone()
             }
         );
-        assert_eq!(cause(MissingReason::Uncopiable), MissingCause::Refused);
+        assert_eq!(cause(MissingReason::Uncopiable), MissingCause::Uncopiable);
     }
 
     /// Revue finale M-9 : « choisissez moins de variantes » seulement quand cela peut aider.

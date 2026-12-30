@@ -87,7 +87,7 @@ store-workspace-busy = The workspace cannot be emptied while content is open.
 open-empty = The file is empty: nothing to analyze.
 open-access-denied = Access denied: the file cannot be read (insufficient permissions).
 open-not-found = File not found: it may have been moved or deleted.
-open-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
+open-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, impossible to copy, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
 open-copy-table = Local copy refused: its table "correspondance.txt" { $fault ->
     [version] comes from another version of media-analyzer
     [too_large] exceeds the allowed size
@@ -123,6 +123,7 @@ ott-segment-lost = Segment { $number } missing: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
+        [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
         [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }. Indexing resumes at the next segment, marked discontinuous.
@@ -155,6 +156,7 @@ hls-playlist-unreachable = Media playlist unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
+        [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
         [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
@@ -178,6 +180,7 @@ hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
+        [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
         [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
@@ -194,6 +197,7 @@ hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error 
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
+        [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
         [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
@@ -451,7 +455,7 @@ api-unsupported-encrypted = Encrypted variant: its pictures are indexed and can 
 api-unsupported-not-ott = Request only available for manifests: the open content is not one, or no variant is open.
 api-unsupported-not-mp4 = Request only available for MP4 (ISO BMFF) files: the open content is not one.
 api-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
-api-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
+api-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, impossible to copy, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
 api-settings-changed = The settings changed since they were read: nothing was written, read them again and retry.
 api-internal = Internal engine error.
 api-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
@@ -704,6 +708,7 @@ net-not-copied = { $why ->
     [not_media] Not in the local copy, the server gave a manifest instead of media: { $url }
     [unreadable] Not in the local copy, the playlist received is unreadable: { $url }
     [place] Not in the local copy, its file could not be written: { $url }
+    [uncopiable] Not in the local copy, its Representation cannot be copied: { $url }
    *[unlisted] Not in the local copy: { $url }
 }. Nothing was requested from the server.
 net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
@@ -1072,6 +1077,7 @@ dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
+        [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
         [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
@@ -1094,6 +1100,7 @@ dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
+        [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
         [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
@@ -1110,6 +1117,7 @@ dash-init-unreachable = Initialization segment unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
+        [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
         [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
@@ -1215,6 +1223,7 @@ vid-pass-segments-unreachable = Video check incomplete: { $count ->
     [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
     [not-copied-unreadable] not in the local copy: the playlist received is unreadable
     [not-copied-place] not in the local copy: its file could not be written
+    [not-copied-uncopiable] not in the local copy: its Representation cannot be copied
     [copy-altered] the file of the local copy is missing, unreadable or has changed
    *[unreachable] server unreachable
 }.{ $advice ->

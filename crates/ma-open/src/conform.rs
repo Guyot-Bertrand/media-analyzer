@@ -925,6 +925,7 @@ mod tests {
             NotCopied::NotMedia,
             NotCopied::Unreadable,
             NotCopied::Place,
+            NotCopied::Uncopiable,
         ] {
             assert_eq!(not_copied(why), "none");
         }

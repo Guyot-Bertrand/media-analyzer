@@ -30,6 +30,8 @@ use crate::ott::MpdTime;
 pub const TABLE: &str = "correspondance.txt";
 /// Dossier des manifestes reçus.
 const ORIGINALS: &str = "origine/";
+/// Cause d'une ligne `absent` sans nom ([`Entry::Uncopiable`]).
+const UNCOPIABLE: &str = "non-copiable";
 /// Début de la première ligne, suivi de la version.
 const MAGIC: &str = "media-analyzer correspondance ";
 
@@ -155,6 +157,8 @@ pub enum Entry {
     Remote { url: Url },
     /// Pas encore reçue quand la table a été écrite (table `en-cours` seulement).
     Expected { local: LocalName, url: Url },
+    /// Demandée par une Representation que la copie ne peut pas désigner : sans fichier ni nom.
+    Uncopiable { url: Url },
     /// Un fichier que la copie n'a pas écrit tient la place d'un de ses manifestes (table `en-cours`
     /// seulement) : une reprise ne le prend pas pour le sien.
     Foreign { local: LocalName },
@@ -345,6 +349,7 @@ fn entry_line(e: &Entry) -> Option<String> {
         ),
         Entry::Remote { url } => format!("distant\t-\t-\t{url}\t="),
         Entry::Expected { local, url } => format!("attendu\t{}\t-\t{url}\t=", local.as_str()),
+        Entry::Uncopiable { url } => format!("absent\t-\t{UNCOPIABLE}\t{url}\t="),
         Entry::Foreign { local } => format!("etranger\t{}\t-\t-\t=", local.as_str()),
     })
 }
@@ -694,6 +699,9 @@ impl Parser {
                     last,
                 }
             }
+            "absent" if local == "-" && info == UNCOPIABLE && last == "=" => Entry::Uncopiable {
+                url: address(url).ok_or(bad)?,
+            },
             // Adresse refusée comprise : tout schéma est admis, rien n'en est demandé.
             "absent" => {
                 let local = self.resource(local)?;
@@ -792,6 +800,10 @@ impl fmt::Debug for Entry {
             Entry::Expected { local, url } => f
                 .debug_struct("Expected")
                 .field("local", local)
+                .field("url", &Masked(url))
+                .finish(),
+            Entry::Uncopiable { url } => f
+                .debug_struct("Uncopiable")
                 .field("url", &Masked(url))
                 .finish(),
             Entry::Foreign { local } => f.debug_struct("Foreign").field("local", local).finish(),
@@ -904,6 +916,7 @@ mod tests {
                 local: name("a1/seg-00001.aac"),
                 url: url.clone(),
             },
+            Entry::Uncopiable { url: url.clone() },
             Entry::Foreign {
                 local: name("v1/index.m3u8"),
             },
@@ -1030,12 +1043,13 @@ mod tests {
                 Line { line: 11 },
             ),
             ("distant\t-\t-", "distant\tx\t-", Line { line: 12 }),
-            // « etranger » dans une table finie.
+            // « etranger » dans une table finie ; « non-copiable » avec un nom.
             (
                 "absent\tv1/seg-00004.m4s\thttp-404\thttps://demo:motdepasse@exemple.invalid/4.m4s",
                 "etranger\tmanifest.mpd\t-\t-",
                 Line { line: 11 },
             ),
+            ("http-404", "non-copiable", Line { line: 11 }),
             ("cle\t=\n", "cle\t=", Line { line: 12 }),
             ("cle\t=\n", "cle\t=\t=\n", Line { line: 12 }),
             ("cle\t=\n", "cle\t=\n\n", Line { line: 13 }),

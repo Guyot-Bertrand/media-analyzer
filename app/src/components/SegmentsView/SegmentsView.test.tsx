@@ -168,7 +168,7 @@ describe("LED d'un segment absent", () => {
   const led = (error: string, state: "error" | "warning" | "partial" | "ok") => segmentLed(seg(0, { state: "missing", error, led: state }));
   test("pas copié : jamais vert, et une faute que dit le moteur se voit", () => {
     covers("COPY.OPEN.01");
-    for (const error of ["not_copied", "not_copied_pending", "not_copied_not_media", "not_copied_unreadable", "not_copied_place"]) {
+    for (const error of ["not_copied", "not_copied_pending", "not_copied_not_media", "not_copied_unreadable", "not_copied_place", "not_copied_uncopiable"]) {
       expect(led(error, "partial")).toBe("info");
       expect(led(error, "ok")).toBe("info");
       expect(led(error, "error")).toBe("err");

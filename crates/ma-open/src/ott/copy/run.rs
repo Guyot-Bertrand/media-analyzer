@@ -171,7 +171,7 @@ impl From<DirError> for CopyError {
 }
 
 /// Ligne de la table pour une ressource absente.
-fn why(reason: &MissingReason) -> Why {
+pub(super) fn why(reason: &MissingReason) -> Why {
     match reason {
         MissingReason::Refused => Why::Net(NetErrorKind::Refused),
         MissingReason::TooLarge { .. } => Why::Net(NetErrorKind::TooLarge),
@@ -184,6 +184,7 @@ fn why(reason: &MissingReason) -> Why {
         | MissingReason::Uncopiable
         | MissingReason::Unwritable
         | MissingReason::Link { .. }
+        | MissingReason::Mount { .. }
         | MissingReason::Occupied { .. } => Why::Place,
     }
 }
@@ -193,9 +194,8 @@ fn misplaced(e: DirError) -> MissingReason {
     match e {
         DirError::Link { path, outside } => MissingReason::Link { path, outside },
         DirError::Occupied { path, .. } => MissingReason::Occupied { path },
-        DirError::Mount { .. } | DirError::Busy { .. } | DirError::Io(_) => {
-            MissingReason::Unwritable
-        }
+        DirError::Mount { path } => MissingReason::Mount { path },
+        DirError::Busy { .. } | DirError::Io(_) => MissingReason::Unwritable,
     }
 }
 
@@ -711,13 +711,19 @@ impl<'a> Shared<'a> {
             url: a.url.clone(),
             last: a.url.clone(),
         });
+        let uncopiable = plan.uncopiable.iter();
+        let uncopiable = uncopiable.map(|u| Entry::Uncopiable { url: u.clone() });
         let remote = plan.remote.iter().map(|u| Entry::Remote { url: u.clone() });
         Table {
             head: Head {
                 done: !ends.is_empty() || plan.items.is_empty(),
                 ..head.clone()
             },
-            entries: items.chain(absent).chain(remote).collect(),
+            entries: items
+                .chain(absent)
+                .chain(uncopiable)
+                .chain(remote)
+                .collect(),
         }
     }
 }
@@ -826,7 +832,7 @@ fn listed(dir: &CopyDir, plan: &CopyPlan) -> Result<Listed, CopyError> {
                 out.insert(local, None);
             }
             // La copie n'a pas de fichier là : s'il y en a un, il n'est pas d'elle.
-            Entry::Absent { .. } | Entry::Remote { .. } => {}
+            Entry::Absent { .. } | Entry::Uncopiable { .. } | Entry::Remote { .. } => {}
             // Après les manifestes, dont il cite le nom.
             Entry::Foreign { local } => {
                 out.remove(&local);
@@ -1050,6 +1056,7 @@ mod tests {
             ranged: false,
         };
         let plan = CopyPlan {
+            uncopiable: Vec::new(),
             format: ManifestKind::Hls,
             items: vec![item.clone()],
             pages: Vec::new(),
@@ -1092,5 +1099,25 @@ mod tests {
         f.write_all(b"#EXTM3U\n").unwrap();
         assert!(head_of(&f).is_err());
         assert_eq!(refused_body(&f), Some(MissingReason::Unwritable));
+    }
+
+    /// La raison d'un segment sans fichier nomme ce qui tient sa place.
+    #[ma_trace::covers("COPY.SAFE.01")]
+    #[test]
+    fn a_misplaced_segment_keeps_its_cause() {
+        let path = PathBuf::from("v1");
+        let mount = DirError::Mount { path: path.clone() };
+        assert_eq!(
+            misplaced(mount),
+            MissingReason::Mount { path: path.clone() }
+        );
+        let link = DirError::Link {
+            path: path.clone(),
+            outside: true,
+        };
+        let outside = true;
+        assert_eq!(misplaced(link), MissingReason::Link { path, outside });
+        let io = DirError::Io(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(misplaced(io), MissingReason::Unwritable);
     }
 }

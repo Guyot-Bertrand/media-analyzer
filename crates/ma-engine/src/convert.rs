@@ -224,6 +224,7 @@ pub(crate) fn net_name(kind: &NetErrorKind) -> (NetErrorName, Option<u16>) {
                 NotCopied::NotMedia => NetErrorName::NotCopiedNotMedia,
                 NotCopied::Unreadable => NetErrorName::NotCopiedUnreadable,
                 NotCopied::Place => NetErrorName::NotCopiedPlace,
+                NotCopied::Uncopiable => NetErrorName::NotCopiedUncopiable,
             },
             None,
         ),
@@ -258,6 +259,7 @@ pub(crate) fn net_short(kind: &NetErrorKind) -> String {
             NotCopied::NotMedia => "not_copied_not_media",
             NotCopied::Unreadable => "not_copied_unreadable",
             NotCopied::Place => "not_copied_place",
+            NotCopied::Uncopiable => "not_copied_uncopiable",
         }
         .into(),
         NetErrorKind::CopyAltered => "copy_altered".into(),

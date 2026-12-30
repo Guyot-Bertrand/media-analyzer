@@ -83,7 +83,7 @@ err-unsupported-encrypted = Variante chiffrée : images indexées et navigables
 err-unsupported-not-ott = Opération possible seulement sur un contenu OTT (manifeste HLS ou DASH).
 err-unsupported-not-mp4 = Opération possible seulement sur un fichier MP4 (ISO BMFF).
 err-unsupported-not-fragment = Un segment d'initialisation ne se désigne que pour un fragment ouvert seul.
-err-unsupported-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
+err-unsupported-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, impossible à copier, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
 err-init-incompatible = Segment d'initialisation refusé ; le fragment reste ouvert.
 err-download = Échec du téléchargement.
 err-manifest = Manifeste illisible.
@@ -1806,6 +1806,7 @@ err-net-not-copied-pending = Pas encore reçu, la copie locale a été interromp
 err-net-not-copied-not-media = Pas dans la copie locale, le serveur a donné un manifeste à la place d’un média : { $url }.
 err-net-not-copied-unreadable = Pas dans la copie locale, la playlist reçue est illisible : { $url }.
 err-net-not-copied-place = Pas dans la copie locale, son fichier n’a pas pu être écrit : { $url }.
+err-net-not-copied-uncopiable = Pas dans la copie locale, sa Representation ne peut pas être copiée : { $url }.
 err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
 
 ## Onglets Segments et Variantes (UI.SEG.TAB.01)
@@ -1861,6 +1862,7 @@ seg-error-not-copied-pending = pas encore reçu, copie interrompue
 seg-error-not-copied-not-media = pas copié : manifeste reçu à la place d’un média
 seg-error-not-copied-unreadable = pas copié : playlist reçue illisible
 seg-error-not-copied-place = pas copié : fichier impossible à écrire
+seg-error-not-copied-uncopiable = pas copié : Representation impossible à copier
 seg-error-copy-altered = fichier de la copie manquant, illisible ou changé
 seg-error-gap = déclaré par EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-clic ou Entrée : 1re image
@@ -2740,7 +2742,7 @@ download-missing-more = { $n ->
 }
 download-missing-list = Ressources absentes de la copie
 download-missing-refused = URI refusée ou non résoluble : { $uri }
-download-cause-refused = refusée (fichier local, hors du serveur ou non résoluble)
+download-cause-refused = refusée (fichier local, hors du serveur, trop longue ou non résoluble)
 download-cause-unreachable = injoignable
 download-cause-status = statut HTTP { $status }
 download-cause-too-large = trop grande (plus de { $limit })
@@ -2753,6 +2755,8 @@ download-cause-link = non écrit : « { $path } » est un lien symbolique { $
 }
 download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé ; supprimez-le ou choisissez une autre destination
 download-cause-unreadable = manifeste illisible
+download-cause-uncopiable = Representation impossible à copier : ses adresses ne se calculent pas, ou aucun MPD réécrit ne peut les désigner
+download-cause-mount = non écrit : « { $path } » est un autre disque, monté dans la copie
 download-close = Fermer
 download-close-tip = Fermer (Échap) ; la copie reste ouverte
 hls-copy-title = Copie locale HLS

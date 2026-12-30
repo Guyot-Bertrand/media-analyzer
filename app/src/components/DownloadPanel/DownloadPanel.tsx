@@ -56,6 +56,10 @@ function causeText(cause: MissingCause, t: (id: string, args?: Record<string, st
       return t("download-cause-occupied", { path: cause.path });
     case "unreadable":
       return t("download-cause-unreadable");
+    case "uncopiable":
+      return t("download-cause-uncopiable");
+    case "mount":
+      return t("download-cause-mount", { path: cause.path });
     default: {
       const unknown: never = cause;
       void unknown;

@@ -2081,3 +2081,19 @@ fn a_panicking_worker_fails_the_copy() {
     let out = again(&p, &folder, NO_LIMIT).expect("reprise");
     assert!(out.missing.is_empty(), "{:?}", out.missing);
 }
+
+/// Playlist redirigée vers une adresse trop longue pour la table : le serveur l'a donnée, elle n'est pas
+/// dite injoignable.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn a_final_address_too_long_is_refused_not_unreachable() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 1));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    std::fs::copy(fx.dir().join(fx.media(1)), fx.dir().join("loin.m3u8")).unwrap();
+    let far = server.url(&format!("loin.m3u8?j={}", "x".repeat(MAX_URI_BYTES)));
+    let media = server.url(&fx.media(1));
+    server.fault(media.path(), Fault::Redirect(far.to_string()));
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let missing: Vec<_> = p.missing.iter().map(|m| (&m.url, &m.reason)).collect();
+    assert_eq!(missing, [(&media, &MissingReason::Refused)]);
+}

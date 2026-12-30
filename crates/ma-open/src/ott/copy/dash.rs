@@ -11,7 +11,7 @@
 //! - **Direct** : les segments listés, ou ceux de la fenêtre à l'heure de la copie ([`CopyPlan::at`]).
 //! - **Representation non copiable** : adressage incalculable, modèle qui n'est pas en `http(s)`, ou que
 //!   le MPD réécrit ne désignerait pas ([`uris::Uncopiable`]). Rien n'en est copié, et elle est dite
-//!   absente avec sa raison. Une entrée refusée d'une liste ne coûte qu'elle-même.
+//!   absente avec sa raison, que la table garde ([`CopyPlan::uncopiable`]). Une entrée refusée d'une liste ne coûte qu'elle-même.
 
 use super::names::{Group, LocalName, Media, Names, Role};
 use super::table::{TableChoice, Why};
@@ -197,7 +197,7 @@ pub fn plan_dash_sized(
         } else if chosen {
             // Adressage incalculable : dit à l'ouverture.
             let at = ma_dash::resolve_base(&model, rep, &base);
-            b.missing.push(at, MissingReason::Refused);
+            b.missing.push(at, MissingReason::Uncopiable);
             fates.insert(rep, uris::RepFate::Refused);
         }
         reps.push(CopyRep {
@@ -235,12 +235,15 @@ pub fn plan_dash_sized(
         b.keep_remote(out.kept, &mut HashSet::new());
         pages.push(page.rewritten(out.text));
     }
-    if fates.values().any(|f| *f == uris::RepFate::Refused) {
-        only_copied(&mut b, &served, &mut sg, &fates, &mut ticker, mpd)?;
-    }
+    let uncopiable = if fates.values().any(|f| *f == uris::RepFate::Refused) {
+        only_copied(&mut b, &served, &mut sg, &fates, &mut ticker, mpd)?
+    } else {
+        Vec::new()
+    };
     Ok(CopyPlan {
         format: ManifestKind::Dash,
         absent: b.absents(),
+        uncopiable,
         items: b.items,
         pages,
         choice: TableChoice::Dash(choice.clone()),
@@ -271,10 +274,11 @@ fn group(kind: ContentKind) -> Group {
 /// Raison, dite à l'utilisateur, d'une Representation que le MPD réécrit ne peut pas désigner.
 fn not_copied(why: &uris::Uncopiable) -> MissingReason {
     match why {
-        uris::Uncopiable::Addressing(_) | uris::Uncopiable::Init | uris::Uncopiable::Segment(_) => {
-            MissingReason::Refused
-        }
-        uris::Uncopiable::InitElsewhere | uris::Uncopiable::Unfaithful => MissingReason::Uncopiable,
+        // Une adresse irrésoluble.
+        uris::Uncopiable::Init | uris::Uncopiable::Segment(_) => MissingReason::Refused,
+        uris::Uncopiable::Addressing(_)
+        | uris::Uncopiable::InitElsewhere
+        | uris::Uncopiable::Unfaithful => MissingReason::Uncopiable,
     }
 }
 
@@ -348,7 +352,7 @@ fn named_all(
     Ok(whole)
 }
 
-/// Retire du plan ce que seules des Representations non copiables demandaient.
+/// Retire du plan ce que seules des Representations non copiables demandaient, et en rend les adresses.
 fn only_copied(
     b: &mut Builder,
     served: &Segments<'_>,
@@ -356,7 +360,7 @@ fn only_copied(
     fates: &HashMap<RepRef, uris::RepFate>,
     ticker: &mut Ticker<'_>,
     on: &Url,
-) -> Result<(), CopyError> {
+) -> Result<Vec<Url>, CopyError> {
     let mut used: HashSet<LocalName> = HashSet::new();
     for (rep, fate) in fates {
         let uris::RepFate::Local { folder, media } = fate else {
@@ -375,9 +379,12 @@ fn only_copied(
             used.extend(name);
         }
     }
-    b.items.retain(|i| used.contains(&i.name));
+    let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut b.items)
+        .into_iter()
+        .partition(|i| used.contains(&i.name));
+    b.items = kept;
     b.at.retain(|name, _| used.contains(name));
-    Ok(())
+    Ok(dropped.into_iter().map(|i| i.url).collect())
 }
 
 fn unreadable(mpd: &Url, e: &DashError) -> CopyError {

@@ -87,7 +87,7 @@ store-workspace-busy = L'espace de travail ne peut pas être vidé tant qu'un co
 open-empty = Le fichier est vide : aucun contenu à analyser.
 open-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
 open-not-found = Fichier introuvable : il a peut-être été déplacé ou supprimé.
-open-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
+open-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, impossible à copier, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
 open-copy-table = Copie locale refusée : sa table « correspondance.txt » { $fault ->
     [version] vient d'une autre version de media-analyzer
     [too_large] dépasse la taille admise
@@ -123,6 +123,7 @@ ott-segment-lost = Segment { $number } absent : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
         [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }. L'indexation reprend au segment suivant, marqué discontinu.
@@ -155,6 +156,7 @@ hls-playlist-unreachable = Playlist média injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
         [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
@@ -178,6 +180,7 @@ hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
         [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
@@ -194,6 +197,7 @@ hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $er
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
         [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
@@ -451,7 +455,7 @@ api-unsupported-encrypted = Variante chiffrée : ses images sont indexées et n
 api-unsupported-not-ott = Requête réservée aux manifestes : le contenu ouvert n’en est pas un, ou aucune variante n’est ouverte.
 api-unsupported-not-mp4 = Requête réservée aux fichiers MP4 (ISO BMFF) : le contenu ouvert n’en est pas un.
 api-unsupported-not-fragment = Un segment d’initialisation ne se désigne que pour un fragment ouvert seul.
-api-unsupported-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
+api-unsupported-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, impossible à copier, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
 api-settings-changed = Les réglages ont changé depuis leur lecture : rien n'a été écrit, relire puis réessayer.
 api-internal = Erreur interne du moteur.
 api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
@@ -704,6 +708,7 @@ net-not-copied = { $why ->
     [not_media] Pas dans la copie locale, le serveur a donné un manifeste à la place d'un média : { $url }
     [unreadable] Pas dans la copie locale, la playlist reçue est illisible : { $url }
     [place] Pas dans la copie locale, son fichier n'a pas pu être écrit : { $url }
+    [uncopiable] Pas dans la copie locale, sa Representation ne peut pas être copiée : { $url }
    *[unlisted] Pas dans la copie locale : { $url }
 }. Rien n'a été demandé au serveur.
 net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
@@ -1072,6 +1077,7 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
         [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
@@ -1094,6 +1100,7 @@ dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
         [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
@@ -1110,6 +1117,7 @@ dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
         [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
@@ -1215,6 +1223,7 @@ vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
     [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
     [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
     [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+    [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
     [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
    *[unreachable] serveur injoignable
 }.{ $advice ->

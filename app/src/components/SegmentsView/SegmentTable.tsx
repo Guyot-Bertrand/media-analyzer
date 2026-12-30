@@ -95,6 +95,8 @@ export function useMissingReason(): (error: string | null) => string {
         return t("seg-error-not-copied-unreadable");
       case "not_copied_place":
         return t("seg-error-not-copied-place");
+      case "not_copied_uncopiable":
+        return t("seg-error-not-copied-uncopiable");
       case "copy_altered":
         return t("seg-error-copy-altered");
       case "gap":

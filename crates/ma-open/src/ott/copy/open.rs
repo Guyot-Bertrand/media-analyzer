@@ -219,6 +219,7 @@ impl LocalCopy {
             Entry::Copied { url, .. }
             | Entry::Absent { url, .. }
             | Entry::Remote { url }
+            | Entry::Uncopiable { url }
             | Entry::Expected { url, .. } => Some((url, Row::Entry(i))),
             Entry::Foreign { .. } => None,
         });
@@ -253,6 +254,7 @@ impl LocalCopy {
                 }
                 Entry::Absent { why, .. } => State::Absent(why),
                 Entry::Remote { .. } => State::Remote,
+                Entry::Uncopiable { .. } => State::NotCopied(NotCopied::Uncopiable),
                 // Sans adresse : jamais trouvée par elle.
                 Entry::Foreign { .. } => State::NotCopied(NotCopied::Unlisted),
                 Entry::Expected { local, .. } => match self.dir.read(local) {
@@ -344,7 +346,10 @@ impl LocalCopy {
             Row::Manifest(i) => &self.head.manifests[i].original,
             Row::Entry(i) => match &self.entries[i] {
                 Entry::Copied { local, .. } | Entry::Expected { local, .. } => local,
-                Entry::Absent { .. } | Entry::Foreign { .. } | Entry::Remote { .. } => return None,
+                Entry::Absent { .. }
+                | Entry::Uncopiable { .. }
+                | Entry::Foreign { .. }
+                | Entry::Remote { .. } => return None,
             },
         };
         Some(self.dir.shown().join(name.as_str()))

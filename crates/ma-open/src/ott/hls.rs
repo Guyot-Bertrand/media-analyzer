@@ -935,6 +935,7 @@ fn not_copied_code(why: NotCopied) -> &'static str {
         NotCopied::NotMedia => "not-copied-not-media",
         NotCopied::Unreadable => "not-copied-unreadable",
         NotCopied::Place => "not-copied-place",
+        NotCopied::Uncopiable => "not-copied-uncopiable",
     }
 }
 

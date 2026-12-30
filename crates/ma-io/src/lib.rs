@@ -85,6 +85,8 @@ pub enum NotCopied {
     Unreadable,
     /// Son fichier n'a pas pu être écrit.
     Place,
+    /// Sa Representation ne se copie pas : le MPD réécrit ne pourrait pas la désigner.
+    Uncopiable,
 }
 
 /// Genre d'échec d'une requête réseau ([`IoError::Net`]).

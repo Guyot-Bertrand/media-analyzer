@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use ma_io::NotCopied;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::dir::CopyDir;
 use ma_open::ott::copy::names::{CopyDate, CopyName, LocalName, Names};
-use ma_open::ott::copy::open::{Found, find};
+use ma_open::ott::copy::open::{Found, State, find};
 use ma_open::ott::copy::table::{Entry, Read, TABLE, Table, Why, read};
 use ma_open::ott::copy::{
     CopyChoice, CopyError, CopyOutcome, CopyPlan, CopyTarget, DashCopyChoice, LocationCause,
@@ -130,6 +131,7 @@ fn entry<'t>(t: &'t Table, url: &Url) -> &'t Entry {
         let (Entry::Copied { url: u, .. }
         | Entry::Absent { url: u, .. }
         | Entry::Expected { url: u, .. }
+        | Entry::Uncopiable { url: u }
         | Entry::Remote { url: u }) = e
         else {
             return false;
@@ -747,5 +749,45 @@ fn a_written_copy_is_found_by_its_table() {
     for file in ["master.m3u8", "v2/index.m3u8", "origine/v1-index.m3u8"] {
         let path: PathBuf = out.folder.join(file);
         assert!(matches!(find(&path), Ok(Found::Copy(_))), "{file}");
+    }
+}
+
+/// Une Representation que le MPD réécrit ne pourrait pas désigner (init rangé avec une autre) : sa vraie
+/// cause au bilan, et dans la table, que la réouverture relit.
+#[covers("COPY.TABLE.01")]
+#[covers("COPY.OPEN.01")]
+#[test]
+fn an_uncopiable_representation_says_so() {
+    let init = "<Initialization sourceURL=\"i.mp4\"/>";
+    let mpd = format!(
+        "<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" \
+         mediaPresentationDuration=\"PT2S\" minBufferTime=\"PT1S\" \
+         profiles=\"urn:mpeg:dash:profile:full:2011\">\n<Period>\n\
+         <AdaptationSet mimeType=\"video/mp4\">\n\
+         <Representation id=\"a\" bandwidth=\"1000\" codecs=\"avc1.42c01e\">\
+         <SegmentList duration=\"2\">{init}<SegmentURL media=\"1.m4s\"/></SegmentList></Representation>\n\
+         <Representation id=\"b\" bandwidth=\"2000\" codecs=\"avc1.42c01e\">\
+         <BaseURL>f1.mp4</BaseURL><SegmentBase>{init}</SegmentBase></Representation>\n\
+         </AdaptationSet>\n</Period>\n</MPD>\n"
+    );
+    let (server, _dir) = serve(&[
+        ("m.mpd", mpd.as_bytes()),
+        ("i.mp4", b"init"),
+        ("1.m4s", b"segment"),
+        ("f1.mp4", b"fichier"),
+    ]);
+    let dest = tempfile::tempdir().unwrap();
+    let out = run(&plan_mpd(&server.url("m.mpd")), dest.path());
+    let file = server.url("f1.mp4");
+    let missing: Vec<_> = out.missing.iter().map(|m| (&m.url, &m.reason)).collect();
+    assert_eq!(missing, [(&file, &MissingReason::Uncopiable)]);
+    let Ok(Found::Copy(copy)) = find(&out.manifest) else {
+        panic!("copie attendue");
+    };
+    assert_eq!(copy.state(&file), State::NotCopied(NotCopied::Uncopiable));
+    // L'init partagé est à la première.
+    for kept in ["i.mp4", "1.m4s"] {
+        let state = copy.state(&server.url(kept));
+        assert!(matches!(state, State::Local(..)), "{kept} : {state:?}");
     }
 }

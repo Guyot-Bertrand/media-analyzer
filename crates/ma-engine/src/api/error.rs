@@ -336,6 +336,7 @@ impl NetFailure {
             NetErrorName::NotCopiedNotMedia => not_copied(NotCopied::NotMedia),
             NetErrorName::NotCopiedUnreadable => not_copied(NotCopied::Unreadable),
             NetErrorName::NotCopiedPlace => not_copied(NotCopied::Place),
+            NetErrorName::NotCopiedUncopiable => not_copied(NotCopied::Uncopiable),
             NetErrorName::CopyAltered => (ma_net::messages::NET_COPY_ALTERED, vec![url]),
         };
         MsgRef::with(def, params)

@@ -768,8 +768,8 @@ fn no_escape_from_destination() {
                     "media=\"$RepresentationID$/s.m4s\"",
                 ),
             ],
-            // Adresse incalculable.
-            MissingReason::Refused,
+            // Adresses incalculables.
+            MissingReason::Uncopiable,
         ),
         (
             vec![replace(
@@ -796,7 +796,7 @@ fn no_escape_from_destination() {
         let addresses = text.replace("id=\"..\"", "");
         assert!(!addresses.contains("file:/"), "{text}");
         assert!(!addresses.contains(".."), "{text}");
-        let refused = reason == MissingReason::Refused;
+        let refused = matches!(reason, MissingReason::Refused | MissingReason::Uncopiable);
         assert_eq!(text.contains(REFUSED_URI), refused, "{what}\n{text}");
         let inside = format!("dest/{}/", out.folder.file_name().unwrap().display());
         let all = walk(around.path());

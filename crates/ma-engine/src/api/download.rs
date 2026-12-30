@@ -256,4 +256,9 @@ pub enum MissingCause {
     Occupied { path: String },
     /// Manifeste illisible : playlist choisie (pas une playlist média HLS), ou MPD.
     Unreadable,
+    /// Representation non copiée : ses adresses ne se calculent pas, ou le MPD réécrit ne pourrait pas
+    /// désigner ses fichiers. Ajout de M8g.
+    Uncopiable,
+    /// Non écrite : `path`, dans la copie, est un autre système de fichiers, monté là. Ajout de M8g.
+    Mount { path: String },
 }
