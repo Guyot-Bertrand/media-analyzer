@@ -1140,12 +1140,6 @@ mod tests {
             expected,
             good_table().entries[0].clone(),
             Entry::Remote { url: long },
-            Entry::Copied {
-                local: name(TABLE),
-                len: 0,
-                url: u("http://exemple.invalid/x"),
-                last: u("http://exemple.invalid/x"),
-            },
         ] {
             let mut t = good_table();
             t.entries.push(entry);

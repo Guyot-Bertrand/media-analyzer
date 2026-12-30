@@ -2,10 +2,13 @@
 //! extension comprise ; seul l'hôte, assaini, entre dans le nom du dossier. Alphabet : `a`–`z`,
 //! `0`–`9`, `-`, `_`, `.`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use ma_dash::{DateTime, format_datetime, parse_datetime};
 use url::Url;
+
+use super::table::TABLE;
 
 /// Longueur maximale d'un segment d'un [`LocalName`], en octets.
 const MAX_SEGMENT: usize = 64;
@@ -24,13 +27,16 @@ fn segment(s: &str, max: usize) -> bool {
 }
 
 /// Chemin relatif sous la copie : un ou deux segments de l'alphabet, 64 octets au plus chacun,
-/// ni « . » ni « .. », aucun point en tête.
+/// ni « . » ni « .. », aucun point en tête ; jamais le nom de la table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LocalName(String);
 
 impl LocalName {
     #[must_use]
     pub fn parse(s: &str) -> Option<LocalName> {
+        if s == TABLE {
+            return None;
+        }
         let mut parts = s.split('/');
         let ok = |p: &str| segment(p, MAX_SEGMENT);
         let fits = parts.next().is_some_and(ok) && parts.next().is_none_or(ok);
@@ -219,16 +225,20 @@ impl Media {
             let footer = if flags & 0x10 != 0 { 10 } else { 0 };
             return b.get(10 + size + footer..).and_then(Media::of_frame);
         }
-        // TS de 188 octets, ou de 192 (M2TS) : la synchronisation se répète.
+        // TS de 188 octets, ou de 192 (M2TS) : un paquet entier au moins, et la synchronisation se
+        // répète. Une tête courte en « G » n'en est pas une.
         let synced = |first: usize, step: usize| {
-            b.get(first) == Some(&0x47)
+            b.len() >= step
+                && b.get(first) == Some(&0x47)
                 && (1..3).all(|i| b.get(first + i * step).is_none_or(|&x| x == 0x47))
         };
         if synced(0, 188) || synced(4, 192) {
             return Some(Media::Ts);
         }
         match b.get(4..8) {
-            Some(b"moof" | b"styp" | b"sidx" | b"emsg" | b"prft") => return Some(Media::Segment),
+            Some(b"moof" | b"styp" | b"sidx" | b"emsg" | b"prft" | b"mdat" | b"free" | b"skip") => {
+                return Some(Media::Segment);
+            }
             Some(b"ftyp" | b"moov") => return Some(Media::Mp4),
             _ => {}
         }
@@ -238,7 +248,7 @@ impl Media {
         } else if text.starts_with(b"<")
             && text
                 .windows(4)
-                .any(|w| matches!(w, [b'<', b't', b't', b' ' | b'>' | b':']))
+                .any(|w| matches!(w, [b'<', b't', b't', x] if x.is_ascii_whitespace() || b">:/".contains(x)))
         {
             Some(Media::Ttml)
         } else if b.starts_with(b"\x1a\x45\xdf\xa3") {
@@ -334,17 +344,12 @@ fn key(url: &Url) -> String {
 pub struct Names {
     /// Premier nom de chaque adresse.
     first: HashMap<String, LocalName>,
-    /// Nom de chaque adresse dans un dossier, pour les rôles d'un modèle DASH.
-    in_folder: HashMap<(String, String), LocalName>,
-    taken: HashSet<LocalName>,
-    folders: HashSet<String>,
+    /// Adresse de chaque nom donné : jamais deux adresses sous un même fichier.
+    owner: HashMap<LocalName, String>,
+    /// Rangs de dossier donnés, chacun avec un rang suivant à essayer.
+    folders: HashMap<(char, u64), u64>,
     /// Prochain rang à essayer, par dossier et famille de noms.
     next: HashMap<String, u64>,
-}
-
-/// Dossier d'un nom, vide à la racine.
-fn folder_of(name: &LocalName) -> &str {
-    name.0.split_once('/').map_or("", |(folder, _)| folder)
 }
 
 impl Names {
@@ -357,11 +362,7 @@ impl Names {
         let mut names = Names::new();
         for (url, name) in entries {
             let url = key(&url);
-            names
-                .in_folder
-                .entry((folder_of(&name).to_owned(), url.clone()))
-                .or_insert_with(|| name.clone());
-            names.taken.insert(name.clone());
+            names.owner.insert(name.clone(), url.clone());
             names.first.entry(url).or_insert(name);
         }
         names
@@ -369,57 +370,71 @@ impl Names {
 
     /// Dossier du groupe au rang `rank` (« v1 ») ; déjà donné : le rang libre suivant. Les dossiers
     /// d'une table ne sont pas « donnés » : élargir un choix retrouve les mêmes.
+    ///
+    /// L'appelant réserve donc les dossiers de **toutes** les playlists et de tous les modèles, dans
+    /// l'ordre du manifeste, choisis ou non : sinon un autre choix décalerait les suivants.
     pub fn folder(&mut self, group: Group, rank: u32) -> String {
-        let mut rank = u64::from(rank);
-        loop {
-            let folder = format!("{}{rank}", group.letter());
-            if self.folders.insert(folder.clone()) {
-                return folder;
-            }
-            rank += 1;
+        let letter = group.letter();
+        let mut free = u64::from(rank);
+        let mut passed = Vec::new();
+        while let Some(&next) = self.folders.get(&(letter, free)) {
+            passed.push(free);
+            free = next;
         }
+        // Chemin raccourci : un rang redemandé ne reparcourt pas les dossiers donnés.
+        for p in passed {
+            self.folders.insert((letter, p), free);
+        }
+        self.folders.insert((letter, free), free + 1);
+        format!("{letter}{free}")
     }
 
-    /// Nom de `url`, à ranger dans `folder` (vide : la racine). Une adresse garde son premier nom ;
-    /// seuls [`Role::Numbered`] et [`Role::Timed`] en donnent un par dossier.
-    pub fn name(&mut self, folder: &str, role: Role, media: Media, url: &Url) -> LocalName {
+    /// Nom de `url`, à ranger dans `folder` (vide : la racine ; sinon un nom de [`Names::folder`]).
+    ///
+    /// [`Role::Init`], [`Role::Segment`] et [`Role::Whole`] : une adresse garde son premier nom.
+    /// [`Role::Numbered`] et [`Role::Timed`] : le nom est celui que le modèle réécrit désigne, à la
+    /// lettre ; une adresse en a un par numéro. `None` si ce nom est tenu par une autre adresse :
+    /// le modèle ne peut pas désigner ce fichier. Les autres rôles rendent toujours un nom.
+    pub fn name(&mut self, folder: &str, role: Role, media: Media, url: &Url) -> Option<LocalName> {
+        debug_assert!(folder.is_empty() || segment(folder, MAX_SEGMENT));
         let url = key(url);
-        let by_model = matches!(role, Role::Numbered(_) | Role::Timed(_));
-        let known = if by_model {
-            self.in_folder.get(&(folder.to_owned(), url.clone()))
-        } else {
-            self.first.get(&url)
-        };
-        if let Some(name) = known {
-            return name.clone();
-        }
-        let name = self.fresh(folder, role, media);
-        self.in_folder
-            .insert((folder.to_owned(), url.clone()), name.clone());
-        self.first.entry(url).or_insert_with(|| name.clone());
-        name
-    }
-
-    /// Nom libre du rôle. Un nom de modèle déjà pris par une autre adresse reçoit « -2 »… : jamais
-    /// deux adresses sous un même fichier.
-    fn fresh(&mut self, folder: &str, role: Role, media: Media) -> LocalName {
         let dir = if folder.is_empty() {
             String::new()
         } else {
             format!("{folder}/")
         };
-        // Début du nom ; un init est toujours `.mp4`.
-        let stem = match role {
-            Role::Init => "init".to_owned(),
-            Role::Segment => "seg".to_owned(),
-            Role::Numbered(n) => format!("seg-{n:05}"),
-            Role::Timed(t) => format!("seg-{t}"),
-            Role::Whole => "media".to_owned(),
+        let name = match role {
+            Role::Numbered(n) => self.exact(format!("{dir}seg-{n:05}.{}", media.ext()), &url)?,
+            Role::Timed(t) => self.exact(format!("{dir}seg-{t}.{}", media.ext()), &url)?,
+            _ => match self.first.get(&url) {
+                Some(name) => return Some(name.clone()),
+                None => self.fresh(&dir, role, media, &url),
+            },
         };
-        let ext = if role == Role::Init {
-            Media::Mp4.ext()
-        } else {
-            media.ext()
+        self.first.entry(url).or_insert_with(|| name.clone());
+        Some(name)
+    }
+
+    /// Le nom `name`, s'il est libre ou déjà à `url`.
+    fn exact(&mut self, name: String, url: &str) -> Option<LocalName> {
+        let name = LocalName(name);
+        let owner = self
+            .owner
+            .entry(name.clone())
+            .or_insert_with(|| url.to_owned());
+        (owner == url).then_some(name)
+    }
+
+    /// Nom libre d'un init, d'un segment dans l'ordre d'arrivée ou d'un fichier entier.
+    fn fresh(&mut self, dir: &str, role: Role, media: Media, url: &str) -> LocalName {
+        let (stem, ext) = match role {
+            // Un init suit le contenu en WebM et en TS, sinon c'est un MP4.
+            Role::Init => match media {
+                Media::WebM | Media::Ts => ("init", media.ext()),
+                _ => ("init", Media::Mp4.ext()),
+            },
+            Role::Segment => ("seg", media.ext()),
+            _ => ("media", media.ext()),
         };
         let next = self.next.entry(format!("{dir}{stem}.{ext}")).or_insert(1);
         loop {
@@ -431,7 +446,8 @@ impl Names {
                 _ => format!("{stem}-{i}.{ext}"),
             };
             let name = LocalName(format!("{dir}{file}"));
-            if self.taken.insert(name.clone()) {
+            if let Entry::Vacant(free) = self.owner.entry(name.clone()) {
+                free.insert(url.to_owned());
                 return name;
             }
         }
@@ -539,6 +555,10 @@ mod tests {
             assert!(LocalName::parse(bad).is_none(), "{bad:?}");
         }
         assert!(LocalName::parse(&"a".repeat(65)).is_none());
+        // Le nom de la table lui-même ; son original sous « origine/ » n'en est pas un.
+        assert!(LocalName::parse("correspondance.txt").is_none());
+        name("origine/correspondance.txt");
+        name("origine/master.m3u8");
         let two = format!("{0}/{0}", "a".repeat(64));
         assert_eq!(name(&two).as_str(), two);
     }
@@ -587,7 +607,10 @@ mod tests {
     fn names_by_role() {
         let mut n = Names::new();
         let mut at = |folder: &str, role, media, url: &str| {
-            n.name(folder, role, media, &u(url)).as_str().to_owned()
+            n.name(folder, role, media, &u(url))
+                .unwrap()
+                .as_str()
+                .to_owned()
         };
         let h = "http://h.invalid/";
         let url = |p: &str| format!("{h}{p}");
@@ -631,7 +654,8 @@ mod tests {
     #[covers("COPY.NAME.01")]
     fn same_url_same_name() {
         let mut n = Names::new();
-        let mut at = |folder: &str, role, url: &str| n.name(folder, role, Media::Ts, &u(url));
+        let mut at =
+            |folder: &str, role, url: &str| n.name(folder, role, Media::Ts, &u(url)).unwrap();
         let first = at("v1", Role::Segment, "http://h.invalid/s.ts");
         assert_eq!(at("v1", Role::Segment, "http://h.invalid/s.ts"), first);
         // Autre dossier, autre rôle, fragment : la ressource garde son premier nom.
@@ -655,7 +679,7 @@ mod tests {
         let entries = [
             (u("http://h.invalid/a#f"), name("v1/seg-00001.ts")),
             (u("http://h.invalid/b"), name("v1/seg-00003.ts")),
-            (u("http://h.invalid/i"), name("v1/init.mp4")),
+            (u("http://h.invalid/i"), name("v1/init.ts")),
             (u("http://h.invalid/n"), name("v2/seg-00007.ts")),
             // Même adresse sous deux dossiers (deux modèles).
             (u("http://h.invalid/n"), name("v3/seg-00001.ts")),
@@ -664,18 +688,40 @@ mod tests {
         // Un dossier amorcé reste celui de son groupe et de son rang : élargir ne renomme rien.
         assert_eq!(n.folder(Group::Video, 1), "v1");
         let mut at = |folder: &str, role, url: &str| {
-            n.name(folder, role, Media::Ts, &u(url)).as_str().to_owned()
+            n.name(folder, role, Media::Ts, &u(url))
+                .map(|name| name.as_str().to_owned())
         };
         let h = |p: &str| format!("http://h.invalid/{p}");
-        assert_eq!(at("v1", Role::Segment, &h("a")), "v1/seg-00001.ts");
-        assert_eq!(at("v1", Role::Segment, &h("b")), "v1/seg-00003.ts");
-        assert_eq!(at("v2", Role::Numbered(7), &h("n")), "v2/seg-00007.ts");
-        assert_eq!(at("v3", Role::Numbered(1), &h("n")), "v3/seg-00001.ts");
+        assert_eq!(
+            at("v1", Role::Segment, &h("a")).as_deref(),
+            Some("v1/seg-00001.ts")
+        );
+        assert_eq!(
+            at("v1", Role::Segment, &h("b")).as_deref(),
+            Some("v1/seg-00003.ts")
+        );
+        assert_eq!(
+            at("v2", Role::Numbered(7), &h("n")).as_deref(),
+            Some("v2/seg-00007.ts")
+        );
+        assert_eq!(
+            at("v3", Role::Numbered(1), &h("n")).as_deref(),
+            Some("v3/seg-00001.ts")
+        );
         // Les nouvelles adresses ne prennent aucun nom amorcé.
-        assert_eq!(at("v1", Role::Segment, &h("c")), "v1/seg-00002.ts");
-        assert_eq!(at("v1", Role::Segment, &h("d")), "v1/seg-00004.ts");
-        assert_eq!(at("v1", Role::Init, &h("j")), "v1/init-2.mp4");
-        assert_eq!(at("v2", Role::Numbered(7), &h("o")), "v2/seg-00007-2.ts");
+        assert_eq!(
+            at("v1", Role::Segment, &h("c")).as_deref(),
+            Some("v1/seg-00002.ts")
+        );
+        assert_eq!(
+            at("v1", Role::Segment, &h("d")).as_deref(),
+            Some("v1/seg-00004.ts")
+        );
+        assert_eq!(
+            at("v1", Role::Init, &h("j")).as_deref(),
+            Some("v1/init-2.ts")
+        );
+        assert_eq!(at("v2", Role::Numbered(7), &h("o")), None);
     }
 
     #[test]
@@ -685,10 +731,81 @@ mod tests {
         let mut n = Names::new();
         for (number, want) in [(7, "seg-00007.ts"), (1_234_567, "seg-1234567.ts")] {
             let url = u(&format!("http://h.invalid/{number}"));
-            let got = n.name("v1", Role::Numbered(number), Media::Ts, &url);
+            let got = n
+                .name("v1", Role::Numbered(number), Media::Ts, &url)
+                .unwrap();
             assert_eq!(got.as_str(), format!("v1/{want}"));
             assert_eq!(template.expand("r", number, 0, 0).as_deref(), Some(want));
         }
+    }
+
+    #[test]
+    #[covers("COPY.NAME.01")]
+    fn model_names_follow_the_number_even_on_one_url() {
+        let mut n = Names::new();
+        // `$Number$/../seg.m4s`, `video.mp4#$Number$` : une seule adresse, un nom par numéro.
+        let url = u("http://h.invalid/video.mp4");
+        let init = n.name("v1", Role::Init, Media::Segment, &url).unwrap();
+        assert_eq!(init.as_str(), "v1/init.mp4");
+        for (number, want) in [(1, "v1/seg-00001.m4s"), (2, "v1/seg-00002.m4s")] {
+            let mut at = url.clone();
+            at.set_fragment(Some(&number.to_string()));
+            let got = n.name("v1", Role::Numbered(number), Media::Segment, &at);
+            assert_eq!(got.unwrap().as_str(), want);
+        }
+        let t = n.name("v1", Role::Timed(9), Media::Segment, &url).unwrap();
+        assert_eq!(t.as_str(), "v1/seg-9.m4s");
+        assert_eq!(n.name("v1", Role::Init, Media::Segment, &url), Some(init));
+    }
+
+    #[test]
+    #[covers("COPY.NAME.01")]
+    fn model_name_held_by_another_url_is_told() {
+        let mut n = Names::new();
+        let a = u("http://h.invalid/a");
+        let b = u("http://h.invalid/b");
+        let first = n.name("v1", Role::Numbered(1), Media::Ts, &a);
+        assert_eq!(n.name("v1", Role::Numbered(1), Media::Ts, &b), None);
+        assert_eq!(n.name("v1", Role::Numbered(1), Media::Ts, &a), first);
+        // Tenu par un nom d'arrivée : de même.
+        let c = u("http://h.invalid/c");
+        let arrival = n.name("v2", Role::Segment, Media::Ts, &a);
+        assert_eq!(arrival, first);
+        let arrival = n.name("v2", Role::Segment, Media::Ts, &c).unwrap();
+        assert_eq!(arrival.as_str(), "v2/seg-00001.ts");
+        assert_eq!(n.name("v2", Role::Numbered(1), Media::Ts, &b), None);
+    }
+
+    #[test]
+    #[covers("COPY.NAME.01")]
+    fn init_extension_follows_the_content() {
+        let mut n = Names::new();
+        for (i, (media, want)) in [
+            (Media::WebM, "v1/init.webm"),
+            (Media::Ts, "v1/init.ts"),
+            (Media::Segment, "v1/init.mp4"),
+            (Media::Mp4, "v1/init-2.mp4"),
+            (Media::Other, "v1/init-3.mp4"),
+            (Media::WebM, "v1/init-2.webm"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let url = u(&format!("http://h.invalid/{i}"));
+            let got = n.name("v1", Role::Init, media, &url).unwrap();
+            assert_eq!(got.as_str(), want);
+        }
+    }
+
+    #[test]
+    #[covers("COPY.NAME.01")]
+    fn repeated_rank_stays_linear() {
+        let mut n = Names::new();
+        for rank in 1..=100_000 {
+            assert_eq!(n.folder(Group::Video, 1), format!("v{rank}"));
+        }
+        assert_eq!(n.folder(Group::Video, 2), "v100001");
+        assert_eq!(n.folder(Group::Audio, 2), "a2");
     }
 
     /// Générateur à graine (`SplitMix64`).
@@ -719,13 +836,6 @@ mod tests {
             "ZZ",
             ":",
         ];
-        const ROLES: [Role; 5] = [
-            Role::Init,
-            Role::Segment,
-            Role::Numbered(1),
-            Role::Timed(1),
-            Role::Whole,
-        ];
         let seed = 0x4d38_6700_u64;
         let mut s = seed;
         let mut n = Names::new();
@@ -745,7 +855,20 @@ mod tests {
             url.query_pairs_mut().append_pair("i", &i.to_string());
             urls.insert(url.clone());
             let media = Media::of_url(&url).unwrap_or(Media::Other);
-            let got = n.name(&folder, ROLES[draw(&mut s, ROLES.len())], media, &url);
+            let number = u64::try_from(i).unwrap();
+            let role = [
+                Role::Init,
+                Role::Segment,
+                Role::Numbered(number),
+                Role::Timed(number),
+                Role::Whole,
+            ][draw(&mut s, 5)];
+            // Un nom de modèle peut être tenu par un « seg-n » d'arrivée : l'appelant le sait.
+            let Some(got) = n.name(&folder, role, media, &url) else {
+                assert!(matches!(role, Role::Numbered(_)), "graine {seed}");
+                urls.remove(&url);
+                continue;
+            };
             assert_eq!(
                 LocalName::parse(got.as_str()),
                 Some(got.clone()),
@@ -814,8 +937,23 @@ mod tests {
         for (head, want) in cases {
             assert_eq!(Media::of_head(&head), Some(want), "{head:02x?}");
         }
+        for space in [" ", "\t", "\n", "\r"] {
+            let head = format!("<tt{space}xmlns=\"x\">");
+            assert_eq!(
+                Media::of_head(head.as_bytes()),
+                Some(Media::Ttml),
+                "{space:?}"
+            );
+        }
+        for kind in [b"free", b"skip", b"mdat"] {
+            assert_eq!(Media::of_head(&mp4(kind)), Some(Media::Segment));
+        }
+        assert_eq!(Media::of_head(&ts[..188]), Some(Media::Ts));
         ts[188] = 0;
         for head in [
+            b"G".to_vec(),
+            b"GIF89a".to_vec(),
+            [b"\0\0\0\0G".as_slice(), &[0; 8]].concat(),
             ts,
             Vec::new(),
             vec![0xff],
