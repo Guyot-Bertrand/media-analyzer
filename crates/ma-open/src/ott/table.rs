@@ -11,6 +11,7 @@
 //! illisibles). Les inits ont leurs propres clés dans le cache ([`Piece::key`]).
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,6 +20,8 @@ use ma_hls::ByteRange;
 use ma_io::NetErrorKind;
 use ma_store::SegCache;
 use url::Url;
+
+use super::copy::open::LocalCopy;
 
 use super::{MAX_SEGMENTS, OttFormat, shown_url};
 
@@ -237,6 +240,11 @@ struct Dyn {
     after_missing: bool,
 }
 
+/// Chemin d'une adresse `file://`.
+pub(crate) fn local_path(u: &Url) -> Option<PathBuf> {
+    (u.scheme() == "file").then(|| u.to_file_path().ok())?
+}
+
 /// Table des segments d'une variante (voir le module).
 pub struct SegmentTable {
     fixed: Vec<Fixed>,
@@ -253,6 +261,8 @@ pub struct SegmentTable {
     cache_full_reported: AtomicBool,
     /// Morceaux obtenus de leur source, donc pas du cache.
     fetched: AtomicU64,
+    /// Copie locale d'où viennent les segments.
+    copy: Option<Arc<LocalCopy>>,
 }
 
 impl std::fmt::Debug for SegmentTable {
@@ -326,11 +336,35 @@ impl SegmentTable {
             messages: Mutex::new(Vec::new()),
             cache_full_reported: AtomicBool::new(false),
             fetched: AtomicU64::new(0),
+            copy: None,
         }
     }
 
     fn dynamic(&self) -> std::sync::MutexGuard<'_, Vec<Dyn>> {
         self.dynamic.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Segments pris à `copy`.
+    pub(crate) fn of_copy(mut self, copy: Option<Arc<LocalCopy>>) -> SegmentTable {
+        self.copy = copy;
+        self
+    }
+
+    /// `is` vrai d'un des fichiers locaux de la table, segments et sections d'initialisation. Rien n'est lu.
+    pub fn any_local_file(&self, is: &mut dyn FnMut(&Path) -> bool) -> bool {
+        self.urls().filter_map(local_path).any(|p| is(&p))
+    }
+
+    /// Adresses des segments et des sections d'initialisation.
+    fn urls(&self) -> impl Iterator<Item = &Url> {
+        let segments = self.fixed.iter().map(|f| &f.url);
+        segments.chain(self.inits.iter().map(|i| &i.url))
+    }
+
+    /// L'échec du segment `i` est celui d'une copie locale, figé : aucun serveur n'est interrogé.
+    pub(crate) fn is_settled(&self, i: u32) -> bool {
+        let copy = self.copy.as_ref();
+        copy.is_some_and(|c| !c.is_remote(&self.fixed(i).url))
     }
 
     /// Nombre de lignes.

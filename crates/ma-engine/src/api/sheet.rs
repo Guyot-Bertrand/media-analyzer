@@ -297,6 +297,12 @@ pub enum UnjudgedReason {
     CaptureStart,
     /// Le début de la première image est avant la PMT qui déclare la vidéo : pas lu, qu'il ait été reçu ou non.
     BeforePmt,
+    /// Ajout v1 (M8g) : de même, et cette PMT arrive moins de 0,5 s après le début de la capture. Bord normal :
+    /// n'empêche pas « conforme ».
+    NearPmt,
+    /// Ajout v1 (M8g) : images d'avant le premier point d'accès, dont les paramètres sont d'avant la capture. Bord
+    /// normal : n'empêche pas « conforme ».
+    BeforeAccess,
     /// Règle coupée dans les réglages au moment du contrôle.
     Disabled,
     /// Raison que cette version du contrat ne nomme pas.

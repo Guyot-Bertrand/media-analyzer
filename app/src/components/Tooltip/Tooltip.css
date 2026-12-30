@@ -20,6 +20,8 @@
   display: block;
   /* Lignes d'un texte composé (vignette, barre de position) gardées. */
   white-space: pre-line;
+  /* Un chemin sans espace passe à la ligne au lieu de sortir du cadre. */
+  overflow-wrap: break-word;
 }
 
 .tooltip-keys {

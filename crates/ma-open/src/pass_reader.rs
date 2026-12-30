@@ -37,6 +37,8 @@ pub(crate) struct LostSegment {
     /// Numéro montré (celui de la playlist ou du MPD).
     pub number: u64,
     pub kind: NetErrorKind,
+    /// L'échec vient d'une copie locale, qui le redira.
+    pub settled: bool,
 }
 
 #[derive(Default)]
@@ -137,6 +139,7 @@ impl PassReader {
             index,
             number: table.fixed(index).shown_number(),
             kind,
+            settled: table.is_settled(index),
         })
     }
 
@@ -168,7 +171,11 @@ impl PassReader {
         let refused = match e {
             IoError::Net { kind, .. } => match kind {
                 NetErrorKind::Unreachable | NetErrorKind::Timeout | NetErrorKind::Status(_) => true,
-                NetErrorKind::Protocol | NetErrorKind::TooLarge => false,
+                // Copie locale : le segment suivant ne coûte aucune attente.
+                NetErrorKind::Protocol
+                | NetErrorKind::TooLarge
+                | NetErrorKind::NotCopied(_)
+                | NetErrorKind::CopyAltered => false,
                 NetErrorKind::Cancelled | NetErrorKind::Certificate | NetErrorKind::Refused => {
                     s.fatal.get_or_insert_with(|| copy_io(e));
                     return;
@@ -401,6 +408,24 @@ mod tests {
         assert_eq!(kind(read(&r, 300, 10)), NetErrorKind::Status(403));
         assert_eq!(kind(read(&r, 400, 10)), NetErrorKind::Status(403));
         assert_eq!(net.requests.load(Ordering::SeqCst), 3);
+    }
+
+    /// Copie locale : les segments absents ou modifiés se passent un à un, sans arrêter la passe.
+    #[test]
+    fn a_local_copy_is_read_to_its_end() {
+        for k in [
+            NetErrorKind::NotCopied(ma_io::NotCopied::Pending),
+            NetErrorKind::CopyAltered,
+        ] {
+            let mut kinds = vec![Some(k.clone()); 6];
+            kinds.push(None);
+            let (_, r) = reader(kinds);
+            for i in 0..6 {
+                assert_eq!(read(&r, i * SEG, 10).unwrap().unwrap().kind, k);
+            }
+            assert_eq!(read(&r, 600, 10).unwrap(), None);
+            assert!(r.fatal().is_none() && r.nothing_read().is_none());
+        }
     }
 
     /// Un segment resté en cache ne dit rien du serveur : le compte continue.

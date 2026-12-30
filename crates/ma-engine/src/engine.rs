@@ -50,9 +50,13 @@ use ma_decode::DecoderFactory;
 #[cfg(feature = "test-hooks")]
 use ma_decode::{NavStats, Readiness};
 use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::copy::ManifestKind;
+use ma_open::ott::copy::names::CopyName;
+use ma_open::ott::copy::open::{CopyResolver, Found, LocalCopy, find};
 use ma_open::ott::{
     DashClock, DashIndexes, NetResolver, OttManifest, SystemClock, VariantInput, VariantRef,
-    manifest_media, open_dash_manifest_bytes, open_manifest, reconstruct_variant,
+    manifest_media, open_dash_manifest, open_dash_manifest_bytes, open_manifest,
+    reconstruct_variant,
 };
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
@@ -527,6 +531,8 @@ impl Core {
     /// Fil `ma-session` : suit l'ouverture de `session` jusqu'à `NeedsFormat`, `Ready` ou
     /// `Failed`, ou jusqu'à sa fermeture.
     fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
+        // Sur ce fil, et avant toute lecture : un partage peut ne pas répondre.
+        session.identify();
         let registry = Arc::new(self.registry());
         // Manifeste (HLS, tête `#EXTM3U` ; DASH, racine `MPD`) : session de manifeste, jamais par
         // l'ouvreur de fichiers (H4).
@@ -534,9 +540,18 @@ impl Core {
         if forced_none {
             let loc = Location::File(session.path.clone());
             match sniff(&self.resolver, &loc) {
-                Ok(Sniffed::Hls) => return self.follow_manifest(session, &loc, false, None),
-                Ok(Sniffed::Mpd(read)) => {
-                    return self.follow_manifest(session, &loc, false, Some(read));
+                Ok(found @ (Sniffed::Hls | Sniffed::Mpd(_))) => {
+                    // Manifeste d'une copie locale : la table le remplace par celui d'origine.
+                    let origin = match find(&session.path) {
+                        Ok(Found::Ordinary) => Origin::Local,
+                        Ok(Found::Copy(copy)) => Origin::Copy(copy),
+                        Err(e) => return self.fail(session, convert::open_error(&e)),
+                    };
+                    let mpd = match found {
+                        Sniffed::Mpd(read) => Some(read),
+                        _ => None,
+                    };
+                    return self.follow_manifest(session, &loc, &origin, mpd);
                 }
                 Err(SniffError::Mpd(e)) => return self.fail(session, convert::open_error(&e)),
                 // Illisible : l'ouvreur dit pourquoi.
@@ -811,6 +826,37 @@ pub(crate) fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiErro
     Ok(())
 }
 
+/// D'où viennent les ressources d'un manifeste ouvert.
+#[derive(Clone)]
+enum Origin {
+    /// Manifeste local ordinaire : fichiers, et HTTP(S).
+    Local,
+    /// Manifeste distant : HTTP(S) seulement (décision 11).
+    Remote,
+    /// Copie locale : sa table dit où est chaque adresse.
+    Copy(Arc<LocalCopy>),
+}
+
+impl Origin {
+    /// Origine du manifeste `m`, déjà ouvert.
+    fn of(m: &OttManifest) -> Origin {
+        match (m.copy(), &m.location) {
+            (Some(copy), _) => Origin::Copy(Arc::clone(copy)),
+            (None, Location::Url(u)) if u.scheme() != "file" => Origin::Remote,
+            _ => Origin::Local,
+        }
+    }
+
+    /// Celle de la variante `which` : une playlist lue en HTTP(S) sous un maître local ne désigne
+    /// que du HTTP(S). Les adresses d'une copie, elles, passent toutes par sa table.
+    fn variant(self, m: &OttManifest, which: Option<VariantRef>) -> Origin {
+        match self {
+            Origin::Local if which.is_some_and(|w| cites_web(m, w)) => Origin::Remote,
+            origin => origin,
+        }
+    }
+}
+
 /// La playlist de `which` est lue en HTTP(S) : ce qu'elle cite l'est aussi (décision 11).
 fn cites_web(m: &OttManifest, which: VariantRef) -> bool {
     if m.dash().is_some() {
@@ -915,21 +961,29 @@ impl Core {
         cancel: &AtomicBool,
     ) -> Result<(Arc<OttManifest>, Option<DashState>), ApiError> {
         let failed = |e: OpenError| convert::open_error(&e);
-        let Some(read) = mpd else {
+        let copy = resolver.local_copy();
+        // Copie : le format du manifeste d'origine.
+        let read = match copy.map(|c| c.head.format) {
+            Some(ManifestKind::Hls) => None,
+            Some(ManifestKind::Dash) => Some(None),
+            None => mpd.map(Some),
+        };
+        let Some(read) = read else {
             return Ok((open_manifest(loc, resolver, cancel).map_err(failed)?, None));
         };
         let indexes = Arc::new(DashIndexes::default());
         // Copie d'un direct : ses fenêtres restent celles de l'heure de la copie.
-        let copied = match loc {
-            Location::File(p) => ma_open::ott::copy::read_origin(p).and_then(|o| o.at),
-            _ => None,
-        };
+        let copied = copy.map(|c| c.head.at);
         let clock: Arc<dyn DashClock> = match copied {
             Some(at) => Arc::new(CopyClock(at)),
             None => Arc::clone(&self.dash_clock),
         };
         indexes.live_time(clock.as_ref());
-        let manifest = open_dash_manifest_bytes(loc, read, cancel).map_err(failed)?;
+        let manifest = match read {
+            Some(read) => open_dash_manifest_bytes(loc, read, cancel),
+            None => open_dash_manifest(loc, resolver, cancel),
+        }
+        .map_err(failed)?;
         // Avant le contrôle : un serveur sans `Range` n'envoie un fichier qu'une fois.
         let workspace = self.session_workspace()?;
         indexes
@@ -958,23 +1012,26 @@ impl Core {
     }
 
     /// Résolveur d'une session (Ruling 2) : manifeste distant ⇒ HTTP(S) seulement ; local ⇒
-    /// fichiers aussi. `cancel` : jeton de la session (ou du contrôle).
+    /// fichiers aussi ; copie locale ⇒ sa table. `cancel` : jeton de la session (ou du contrôle).
     fn net_resolver(
         &self,
         client: &Arc<HttpClient>,
         cancel: &Arc<AtomicBool>,
-        remote: bool,
+        origin: &Origin,
     ) -> Arc<dyn Resolver> {
         let (client, cancel, files) = (
             Arc::clone(client),
             Arc::clone(cancel),
             Arc::clone(&self.resolver),
         );
-        Arc::new(if remote {
-            NetResolver::remote(client, cancel, files)
-        } else {
-            NetResolver::local(client, cancel, files)
-        })
+        match origin {
+            Origin::Local => Arc::new(NetResolver::local(client, cancel, files)),
+            Origin::Remote => Arc::new(NetResolver::remote(client, cancel, files)),
+            Origin::Copy(copy) => {
+                let online = NetResolver::remote(client, cancel, files);
+                Arc::new(CopyResolver::new(Arc::clone(copy), online))
+            }
+        }
     }
 
     /// Manifeste `loc` (MPD déjà lu : `mpd`) : lu (annulable), état de manifeste créé, contrôle
@@ -984,7 +1041,7 @@ impl Core {
         self: &Arc<Self>,
         session: &Arc<Session>,
         loc: &Location,
-        remote: bool,
+        origin: &Origin,
         mpd: Option<ReadIf>,
     ) {
         let client = match self.http_client() {
@@ -992,7 +1049,7 @@ impl Core {
             Err(e) => return self.fail(session, e),
         };
         session.lock().net.register(&client);
-        let resolver = self.net_resolver(&client, &session.cancel, remote);
+        let resolver = self.net_resolver(&client, &session.cancel, origin);
         let (manifest, dash) = match self.read_manifest(loc, mpd, &resolver, &session.cancel) {
             Ok(m) => m,
             Err(_) if session.is_closed() => return,
@@ -1006,7 +1063,7 @@ impl Core {
             dash,
         );
         // Client du contrôle : le même (connexions non vérifiées relevées une fois), jeton à lui.
-        let control = self.net_resolver(&client, &state.control_cancel, remote);
+        let control = self.net_resolver(&client, &state.control_cancel, origin);
         {
             let mut d = session.lock();
             if d.state == SessionState::Closed {
@@ -1044,7 +1101,7 @@ impl Core {
             }
             _ => None,
         };
-        self.open_ott(session, &state, which, reconstructed, &client, remote);
+        self.open_ott(session, &state, which, reconstructed, &client);
     }
 
     /// Session d'une variante (ou du manifeste seul, `which` absent) du manifeste de `state` :
@@ -1058,7 +1115,6 @@ impl Core {
         which: Option<VariantRef>,
         reconstructed: Option<Arc<ma_open::ott::Reconstructed>>,
         client: &Arc<HttpClient>,
-        remote: bool,
     ) {
         let workspace = match self.session_workspace() {
             Ok(ws) => ws,
@@ -1089,7 +1145,7 @@ impl Core {
         // Règle d'origine par playlist (décision 11) : variante dont la playlist est lue en
         // HTTP(S) ⇒ résolveur distant, même sous un maître local.
         // DASH : l'origine est celle du MPD seul, ses URL sont déjà confinées.
-        let remote = remote || which.is_some_and(|w| cites_web(&state.manifest, w));
+        let origin = Origin::of(&state.manifest).variant(&state.manifest, which);
         let store = match workspace.create_store(self.store_options(locale)) {
             Ok(s) => s,
             Err(e) => return self.fail(session, convert::workspace_error(&e)),
@@ -1111,7 +1167,7 @@ impl Core {
                 }
                 Ok(cache) => {
                     let input = VariantInput {
-                        resolver: self.net_resolver(client, &session.cancel, remote),
+                        resolver: self.net_resolver(client, &session.cancel, &origin),
                         cache,
                         cancel: Arc::clone(&session.cancel),
                         workspace,
@@ -1193,11 +1249,11 @@ impl Core {
             Err(e) => return self.fail(session, e),
         };
         session.lock().net.register(&client);
-        let resolver = self.net_resolver(&client, &session.cancel, true);
+        let resolver = self.net_resolver(&client, &session.cancel, &Origin::Remote);
         match sniff(&resolver, &loc) {
-            Ok(Sniffed::Hls) => return self.follow_manifest(session, &loc, true, None),
+            Ok(Sniffed::Hls) => return self.follow_manifest(session, &loc, &Origin::Remote, None),
             Ok(Sniffed::Mpd(read)) => {
-                return self.follow_manifest(session, &loc, true, Some(read));
+                return self.follow_manifest(session, &loc, &Origin::Remote, Some(read));
             }
             Ok(Sniffed::Other) => {}
             Err(_) if session.is_closed() => return,
@@ -1248,8 +1304,6 @@ impl Core {
         which: Option<VariantRef>,
         reconstruct: bool,
     ) {
-        let remote = matches!(&state.manifest.location, Location::Url(u) if u.scheme() != "file")
-            || which.is_some_and(|w| cites_web(&state.manifest, w));
         let client = match self.http_client() {
             Ok(c) => c,
             Err(e) => return self.fail(session, e),
@@ -1271,9 +1325,10 @@ impl Core {
                 // DASH : seul le contrôle reconstitue (un direct) ; rien d'autre à chercher.
                 let known = state.reconstructed_of(v);
                 if known.is_some() || state.dash.is_some() {
-                    return self.open_ott(session, state, which, known, &client, remote);
+                    return self.open_ott(session, state, which, known, &client);
                 }
-                let resolver = self.net_resolver(&client, &session.cancel, remote);
+                let origin = Origin::of(&state.manifest).variant(&state.manifest, which);
+                let resolver = self.net_resolver(&client, &session.cancel, &origin);
                 let already = state.reconstructed_elsewhere(v);
                 match reconstruct_variant(
                     &state.manifest,
@@ -1302,7 +1357,7 @@ impl Core {
             // Manifeste seul (rien à attendre) ou rendu : rien de reconstitué à reprendre.
             None | Some(VariantRef::Rendition(_)) => None,
         };
-        self.open_ott(session, state, which, reconstructed, &client, remote);
+        self.open_ott(session, state, which, reconstructed, &client);
     }
 }
 
@@ -1832,6 +1887,7 @@ impl Engine {
                 which,
             }),
         );
+        next.same_file_as(&s);
         let inherited = s.lock().net.inherited.clone();
         next.lock().net.inherited = inherited;
         let id = next.id;
@@ -2352,7 +2408,10 @@ impl Engine {
         // Résolveur choisi d'après le fragment seul : un fragment local peut désigner un init
         // local ou distant ; la règle d'origine (fragment distant ⇒ pas d'init local, Ruling 11
         // de M8a) est appliquée par `Registry::open_with_init`.
-        let remote = matches!(&fragment, Location::Url(u) if u.scheme() != "file");
+        let origin = match &fragment {
+            Location::Url(u) if u.scheme() != "file" => Origin::Remote,
+            _ => Origin::Local,
+        };
         let core = &self.core;
         let workspace = core.session_workspace()?;
         let locale = core.settings.get().ui.language.locale();
@@ -2375,7 +2434,7 @@ impl Engine {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let input = VariantInput {
-            resolver: core.net_resolver(&client, &cancel, remote),
+            resolver: core.net_resolver(&client, &cancel, &origin),
             cache,
             cancel,
             workspace,
@@ -2394,6 +2453,7 @@ impl Engine {
         }
         let inherited = s.lock().net.inherited.clone();
         let next = self.new_session_with(&s.path, false, None);
+        next.same_file_as(&s);
         {
             let mut d = next.lock();
             d.search.created(locale);
@@ -2473,12 +2533,12 @@ impl Engine {
 
     /// Texte d'une playlist du manifeste (M8a) : texte d'origine intact, lignes des segments
     /// reconstitués insérées à leur place (HLS.RECON.07), messages par ligne. En mémoire.
-    /// `original` (copie locale, `NET.DL.02`) : texte `<nom>.orig` lu à l'ouverture, sans
-    /// lignes reconstituées.
+    /// `original` : texte d'origine à part, que plus aucune copie n'a (une copie s'ouvre par le texte
+    /// reçu) ; toujours refusé.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { playlist }`
-    /// (playlist absente, ou `original` sans texte d'origine).
+    /// (playlist absente, ou `original`).
     pub fn manifest_text(
         &self,
         session: SessionId,
@@ -2648,7 +2708,8 @@ impl Engine {
     ///
     /// # Errors
     /// `InvalidRequest { url }` : URL illisible, ou d'un autre schéma que `http`, `https` ;
-    /// `InvalidRequest { dash }` : copies HLS et DASH demandées ensemble. Les autres
+    /// `InvalidRequest { dash }` : copies HLS et DASH demandées ensemble ; `InvalidRequest { folder }` :
+    /// nom de dossier que l'application n'a pas pu annoncer. Les autres
     /// échecs (espace, client, réseau, place) rendent le téléchargement `failed`.
     // Signature fixée par le plan M8c (Tâche 9b) : la requête du contrat, passée par valeur.
     #[allow(clippy::needless_pass_by_value)]
@@ -2668,6 +2729,12 @@ impl Engine {
             (Some(c), None) => Some(download::LocalCopy::hls(c)),
             (None, Some(c)) => Some(download::LocalCopy::dash(c)),
             (None, None) => None,
+        };
+        let folder = match &request.folder {
+            Some(f) => Some(CopyName::parse(f).ok_or(ApiError::InvalidRequest {
+                field: RequestField::Folder,
+            })?),
+            None => None,
         };
         let core = &self.core;
         let entry = core
@@ -2708,20 +2775,21 @@ impl Engine {
             journal: Arc::clone(&core.journal),
             read_timeout_ms,
             copy,
+            folder,
         });
         Ok(id)
     }
 
     /// Plan d'une copie locale HLS (M8c, `NET.DL.02`) : lit le maître (ou la playlist média)
     /// `url` et les playlists des variantes, rend les variantes proposées, l'estimation de la
-    /// taille de `choice` et la place disponible dans `dest`. Délai borné (réglages réseau, et
-    /// 60 s pour l'ensemble).
+    /// taille de `choice`, la place disponible dans `dest` et le dossier où la copie s'écrira, au nom
+    /// de la date `date`. Délai borné (réglages réseau, et 60 s pour l'ensemble).
     ///
     /// # Errors
-    /// `InvalidRequest { url }` : URL autre que `http(s)` ; `Io { net }` : lecture impossible
+    /// `InvalidRequest { url }` : URL autre que `http(s)` ; `InvalidRequest { date }` : pas un jour
+    /// « AAAA-MM-JJ » ; `Io { net }` : lecture impossible
     /// (`Protocol` si ce n'est pas une playlist HLS) ; `Workspace` : destination introuvable ;
-    /// `Download` : manifeste hors budget, ou emplacement que des lecteurs liraient autrement
-    /// (dossier choisi, ou adresse du serveur).
+    /// `Download` : manifeste hors budget, ou dossier choisi que des lecteurs liraient autrement.
     // Signature de la table des méthodes : la requête est passée par valeur.
     #[allow(clippy::needless_pass_by_value)]
     pub fn download_plan(
@@ -2729,9 +2797,11 @@ impl Engine {
         url: String,
         choice: HlsCopyChoice,
         dest: DownloadDest,
+        date: Option<String>,
     ) -> Result<HlsCopyPlanView, ApiError> {
-        let (plan, free) = self.copy_plan(&url, download::LocalCopy::hls(&choice), dest)?;
-        Ok(download::plan_view(&plan, free))
+        let copy = download::LocalCopy::hls(&choice);
+        let planned = self.copy_plan(&url, copy, dest, date.as_deref())?;
+        Ok(download::plan_view(planned))
     }
 
     /// Retire les fichiers partiels de téléchargements laissés par une instance tuée (`NET.DL.01`,
@@ -2760,31 +2830,35 @@ impl Engine {
         url: String,
         choice: DashCopyChoiceView,
         dest: DownloadDest,
+        date: Option<String>,
     ) -> Result<DashCopyPlanView, ApiError> {
-        let (plan, free) = self.copy_plan(&url, download::LocalCopy::dash(&choice), dest)?;
-        Ok(download::plan_view_dash(&plan, free))
+        let copy = download::LocalCopy::dash(&choice);
+        let planned = self.copy_plan(&url, copy, dest, date.as_deref())?;
+        Ok(download::plan_view_dash(planned))
     }
 
-    /// Plan de la copie `copy` de `url`, et place disponible dans `dest`.
+    /// Plan de la copie `copy` de `url`, son dossier et la place disponible dans `dest`.
     fn copy_plan(
         &self,
         url: &str,
         copy: download::LocalCopy,
         dest: DownloadDest,
-    ) -> Result<(ma_open::ott::copy::CopyPlan, u64), ApiError> {
+        date: Option<&str>,
+    ) -> Result<download::Planned, ApiError> {
         let url = url::Url::parse(url)
             .ok()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
             .ok_or(ApiError::InvalidRequest {
                 field: RequestField::Url,
             })?;
+        let name = download::copy_name(&url, date)?;
         let core = &self.core;
         let target = match dest {
             DownloadDest::Workspace => download::Target::Workspace(core.session_workspace()?),
             DownloadDest::Downloads => download::Target::Dir(core.user_downloads.clone()),
         };
         let client = core.http_client()?;
-        download::plan(&core.downloads, &client, &url, copy, &target)
+        download::plan(&core.downloads, &client, &url, copy, &target, name)
     }
 
     /// Arrête le téléchargement `download` (M8c) : son fichier partiel est supprimé, l'état
@@ -3862,18 +3936,17 @@ impl Engine {
         let job = Self::export_path(&req.path)
             .and_then(|()| self.session_and_media(session))
             .and_then(|(s, media)| {
-                let file = s.path.to_string_lossy().into_owned();
-                drop(s);
                 let source = self.view_source(session, &req.view)?;
-                Ok((media, file, source))
+                Ok((media, s, source))
             })
-            .map(|(media, file, source)| {
+            .map(|(media, s, source)| {
                 let locale = req
                     .lang
                     .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
                 let job = export::views::ViewJob {
                     media,
-                    file,
+                    file: s.path.to_string_lossy().into_owned(),
+                    session: s,
                     export: req,
                     locale,
                     source,
@@ -4280,12 +4353,17 @@ impl Engine {
         let reply = self
             .transport_source(session, AnalysisKind::Tr101290)
             .and_then(|(media, snap)| {
+                let s = self.open_session(session)?;
+                let outdated = self.core.tr_outdated(&s, media.as_ref());
                 self.core.sched.query_api(
                     session,
                     "tr_dashboard",
                     |value| JobResult::TrDashboard { value },
                     JobResult::into_tr_dashboard,
-                    move |_ctx| transport::dashboard(media.as_ref(), snap, &pids, ReadLane::Query),
+                    move |_ctx| {
+                        let d = transport::dashboard(media.as_ref(), snap, &pids, ReadLane::Query)?;
+                        Ok(TrDashboard { outdated, ..d })
+                    },
                 )
             });
         self.still_open(session)?;

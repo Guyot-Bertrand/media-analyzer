@@ -36,6 +36,7 @@ const IO = {
   access_denied: "err-io-access-denied",
   other: "err-io-other",
   is_directory: "err-io-is-directory",
+  opened_media: "err-io-opened-media",
 } as const satisfies Record<IoKind, string>;
 
 const NET = {
@@ -47,6 +48,13 @@ const NET = {
   too_large: "err-net-too-large",
   cancelled: "err-net-cancelled",
   refused: "err-net-refused",
+  not_copied: "err-net-not-copied",
+  not_copied_pending: "err-net-not-copied-pending",
+  not_copied_not_media: "err-net-not-copied-not-media",
+  not_copied_unreadable: "err-net-not-copied-unreadable",
+  not_copied_place: "err-net-not-copied-place",
+  not_copied_uncopiable: "err-net-not-copied-uncopiable",
+  copy_altered: "err-net-copy-altered",
 } as const satisfies Record<NetErrorName, string>;
 
 const NOT_DECODABLE = {

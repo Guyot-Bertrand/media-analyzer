@@ -77,6 +77,13 @@
   align-items: flex-start;
 }
 
+.copy-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .hls-copy-error-text {
   display: flex;
   flex-direction: column;

@@ -581,6 +581,8 @@ pub(crate) struct Gate {
     head: Option<CutHead>,
     /// Voir `LossTracker::damaged_from`, au dernier paquet lu.
     pub(crate) damaged_from: Option<u64>,
+    /// La PMT de la vidéo est arrivée aussitôt après le début du fichier ; `None` : attendre qu'un PCR le dise.
+    near_pmt: Option<bool>,
 }
 
 impl Gate {
@@ -588,6 +590,7 @@ impl Gate {
     pub(crate) fn new(added: u32) -> Gate {
         Gate {
             added,
+            near_pmt: Some(false),
             ..Gate::default()
         }
     }
@@ -645,6 +648,16 @@ impl Gate {
             }
         }
         self.hold(item);
+    }
+
+    /// Un PCR à venir dira quand la PMT est arrivée ([`Gate::pmt_dated`]).
+    pub(crate) fn date_pmt(&mut self) {
+        self.near_pmt = None;
+    }
+
+    /// Elle est arrivée aussitôt après le début du fichier (`near`), ou rien ne le dit.
+    pub(crate) fn pmt_dated(&mut self, near: bool) {
+        self.near_pmt = Some(near);
     }
 
     /// La vidéo commence par la fin d'une image ; aucune AU n'est encore venue.
@@ -862,6 +875,13 @@ impl Gate {
             cut.why = LostWhy::PesStart;
         }
         let more = rest == Rest::More && self.held < MAX_HELD;
+        if cut.why == LostWhy::BeforePmt && !damaged {
+            match self.near_pmt {
+                None if more => return None,
+                Some(true) => cut.why = LostWhy::NearPmt,
+                _ => {}
+            }
+        }
         let aus: Vec<&ResolvedAu> = self.aus(0).map(|x| x.1).collect();
         let Some(&first) = aus.first() else {
             return (!more).then_some(HeadPicture {

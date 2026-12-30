@@ -71,6 +71,9 @@ pub enum Fault {
     /// La faute donnée, pour les seules requêtes `GET` (`HEAD` servi normalement) : ressource
     /// dimensionnée par `HEAD` puis perdue, ou figée, à la lecture.
     OnGet(Box<Fault>),
+    /// La faute donnée, pour les seules requêtes `GET` sans `Range` : le corps entier, pas le sondage
+    /// de sa tête.
+    OnWhole(Box<Fault>),
     /// La faute donnée, pour les seules requêtes `HEAD` (`GET` servi normalement) : sondage figé
     /// ou refusé d'une ressource lisible.
     OnHead(Box<Fault>),
@@ -446,7 +449,8 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
         let f = match f {
             Fault::OnGet(inner) if req.method == "GET" => &**inner,
             Fault::OnHead(inner) if req.method == "HEAD" => &**inner,
-            Fault::OnGet(_) | Fault::OnHead(_) => continue,
+            Fault::OnWhole(inner) if req.method == "GET" && req.range.is_none() => &**inner,
+            Fault::OnGet(_) | Fault::OnHead(_) | Fault::OnWhole(_) => continue,
             f => f,
         };
         match f {
@@ -479,7 +483,7 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
             Fault::Rate(r) => a.rate = Some(*r),
             Fault::Redirect(to) => a.redirect = Some(to.clone()),
             // Imbriquée : sans effet.
-            Fault::OnGet(_) | Fault::OnHead(_) => {}
+            Fault::OnGet(_) | Fault::OnHead(_) | Fault::OnWhole(_) => {}
         }
     }
     for i in consumed.into_iter().rev() {

@@ -1,5 +1,6 @@
 //! Erreurs de l'API.
 
+use ma_io::NotCopied;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -19,6 +20,9 @@ pub enum IoKind {
     /// Le chemin désigne un dossier là où un fichier est attendu (toute entrée/sortie du
     /// moteur : export du rapport, ouverture d'un média, écriture des réglages).
     IsDirectory,
+    /// Le fichier à écrire est le contenu ouvert, désigné par le même chemin, un autre chemin, un lien
+    /// symbolique ou un lien dur : l'export est refusé, rien n'est écrit.
+    OpenedMedia,
 }
 
 impl IoKind {
@@ -33,6 +37,7 @@ impl IoKind {
             Self::AccessDenied => "access_denied",
             Self::Other => "other",
             Self::IsDirectory => "is_directory",
+            Self::OpenedMedia => "opened_media",
         }
     }
 }
@@ -171,6 +176,10 @@ pub enum RequestField {
     Points,
     /// Ajout v1 (M8f) : fenêtre qui finit avant de commencer (`timing_series`).
     To,
+    /// Ajout v1 (M8g) : date qui n'est pas un jour « AAAA-MM-JJ » (`download_plan`, `download_plan_dash`).
+    Date,
+    /// Ajout v1 (M8g) : nom de dossier de copie que l'application n'a pas pu annoncer (`download_start`).
+    Folder,
 }
 
 impl RequestField {
@@ -202,6 +211,8 @@ impl RequestField {
             Self::Curves => "curves",
             Self::Points => "points",
             Self::To => "to",
+            Self::Date => "date",
+            Self::Folder => "folder",
         }
     }
 }
@@ -303,6 +314,11 @@ impl NetFailure {
         // URL telle que saisie, identifiants compris (décision du porteur du 2026-12-22).
         let url = ("url", ParamValue::Text(self.url.clone()));
         let detail = ("detail", ParamValue::Text(String::new()));
+        let not_copied = |why| {
+            let why = ma_net::messages::not_copied_code(why).to_owned();
+            let params = vec![url.clone(), ("why", ParamValue::Text(why))];
+            (ma_net::messages::NET_NOT_COPIED, params)
+        };
         let (def, params) = match self.kind {
             NetErrorName::Unreachable => (ma_net::messages::NET_UNREACHABLE, vec![url, detail]),
             NetErrorName::Timeout => (ma_net::messages::NET_TIMEOUT, vec![url, detail]),
@@ -325,6 +341,13 @@ impl NetFailure {
             ),
             NetErrorName::Cancelled => (ma_net::messages::NET_CANCELLED, vec![url]),
             NetErrorName::Refused => (ma_net::messages::NET_REFUSED, vec![url]),
+            NetErrorName::NotCopied => not_copied(NotCopied::Unlisted),
+            NetErrorName::NotCopiedPending => not_copied(NotCopied::Pending),
+            NetErrorName::NotCopiedNotMedia => not_copied(NotCopied::NotMedia),
+            NetErrorName::NotCopiedUnreadable => not_copied(NotCopied::Unreadable),
+            NetErrorName::NotCopiedPlace => not_copied(NotCopied::Place),
+            NetErrorName::NotCopiedUncopiable => not_copied(NotCopied::Uncopiable),
+            NetErrorName::CopyAltered => (ma_net::messages::NET_COPY_ALTERED, vec![url]),
         };
         MsgRef::with(def, params)
     }
@@ -376,6 +399,7 @@ impl ApiError {
                 IoKind::AccessDenied => messages::API_IO_ACCESS_DENIED,
                 IoKind::Other => messages::API_IO_OTHER,
                 IoKind::IsDirectory => messages::API_IO_IS_DIRECTORY,
+                IoKind::OpenedMedia => messages::API_IO_OPENED_MEDIA,
             }),
             Self::NotDecodable {
                 reason: NotDecodableReason::MissingReference,

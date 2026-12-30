@@ -101,7 +101,9 @@ function TsTransportView({ root, compact }: { root: StructureNode | null; compac
   }, [client, session]);
   // Le moteur situe sur la vidéo choisie les occurrences qui ne sont à aucune (RPT.VIDEO.01).
   const taken = useApp((s) => s.videoTaken);
-  const wanted = `${events.session === session ? events.n : 0}:${taken}`;
+  // Réglages changés : les résultats gardés peuvent devenir ceux d'anciens réglages (`outdated`).
+  const thresholds = useApp((s) => JSON.stringify(s.settings?.tr101290 ?? null));
+  const wanted = `${events.session === session ? events.n : 0}:${taken}:${thresholds}`;
 
   // Filtre par PID ou par programme (l'un ou l'autre), propre à la session (remis à zéro par une
   // nouvelle session) ; gardé dans le store, que l'export de la vue relit. Les PID d'un programme
@@ -340,6 +342,12 @@ function TsTransportView({ root, compact }: { root: StructureNode | null; compac
       {toolbar}
       {session !== null && <SegmentBanner session={session} />}
       {isTts(root) && <TtsNotice />}
+      {session !== null && !unreadable && dash?.outdated === true && (
+        <p className="tr-outdated" role="status" data-testid="tr-outdated">
+          <Led state="warn" size={11} label={t(LED_LABEL_IDS.warn)} />
+          <span>{t(running ? "tr-outdated-running" : "tr-outdated")}</span>
+        </p>
+      )}
       <div className="tr-body">{body}</div>
     </div>
   );

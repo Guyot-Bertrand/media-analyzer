@@ -150,21 +150,17 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   montre les variantes et les rendus du manifeste, et « Analyser » (ou un double-clic) analyse une
   variante. Un fichier (`https://exemple.invalid/media/essai.ts`) est lu par plages (`Range`) ; un
   serveur qui ne lit pas les plages ne sert qu'un fichier de 64 Mio au plus (lu d'un bloc, en
-  mémoire) : au-delà, télécharger le fichier et l'ouvrir en local.
+  mémoire) : au-delà, télécharger le fichier et l'ouvrir en local. Les analyses d'un fichier lu par
+  plages doivent le relire en entier, donc le télécharger : elles attendent « Lancer », même avec le
+  réglage « Toujours ». Cela vaut pour un TS ou un MP4 ; un flux élémentaire brut (H.264, HEVC, MPEG-2) en
+  HTTP n'attend pas : ses analyses partent seules.
   Les segments téléchargés sont gardés dans le cache du dossier de travail (taille maximale :
   Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
   sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués
   « reconstitué » dans les onglets Segments et Manifeste.
 - **Télécharger puis ouvrir** (case de « Ouvrir une URL ») : pour un contenu HLS ou DASH, une copie
-  locale du manifeste et des segments choisis, dans l'espace de travail ou le dossier Téléchargements ;
-  quand le manifeste est réécrit, l'original est gardé à côté (« <nom>.orig »). Dans Téléchargements,
-  relancer la copie d'un contenu qui a changé garde l'ancienne playlist ou l'ancien MPD à côté, sous
-  « <nom>.old-1 », « .old-2 »…, sans le signaler à l'écran : à supprimer à la main. Limites de cette
-  copie, quand FFmpeg la lit :
-  - ne pas la déplacer ni la renommer vers un dossier dont le nom contient « # » ou « ? » (pour un
-    MPD, « &…; » aussi) : FFmpeg pourrait alors ouvrir un fichier hors de la copie ;
-  - pour un MPD, un dossier de destination dont le nom contient « & » ou « $$ » peut faire chercher FFmpeg dans
-    un dossier voisin (« Tom & Jerry » lu « Tom  Jerry »), s'il existe déjà.
+  locale du manifeste et des segments choisis, dans l'espace de travail ou le dossier Téléchargements.
+  La fenêtre montre le chemin complet du dossier avant de lancer. Voir « La copie locale » ci-dessous.
 - **Identifiants dans l'URL** : une URL saisie avec un utilisateur et un mot de passe
   (`https://demo:motdepasse@exemple.invalid/live/master.m3u8`) ou un jeton dans sa chaîne de requête
   (URL signée) est montrée telle quelle partout (outil de diagnostic) : titre, arbre, messages,
@@ -222,6 +218,88 @@ message complet s'obtient en lançant `media-analyzer` dans un terminal.
 système de fichiers réseau (dossier personnel monté par NFS, par exemple), le programme se replie
 sur le dossier local `/var/tmp/media-analyzer-<uid>/work` (`<uid>` : numéro de votre compte,
 `id -u`) et le signale dans le journal de l'application.
+
+### La copie locale d'un contenu HLS ou DASH
+
+Chaque copie a son dossier, créé par l'application dans la destination choisie et nommé d'après le
+serveur et la date locale du poste. Aucun nom ne vient du serveur :
+
+```
+exemple.invalid-2026-12-30/
+  master.m3u8            manifeste réécrit, pour tout lecteur (index.m3u8 : playlist seule ; manifest.mpd : DASH)
+  v1/ a1/ …              vidéos, audios… : seg-00001.m4s, init.mp4…
+  origine/               manifestes reçus, octet pour octet
+  correspondance.txt     nom local et adresse d'origine de chaque fichier
+  .verrou                verrou et journal des fichiers écrits
+```
+
+- **Rouvrir** : ouvrir le manifeste de la copie. L'application analyse les manifestes reçus et trouve
+  les fichiers par la table. Sans `correspondance.txt`, le manifeste réécrit s'ouvre comme un manifeste
+  local ordinaire ; si la table est abîmée, la copie est refusée avec la raison.
+- **Avant de partager une copie** : `correspondance.txt` contient les adresses entières, identifiants
+  et jetons compris ; les manifestes, reçus ou réécrits, peuvent aussi en contenir.
+- **Reprendre** : relancer la même adresse vers la même destination complète la copie. Les fichiers déjà
+  là sont gardés, un choix plus large s'y ajoute, et un segment dont la taille a changé sur le serveur est
+  remplacé. Si les manifestes ont changé, une nouvelle copie est faite : « -2 » le même jour, un nom à la
+  nouvelle date sinon. Un MPD en direct donne toujours une nouvelle copie, de même qu'une adresse redirigée
+  à chaque fois vers un autre serveur ou un autre chemin.
+- **Playlist retirée du serveur** : une copie qui la contient ne peut plus être complétée. Le message la
+  nomme ; déplacer cette copie ou choisir une autre destination pour en faire une nouvelle.
+- **Fichiers étrangers** : un fichier à une place que l'application n'a pas écrite n'est ni remplacé ni
+  supprimé ; il est nommé à la fin. À la place d'un fichier de la copie, il passe pour un fichier abîmé
+  (point suivant) : ne rien ranger sous ces noms. `correspondance.txt` est réécrit à la fin de la copie,
+  même si un autre programme l'a changé entre-temps.
+- **Segment abîmé après la copie** (fichier tronqué, écrasé ou modifié par un autre programme, disque en
+  défaut) : relancer la copie. S'il a changé de taille, il est téléchargé de nouveau et remplacé, et le
+  bilan le compte ; si le serveur ne le donne plus, il est gardé et la raison est dite ; de même si
+  le serveur répond par une page d'erreur. S'il a gardé sa
+  taille, rien ne le voit : supprimer ce fichier, puis relancer la copie. Un manifeste changé est remis
+  de même (sans être compté si la relance élargit aussi le choix), sauf un manifeste réécrit d'une copie arrêtée : le supprimer, puis relancer. Une
+  `correspondance.txt` abîmée ne se répare pas : la relance fait une nouvelle copie.
+- **Dupliquer une copie** : avec `cp -a`, qui garde les dates. Après `cp -r`, ou avec un outil ou un disque
+  qui arrondit les dates, une copie finie se complète et se répare aussi, d'après sa table ; seul un segment
+  que le serveur n'a plus y est gardé, et compté non vérifié. Une copie arrêtée est refusée si un manifeste
+  réécrit doit changer : le supprimer, puis relancer.
+
+**Dossier de destination.** Sont refusés, avec la raison, les chemins que FFmpeg lit mal : « # », « ? »,
+« \ », un caractère de contrôle, « & » suivi plus loin d'un « ; », un dossier qui se lirait vide, « . » ou
+« .. » sans ses « & » ou une fois décodé (`%2e%2e`), et, pour un MPD, `$Number$` et semblables. Pour un
+MPD, un autre « & » ou « $$ » donne un avertissement : FFmpeg peut lire un dossier voisin, s'il existe
+(« Tom & Jerry » lu « Tom  Jerry »).
+
+**Copie déplacée ou renommée ensuite.** Éviter un dossier dont le nom contient « # » ou « ? » (pour un MPD,
+« &…; » aussi) : FFmpeg pourrait ouvrir un fichier hors de la copie.
+
+**Lire une copie avec un autre lecteur.**
+
+- Les variantes HLS non choisies gardent leur adresse sur le serveur : un autre lecteur peut les y demander.
+- Les Representations DASH non choisies ne figurent pas dans le MPD réécrit : la copie se lit sans le
+  serveur. Si une Period n'a rien de copié, elle disparaît et les suivantes prennent sa place.
+- La copie d'un direct se lit comme un contenu fini : les segments pris au moment de la copie, du premier au
+  dernier. La durée est fixée avant le téléchargement : un segment que le serveur a retiré entre-temps, au
+  début le plus souvent, reste annoncé et est dit absent. Exception : un MPD dont une durée est inconnue reste en direct, et un lecteur peut en attendre
+  la suite.
+- FFmpeg ne lit qu'une Period d'un MPD, en ligne comme dans une copie, et s'arrête avec le premier flux fini.
+- VLC ne lit pas une Representation à `SegmentBase` dont le segment d'initialisation est un fichier à part.
+- Les clés et les licences ne sont pas copiées : leurs adresses restent celles du serveur.
+
+**Autres limites.**
+
+- La réécriture d'un MPD est bornée à 128 Mio de textes et d'adresses, soit environ 460 000 adresses
+  écrites une à une ; au-delà, la copie est refusée.
+- L'application n'écrit, ne lit et ne supprime rien à travers un lien symbolique ni un montage placés dans
+  la copie. Sans `openat2` (noyau avant 5.6, ou appel filtré par un conteneur), elle ne voit pas un
+  sous-dossier monté depuis le même système de fichiers : elle peut y lire, y écrire et y supprimer. Elle ne
+  voit pas non plus un fichier seul monté, qui peut être lu.
+- Un lien dur n'est jamais distingué d'un fichier ordinaire.
+- Un fichier de la copie qu'un autre programme échange à l'instant où l'application le remplace est perdu. Sur un
+  système de fichiers sans renommage exclusif ni lien dur, un fichier créé à cet instant peut aussi être
+  remplacé.
+- Compléter une grosse copie sur un disque réseau : « Annuler » peut attendre la fin des accès au disque en
+  cours. Beaucoup de copies d'une même adresse dans la destination rallongent le lancement : chacune est
+  comparée au serveur.
+- Une seule instance écrit une copie à la fois, sauf sur un système de fichiers sans verrou : ne pas y
+  lancer deux fois la même copie. Les fichiers partiels d'un arrêt brutal n'y sont pas nettoyés non plus.
 
 ## 5. Mode navigateur : `media-analyzer --browser`
 

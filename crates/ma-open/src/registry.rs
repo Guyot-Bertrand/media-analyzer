@@ -27,9 +27,12 @@ use crate::bmff::{BmffKind, BmffReader, InitMismatch, check_init, fragment_track
 use crate::buffers::BuffersAnalysis;
 use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
-    MP4_INIT_INCOMPATIBLE, OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY,
-    OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_COPIED, OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
+    MP4_INIT_INCOMPATIBLE, OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS,
+    OPEN_COPY_TABLE, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_COPIED, OPEN_NOT_FOUND,
+    OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
+use crate::ott::copy::open::LocalCopy;
+use crate::ott::copy::table::TableFault;
 use crate::ott::{DashReader, HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
@@ -164,6 +167,13 @@ pub trait Resolver: Send + Sync {
     /// distant, [`crate::ott::NetResolver::remote`]). Défaut `true`.
     fn allows_local_files(&self) -> bool {
         true
+    }
+
+    /// Copie locale dont ce résolveur lit les fichiers : ses adresses sont celles du serveur, mais le
+    /// contenu est local ([`crate::ott::copy::open::CopyResolver`]). Une enveloppe la transmet.
+    /// Défaut `None`.
+    fn local_copy(&self) -> Option<&Arc<LocalCopy>> {
+        None
     }
 
     /// Le même résolveur, dont les requêtes s'arrêtent aussi quand `stop` est levé. Défaut `None` :
@@ -578,6 +588,9 @@ pub enum OpenError {
     /// pas choisi à la copie, ou aucun de ses fichiers reçu.
     #[error("absent de la copie locale")]
     NotCopied,
+    /// Copie locale refusée par sa table, ou dont un manifeste reçu n'est plus le même.
+    #[error("table de la copie locale : {0:?}")]
+    CopyTable(TableFault),
     #[error("format non reconnu")]
     Unrecognized,
     #[error("aucune vidéo")]
@@ -618,6 +631,7 @@ impl OpenError {
             OpenError::AccessDenied => OpenError::AccessDenied,
             OpenError::NotFound => OpenError::NotFound,
             OpenError::NotCopied => OpenError::NotCopied,
+            OpenError::CopyTable(f) => OpenError::CopyTable(*f),
             OpenError::Unrecognized => OpenError::Unrecognized,
             OpenError::NoVideo => OpenError::NoVideo,
             OpenError::Io(e) => OpenError::Io(copy_io(e)),
@@ -638,6 +652,7 @@ impl OpenError {
             OpenError::AccessDenied => OPEN_ACCESS_DENIED.id,
             OpenError::NotFound => OPEN_NOT_FOUND.id,
             OpenError::NotCopied => OPEN_NOT_COPIED.id,
+            OpenError::CopyTable(_) => OPEN_COPY_TABLE.id,
             OpenError::Unrecognized => OPEN_UNRECOGNIZED.id,
             OpenError::NoVideo => OPEN_NO_VIDEO.id,
             OpenError::Io(_) => OPEN_IO.id,
@@ -971,6 +986,12 @@ pub trait MediaFile: Send + Sync {
     /// pour un autre format.
     fn bmff(&self) -> Option<&crate::bmff::BmffMedia> {
         None
+    }
+    /// Une passe de fichier retélécharge le média, en tout ou en partie : MP4 et fMP4 venus d'un serveur, TS en
+    /// HTTP simple. Pas une variante HLS en TS, dont l'indexation a gardé les segments en cache, ni un petit fichier
+    /// lu d'un bloc à l'ouverture, gardé en mémoire.
+    fn downloaded(&self) -> bool {
+        false
     }
     /// Index d'un flux de transport (époques, segments de PTS) ; `None` pour un autre format.
     fn ts_index(&self) -> Option<&Arc<ma_ts::TsIndex>> {

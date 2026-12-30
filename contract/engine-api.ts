@@ -288,7 +288,7 @@ export type Severity = "error" | "warning" | "info";
 /**
  * Genre d'erreur d'entrée/sortie.
  */
-export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "access_denied" | "other" | "is_directory";
+export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "access_denied" | "other" | "is_directory" | "opened_media";
 
 /**
  * Raison pour laquelle une donnée n'est pas encore disponible.
@@ -309,7 +309,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash" | "sequence" | "audio" | "curves" | "points" | "to";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash" | "sequence" | "audio" | "curves" | "points" | "to" | "date" | "folder";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -755,7 +755,7 @@ suggested: FormatChoice | null, };
  * Une indexation annulée n'est jamais complète : les nœuds sans erreur ni avertissement restent
  * alors `Pending` (le fichier n'a pas été parcouru en entier).
  */
-export type NodeState = "error" | "warning" | "ok" | "pending";
+export type NodeState = "error" | "warning" | "ok" | "pending" | "partial";
 
 /**
  * Nature d'un flux élémentaire (le libellé est rendu par l'interface) ; l'audio a la forme de
@@ -1622,7 +1622,7 @@ measured_max: number | null, };
 /**
  * Pourquoi une règle n'a pas été jugée dans la séquence.
  */
-export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "start_lost" | "capture_start" | "before_pmt" | "disabled" | "other";
+export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "start_lost" | "capture_start" | "before_pmt" | "near_pmt" | "before_access" | "disabled" | "other";
 
 /**
  * Règle qui n'a pas pu juger une ligne.
@@ -2047,7 +2047,7 @@ export type NoSlope = "unfinished" | "unjudged" | "measured" | "short";
 /**
  * Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
  */
-export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "backlog" | "no_schedule" | "before_buffering" | "buffering_late" | "hrd_delay" | "decoding_unit" | "unknown_size" | "stream_edge" | "sequence_edge" | "unreadable" | "unknown_refs" | "mixed_delays" | "removal_late" | "level_limit" | "nothing_declared" | "rate_too_high" | "buffer_too_large" | "unknown_schedule" | "several_cpbs" | "no_clock" | "extreme" | "dpb_too_large" | "no_rate" | "unknown_profile" | "mpeg1" | "maybe_still" | "no_hrd" | "no_sei" | "unknown_fill" | "start_lost" | "capture_start" | "before_pmt" | "other";
+export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "not_copied" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "backlog" | "no_schedule" | "before_buffering" | "buffering_late" | "hrd_delay" | "decoding_unit" | "unknown_size" | "stream_edge" | "sequence_edge" | "unreadable" | "unknown_refs" | "mixed_delays" | "removal_late" | "level_limit" | "nothing_declared" | "rate_too_high" | "buffer_too_large" | "unknown_schedule" | "several_cpbs" | "no_clock" | "extreme" | "dpb_too_large" | "no_rate" | "unknown_profile" | "mpeg1" | "maybe_still" | "no_hrd" | "no_sei" | "unknown_fill" | "start_lost" | "capture_start" | "before_pmt" | "near_pmt" | "other";
 
 /**
  * Règles jugées par une analyse de timing : seuil et sous-familles.
@@ -2100,7 +2100,8 @@ edge: boolean,
  */
 exempt: boolean,
 /**
- * 0 : nombre inconnu (contenu tout chiffré : aucune image n'y a été trouvée).
+ * 0 : nombre inconnu (contenu tout chiffré : aucune image n'y a été trouvée ; `not_copied` : celles que la
+ * copie locale n'a pas).
  */
 count: number, };
 
@@ -2485,7 +2486,12 @@ analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<Summar
  * Les 13 indicateurs, dans l'ordre de la norme, chacun sur les PID de la requête réunis
  * (vide sans analyse TR lancée).
  */
-indicators: Array<IndicatorView>, };
+indicators: Array<IndicatorView>,
+/**
+ * Les réglages `[tr101290]` ont changé depuis que l'analyse a été lancée, et elle ne repart pas seule :
+ * elle retéléchargerait le média. Une demande (`Engine::start_analysis`) la relance ; absent : faux.
+ */
+outdated?: boolean, };
 
 /**
  * Histogramme des occurrences de l'indicateur `indicator` (sur `pid` et `pids` réunis, ou tous les
@@ -2880,8 +2886,9 @@ export type ReportExport = {
  * Chemin absolu du fichier à écrire. Il est remplacé une fois l'export réussi, s'il existe :
  * un fichier (même en lecture seule : seul le droit d'écrire dans le dossier compte) ou un
  * lien symbolique (le lien est remplacé par le fichier, sa cible n'est pas touchée). Un
- * dossier est refusé (`Io { kind: "is_directory" }`). Annulé ou en échec, l'export ne
- * touche pas ce chemin.
+ * dossier est refusé (`Io { kind: "is_directory" }`), le contenu ouvert aussi, par quelque
+ * chemin ou lien que ce soit (`Io { kind: "opened_media" }`). Annulé ou en échec, l'export
+ * ne touche pas ce chemin.
  */
 path: string, format: ExportFormat,
 /**
@@ -3024,7 +3031,7 @@ export type ExportDiagnostic = { job: JobId, };
 /**
  * Genre d'échec réseau (`ApiError::Io.net`).
  */
-export type NetErrorName = "unreachable" | "timeout" | "status" | "certificate" | "protocol" | "too_large" | "cancelled" | "refused";
+export type NetErrorName = "unreachable" | "timeout" | "status" | "certificate" | "protocol" | "too_large" | "cancelled" | "refused" | "not_copied" | "not_copied_pending" | "not_copied_not_media" | "not_copied_unreadable" | "not_copied_place" | "not_copied_uncopiable" | "copy_altered";
 
 /**
  * Échec réseau d'une ouverture ou d'une lecture (`ApiError::Io.net`).
@@ -3225,7 +3232,10 @@ measured: boolean,
 size: number | null, state: SegmentStateName,
 /**
  * Échec d'un segment `missing` : statut HTTP (« 404 ») ou genre (`timeout`,
- * `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`), ou `gap` : absent
+ * `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`, `not_copied`
+ * (ou `not_copied_pending`, `not_copied_not_media`, `not_copied_unreadable`, `not_copied_place`,
+ * `not_copied_uncopiable`),
+ * `copy_altered`), ou `gap` : absent
  * déclaré par la playlist (`EXT-X-GAP`), jamais demandé, ce n'est pas un défaut.
  */
 error: string | null,
@@ -3509,9 +3519,8 @@ elements?: Array<ManifestElement> | null, };
  */
 export type ManifestText = { uri: string, lines: Array<ManifestLine>,
 /**
- * Copie locale (`NET.DL.02`) : la playlist a un texte d'origine (`<nom>.orig`), que
- * `manifest_text` rend avec `original` (« Voir l'original » de la vue Manifeste) ; absent
- * ou `false` sinon. Ajout de la Tâche 9d (M8c).
+ * Un texte d'origine existe à part, que `manifest_text` rend avec `original`. Toujours `false`
+ * depuis M8g : une copie locale montre directement le texte reçu. Ajout de la Tâche 9d (M8c).
  */
 has_original?: boolean | null, };
 
@@ -4223,8 +4232,8 @@ export type DownloadRequest = {
  */
 url: string, dest: DownloadDest,
 /**
- * Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés sous
- * `<destination>/<hôte>/<chemin du serveur>` ; `None` : ressource seule (une playlist est
+ * Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés dans un
+ * dossier de la destination au nom de l'hôte et du jour ; `None` : ressource seule (une playlist est
  * alors refusée, `download-is-playlist`). Ajout de la Tâche 9c (le contrat ne fait que
  * grandir).
  */
@@ -4233,7 +4242,14 @@ hls?: HlsCopyChoice | null,
  * Copie locale DASH (`NET.DL.03`) : MPD et segments choisis, rangés de même. Avec `hls` : requête
  * refusée. Ajout de M8d (Tâche 17).
  */
-dash?: DashCopyChoiceView | null, };
+dash?: DashCopyChoiceView | null,
+/**
+ * Copie locale : nom de dossier annoncé par le plan ([`CopyFolder::name`]), pour une copie neuve ; s'il
+ * est pris entre-temps, le suivant libre. Une copie de la même adresse à compléter garde son dossier,
+ * quel que soit ce nom. `DownloadInfo::folder` dit le vrai dossier. `None` : nom fabriqué au
+ * lancement, à la date UTC. Sans effet sur une ressource seule. Ajout de M8g.
+ */
+folder?: string | null, };
 
 /**
  * État d'un téléchargement.
@@ -4292,7 +4308,7 @@ missing_detail?: Array<MissingResource> | null,
 missing_more?: number | null,
 /**
  * Representations d'une copie DASH finie lues en ligne (adresses restées
- * distantes) ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
+ * distantes), toujours 0 depuis M8g ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
  */
 online?: number | null,
 /**
@@ -4301,11 +4317,30 @@ online?: number | null,
  */
 replaced?: number | null,
 /**
- * Copie finie, relancée sur une précédente : fichiers gardés sans que le serveur ait donné
- * leur taille (rien ne dit qu'ils sont encore ceux du serveur) ; `null` pour une ressource
+ * Copie finie, relancée sur une précédente : fichiers que les réponses du serveur n'ont pas permis de
+ * juger (rien ne dit qu'ils sont encore les siens) ; `null` pour une ressource
  * seule. Ajout de M8d (Tâche 19).
  */
 unverified?: number | null,
+/**
+ * Copie finie, relancée sur une précédente : fichiers de la copie abîmés depuis (tronqués, vidés,
+ * changés), reçus ou écrits de nouveau à leur place ; `null` pour une ressource seule. Ajout de M8g.
+ */
+repaired?: number | null,
+/**
+ * Dossier de la copie (chemin complet), dès qu'il existe ; `null` pour une ressource seule, ou si
+ * une copie arrêtée n'a rien laissé. Ajout de M8g.
+ */
+folder?: string | null,
+/**
+ * Copie finie : fichiers de son dossier qui n'en font pas partie, jamais touchés (chemins dans ce
+ * dossier, 100 au plus) ; `null` sinon. Ajout de M8g.
+ */
+foreign?: Array<string> | null,
+/**
+ * Fichiers de même sorte au-delà de ceux listés ; `null` hors d'une copie finie. Ajout de M8g.
+ */
+foreign_more?: number | null,
 /**
  * Cause d'un échec (`Failed`).
  */
@@ -4357,7 +4392,9 @@ export type HlsCopyPlanView = { variants: Array<HlsVariantChoice>,
 estimate_bytes: number,
 /**
  * Place disponible : disque moins la marge, borne restante de l'espace de travail, moins
- * les téléchargements en cours. `download_start` refuse une estimation au-delà.
+ * les téléchargements en cours. `download_start` refuse une estimation au-delà, sauf celle d'une copie
+ * complétée ([`CopyFolder::resumed`]) : seul ce qui lui manque compte alors, pour son choix d'avant et
+ * le nouveau.
  */
 free_bytes: number,
 /**
@@ -4365,13 +4402,14 @@ free_bytes: number,
  */
 live: boolean,
 /**
- * Le manifeste copié (maître, ou playlist média demandée) sera réécrit : une de ses URI
- * (variante, rendu, playlist I-frame non choisis, URI absolue…) change, il n'est donc pas
- * copié octet pour octet et son original est gardé sous `<nom>.orig`. Calculé par la
- * réécriture du plan elle-même. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que
- * grandir).
+ * Le manifeste copié est réécrit, toujours : la copie a ses propres noms. L'original est gardé
+ * dans `origine/`. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que grandir).
  */
-master_rewritten?: boolean | null, };
+master_rewritten?: boolean | null,
+/**
+ * Dossier où la copie s'écrira. Ajout de M8g.
+ */
+folder?: CopyFolder | null, };
 
 /**
  * Ressource absente d'une copie (`DownloadInfo::missing_detail`).
@@ -4380,17 +4418,51 @@ export type MissingResource = {
 /**
  * URL entière (identifiants compris, décision du porteur du 2026-12-22).
  */
-url: string, cause: MissingCause, };
+url: string, cause: MissingCause,
+/**
+ * Vrai : pas reçue, mais son fichier, abîmé ou illisible pour l'instant, est gardé dans la copie. Ajout
+ * de M8g.
+ */
+kept?: boolean | null, };
 
 /**
  * Raison d'une ressource absente d'une copie.
  */
-export type MissingCause = { "type": "refused" } | { "type": "unreachable", net: NetFailure, } | { "type": "too_large", limit: number, } | { "type": "not_media" } | { "type": "name_collision" } | { "type": "unwritable" } | { "type": "link", path: string, outside: boolean, } | { "type": "occupied", path: string, } | { "type": "unreadable" };
+export type MissingCause = { "type": "refused" } | { "type": "unreachable", net: NetFailure, } | { "type": "too_large", limit: number, } | { "type": "not_media" } | { "type": "name_collision" } | { "type": "unwritable" } | { "type": "link", path: string, outside: boolean, } | { "type": "occupied", path: string, } | { "type": "unreadable" } | { "type": "uncopiable" } | { "type": "mount", path: string, };
 
 /**
  * Representation d'un MPD, par ses rangs dans le document (à partir de 0).
  */
 export type DashRepKey = { period: number, aset: number, rep: number, };
+
+/**
+ * Dossier d'une copie, annoncé avant de la lancer (`COPY.PATH.01`). Ajout de M8g.
+ */
+export type CopyFolder = {
+/**
+ * Chemin complet.
+ */
+path: string,
+/**
+ * Nom à rendre dans [`DownloadRequest::folder`] : celui du dossier, sauf une copie reprise que
+ * l'utilisateur a renommée hors de l'alphabet de l'application ; c'est alors le nom qu'aurait une
+ * copie neuve, si elle ne pouvait plus être reprise au lancement.
+ */
+name: string,
+/**
+ * Copie de la même adresse, déjà là, qui sera complétée ; sinon le dossier sera créé.
+ */
+resumed: boolean,
+/**
+ * Ce que d'autres lecteurs peuvent faire du chemin ; n'empêche rien.
+ */
+risks: Array<CopyPathRisk>, };
+
+/**
+ * Risque du chemin d'une copie DASH : `FFmpeg` peut lire un dossier voisin au lieu de la copie. Ajout de
+ * M8g.
+ */
+export type CopyPathRisk = "ampersand" | "dollars";
 
 /**
  * Choix d'une copie locale DASH (`NET.DL.03`).
@@ -4449,7 +4521,8 @@ free_bytes: number,
  */
 live: boolean,
 /**
- * Le MPD copié sera réécrit (adresses, encodage) ; son original est gardé sous `<nom>.orig`.
+ * Le MPD copié est réécrit, toujours : la copie a ses propres noms. L'original est gardé dans
+ * `origine/`.
  */
 mpd_rewritten: boolean,
 /**
@@ -4458,9 +4531,13 @@ mpd_rewritten: boolean,
 xlinks: number,
 /**
  * Representations choisies lues en ligne (adresses que la copie ne peut pas rendre locales) : elle
- * ne sera pas lisible entièrement hors ligne.
+ * ne sera pas lisible entièrement hors ligne. Toujours 0 depuis M8g.
  */
-online: number, };
+online: number,
+/**
+ * Dossier où la copie s'écrira. Ajout de M8g.
+ */
+folder?: CopyFolder | null, };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
@@ -4765,8 +4842,8 @@ export type ReconstructRequest = { session: SessionId, variant: number, };
  */
 export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef,
 /**
- * Copie locale (`NET.DL.02`) : texte d'origine de la playlist (`<nom>.orig`, gardé par la
- * copie quand elle l'a réécrite) au lieu de la copie ; absent ou `false` : la copie.
+ * Texte d'origine gardé à part ([`ManifestText::has_original`]) : il n'y en a plus depuis M8g,
+ * `true` est refusé ; absent ou `false` : le texte montré.
  * Ajout de la Tâche 9d (M8c ; le contrat ne fait que grandir).
  */
 original?: boolean | null, };
@@ -4902,14 +4979,22 @@ export type DownloadInfoRequest = { download: DownloadId, };
  * playlists des variantes, rend les variantes proposées, l'estimation de la taille de `choice`
  * et la place disponible dans `dest` ; délai borné.
  */
-export type DownloadPlanRequest = { url: string, choice: HlsCopyChoice, dest: DownloadDest, };
+export type DownloadPlanRequest = { url: string, choice: HlsCopyChoice, dest: DownloadDest,
+/**
+ * Date locale « AAAA-MM-JJ » du nom de dossier annoncé ; absente : date UTC. Ajout de M8g.
+ */
+date?: string | null, };
 
 /**
  * `download_plan_dash` (M8d, NET.DL.03) : lit le MPD `url` (une requête, et la taille annoncée des
  * fichiers entiers), rend ses Representations, l'estimation de la taille de `choice` et la place
  * disponible dans `dest` ; délai borné.
  */
-export type DownloadDashPlanRequest = { url: string, choice: DashCopyChoiceView, dest: DownloadDest, };
+export type DownloadDashPlanRequest = { url: string, choice: DashCopyChoiceView, dest: DownloadDest,
+/**
+ * Date locale « AAAA-MM-JJ » du nom de dossier annoncé ; absente : date UTC. Ajout de M8g.
+ */
+date?: string | null, };
 
 /**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.

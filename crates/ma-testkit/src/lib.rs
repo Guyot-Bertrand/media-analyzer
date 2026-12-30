@@ -17,6 +17,8 @@
 //!   de M8c.
 //! - `dash::DashFixture` (feature `http`) : copie d'une entrée DASH du corpus, MPD retouché et
 //!   segments retirés, décalés, gonflés ou complétés d'`emsg`.
+//! - [`ffmpeg_trace`], [`traced`] : fichiers ouverts et adresses contactées par `FFmpeg`, ou par un autre
+//!   programme, relevés par `strace`.
 //! - [`hevc`] : flux HEVC fabriqué, à cadence fixe et `pic_struct` au choix.
 //! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
 //!   injectables ; binaire `test-http-server` pour les tests e2e.
@@ -41,6 +43,7 @@ mod corrupt;
 pub mod cut;
 #[cfg(feature = "http")]
 pub mod dash;
+mod ffmpeg_trace;
 mod frame_code;
 pub mod hevc;
 #[cfg(feature = "http")]
@@ -64,6 +67,7 @@ pub use corpus::{
     corpus_file_if_present, manifest, parse_manifest, public_file, public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
+pub use ffmpeg_trace::{Trace, Traced, ffmpeg_trace, ffmpeg_trace_with, traced};
 pub use frame_code::{read_frame_code, read_frame_code_bits};
 pub use memory::{reset_vm_hwm, vm_hwm};
 pub use oracle::{

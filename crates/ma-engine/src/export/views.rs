@@ -90,6 +90,8 @@ pub(crate) enum ViewSource {
 pub(crate) struct ViewJob {
     pub media: Arc<dyn MediaFile>,
     pub file: String,
+    /// Son contenu ouvert, que l'export ne remplace pas.
+    pub session: Arc<crate::session::Session>,
     pub export: ViewExport,
     pub locale: Locale,
     pub source: ViewSource,
@@ -353,6 +355,7 @@ fn node_state(s: NodeState) -> Cell {
         NodeState::Warning => Cell::Enum("warning", msg::EXPORT_VIEW_NODE_WARNING),
         NodeState::Ok => Cell::Enum("ok", msg::EXPORT_VIEW_NODE_OK),
         NodeState::Pending => Cell::Enum("pending", msg::EXPORT_VIEW_NODE_PENDING),
+        NodeState::Partial => Cell::Enum("partial", msg::EXPORT_VIEW_NODE_PARTIAL),
     }
 }
 
@@ -1250,7 +1253,7 @@ pub(crate) fn run(
         ExportFormat::Csv => Format::Csv,
         ExportFormat::Text => Format::Text(Box::new(Text::new(job.locale))),
     };
-    let mut file = AtomicFile::create(Path::new(&job.export.path))?;
+    let mut file = AtomicFile::export(Path::new(&job.export.path), job.session.opened())?;
     let header = format.header(
         data.columns(),
         &job.export.view,
@@ -1604,6 +1607,7 @@ mod tests {
                 summary(TrIndicatorCode::PidMissing, Some(300), 1),
             ],
             indicators: Vec::new(),
+            outdated: false,
         };
         let csv: Vec<String> = tr_rows(&d)
             .map(|r| r.iter().map(Cell::csv).collect::<Vec<_>>().join(","))

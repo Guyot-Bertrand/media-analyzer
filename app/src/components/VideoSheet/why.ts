@@ -41,9 +41,18 @@ export const WHY_TEXTS = {
   start_lost: { short: "sheet-why-start-lost", long: "sheet-why-start-lost-long" },
   capture_start: { short: "sheet-why-capture-start", long: "sheet-why-capture-start-long" },
   before_pmt: { short: "sheet-why-before-pmt", long: "sheet-why-before-pmt-long" },
+  near_pmt: { short: "sheet-why-near-pmt", long: "sheet-why-near-pmt-long" },
+  before_access: { short: "sheet-why-before-access", long: "sheet-why-before-access-long" },
   disabled: { short: "sheet-why-disabled", long: "sheet-why-disabled-long" },
   other: { short: "sheet-why-other", long: "sheet-why-other-long" },
 } as const satisfies Record<UnjudgedReason, WhyText>;
+
+/** Bords normaux de la capture, dits en toutes lettres dans le résumé, sans effet sur le verdict. */
+export const EDGE_TEXTS = {
+  capture_start: "sheet-capture-start",
+  near_pmt: "sheet-near-pmt",
+  before_access: "sheet-before-access",
+} as const satisfies Partial<Record<UnjudgedReason, string>>;
 
 /** Sous-familles de conformité, par leur nom dans les réglages. */
 export type RuleFamily = RuleFamilyName;
@@ -106,10 +115,10 @@ export function mainReason(row: SheetRow): UnjudgedRule | null {
 
 /**
  * La raison retire quelque chose au contrôle : ni descripteur facultatif, ni règle qui n'avait rien à comparer,
- * ni règles coupées par l'utilisateur, ni première image coupée par le début de la capture.
+ * ni règles coupées par l'utilisateur, ni bord normal de la capture.
  */
 export function isRealGap(u: UnjudgedRule): boolean {
-  return u.why !== "no_descriptor" && u.why !== "not_compared" && u.why !== "disabled" && u.why !== "capture_start";
+  return u.why !== "no_descriptor" && u.why !== "not_compared" && u.why !== "disabled" && !Object.hasOwn(EDGE_TEXTS, u.why);
 }
 
 /** Raison en quelques mots. */

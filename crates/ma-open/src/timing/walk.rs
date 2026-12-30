@@ -199,7 +199,7 @@ impl<'a> Cutter<'a> {
                 .prev
                 .is_some_and(|prev| self.dropped(prev.offset, p.offset));
         let cut = if let Some(why) = p.start_lost {
-            if why == UnjudgedWhy::CaptureStart && !self.access.none {
+            if why.is_edge() && !self.access.none {
                 // Rien ne manque entre elle et la suivante. Sans point d'accès, sa vraie place peut être
                 // parmi celles qui se jugent : elle est en tête faute de PTS, et y laisse un trou.
                 Cut::Clean(why)

@@ -42,8 +42,6 @@ export interface HlsViewState {
   owner: SessionId;
   /** « Afficher les lignes reconstituées ». */
   showRecon: boolean;
-  /** Playlist dont l'original est montré (`playlistKey`). */
-  original: string | null;
   /** Blocs repliés d'une playlist. */
   collapsed: { key: string; blocks: ReadonlySet<number> } | null;
   /** Ligne active d'une playlist : rang affiché et nom (`rowName`). */
@@ -69,7 +67,6 @@ export const freshMpdView = (owner: SessionId): MpdViewState => ({
 export const freshHlsView = (owner: SessionId): HlsViewState => ({
   owner,
   showRecon: true,
-  original: null,
   collapsed: null,
   active: null,
   served: 0,

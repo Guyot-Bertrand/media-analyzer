@@ -4,10 +4,20 @@
 // un seul est donc en vol, demandé `ESTIMATE_DEBOUNCE_MS` après le dernier changement du choix. Une
 // réponse ne vaut que pour le choix courant ; sinon, le choix courant est demandé à son tour. En
 // attente tant qu'aucune réponse n'estime ce choix.
+import type { CopyFolder } from "@contract";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EngineFailure, asFailure } from "../../api/errors";
 import { useMsg } from "../../i18n/I18nProvider";
 import { useFailureText } from "../EmptyState/EmptyState";
+
+/**
+ * Jour local « AAAA-MM-JJ », qui nomme le dossier d'une copie neuve (M8g). `toISOString` donnerait celui
+ * d'UTC : la veille ou le lendemain, près de minuit.
+ */
+export function localDate(now = new Date()): string {
+  const pad = (n: number, width: number): string => String(n).padStart(width, "0");
+  return `${pad(now.getFullYear(), 4)}-${pad(now.getMonth() + 1, 2)}-${pad(now.getDate(), 2)}`;
+}
 
 /** Délai entre le dernier changement du choix et la demande de son estimation (revue I2). */
 export const ESTIMATE_DEBOUNCE_MS = 300;
@@ -55,8 +65,14 @@ export function useCopyList<V>(key: string, call: () => Promise<V>, onReady: (vi
   return list;
 }
 
-/** Estimation de `choice` ; `null` : rien à estimer (liste pas encore rendue, choix vide). */
-export function useCopyEstimate<C, V>(choice: C | null, call: (choice: C) => Promise<V>): CopyPlanState<V> {
+/**
+ * Estimation de `choice` ; `null` : rien à estimer (liste pas encore rendue, choix vide). `last` : la
+ * dernière rendue, même pour un autre choix.
+ */
+export function useCopyEstimate<C, V>(
+  choice: C | null,
+  call: (choice: C) => Promise<V>,
+): { estimate: CopyPlanState<V>; last: CopyPlanState<V> | null } {
   const planFailure = usePlanFailure();
   /** Dernière estimation rendue, et le choix (`key`) qu'elle estime. */
   const [estimated, setEstimated] = useState<{ key: string; plan: CopyPlanState<V> } | null>(null);
@@ -95,5 +111,18 @@ export function useCopyEstimate<C, V>(choice: C | null, call: (choice: C) => Pro
     }, ESTIMATE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [wanted]);
-  return estimated !== null && estimated.key === wanted ? estimated.plan : { status: "pending" };
+  return {
+    estimate: estimated !== null && estimated.key === wanted ? estimated.plan : { status: "pending" },
+    last: estimated?.plan ?? null,
+  };
+}
+
+/**
+ * Dossier à annoncer : celui de la liste, puis celui du dernier plan rendu (gardé pendant l'estimation
+ * suivante). Aucun après un plan refusé : rien ne sera ni créé ni complété.
+ */
+export function announcedFolder<V extends { folder?: CopyFolder | null }>(list: CopyPlanState<V>, last: CopyPlanState<V> | null): CopyFolder | null {
+  const first = list.status === "ready" ? (list.view.folder ?? null) : null;
+  if (last === null) return first;
+  return last.status === "ready" ? (last.view.folder ?? first) : null;
 }

@@ -9,9 +9,8 @@
 // Estimation : Σ débit déclaré × durée des variantes choisies, comparée à la place libre de la
 // destination ; au-delà, « Télécharger » est inactif et la raison dite. Une estimation de 0 est
 // « inconnue » (débit ou durée non déclarés), jamais présentée comme tenant dans la place libre.
-// Playlist en direct : la copie sera un instantané (avertissement). Maître réécrit (le plan le
-// dit, `master_rewritten` : variante, rendu ou playlist I-frame non choisis, URI absolue…) : il
-// n'est pas copié octet pour octet (dit sous le choix, Ruling 33). Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
+// Playlist en direct : la copie sera un instantané (avertissement). Le dossier de la copie est montré
+// avant de lancer (M8g, `CopyFolderNote`), et son nom rendu au lancement. Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
 import type { DownloadDest, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -21,7 +20,8 @@ import { useClient } from "../../store/context";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { useCopyEstimate, useCopyList } from "./useCopyEstimate";
+import { CopyFolderNote } from "./CopyFolderNote";
+import { announcedFolder, localDate, useCopyEstimate, useCopyList } from "./useCopyEstimate";
 import "../ErrorDialog/ErrorDialog.css";
 import "../OpenUrlDialog/OpenUrlDialog.css";
 import "./HlsCopyDialog.css";
@@ -36,7 +36,7 @@ export function formatClock(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-/** Choix envoyé au moteur : toutes cochées ⇒ `null` (toutes, maître copié tel quel). */
+/** Choix envoyé au moteur : toutes cochées ⇒ `null`. */
 function choiceOf(variants: readonly HlsVariantChoice[], checked: ReadonlySet<number>, audio: boolean, iframe: boolean): HlsCopyChoice {
   const all = variants.length > 0 && variants.every((v) => checked.has(v.rank));
   return { variants: all ? null : variants.filter((v) => checked.has(v.rank)).map((v) => v.rank), audio, iframe };
@@ -50,8 +50,8 @@ export function HlsCopyDialog({
 }: {
   url: string;
   dest: DownloadDest;
-  /** « Télécharger » : choix fait ; `live` : une playlist choisie est en direct. */
-  onStart: (choice: HlsCopyChoice, live: boolean) => void;
+  /** « Télécharger » : choix fait ; `live` : une playlist choisie est en direct ; `folder` : nom de dossier annoncé. */
+  onStart: (choice: HlsCopyChoice, live: boolean, folder: string | null) => void;
   onClose: () => void;
 }): JSX.Element {
   useModal();
@@ -71,7 +71,7 @@ export function HlsCopyDialog({
   }, []);
 
   // Liste des variantes : plan d'un choix vide (rendu même au-delà du budget du manifeste).
-  const planOf = (choice: HlsCopyChoice): Promise<HlsCopyPlanView> => client.call("download_plan", { url, choice, dest });
+  const planOf = (choice: HlsCopyChoice): Promise<HlsCopyPlanView> => client.call("download_plan", { url, choice, dest, date: localDate() });
   const list = useCopyList(
     `${dest} ${url}`,
     () => planOf({ variants: [], audio: false, iframe: false }),
@@ -81,19 +81,23 @@ export function HlsCopyDialog({
   const variants = list.status === "ready" ? list.view.variants : [];
   const choice = choiceOf(variants, checked, audio, iframe);
   const none = list.status === "ready" && choice.variants !== null && choice.variants.length === 0;
-  const estimate = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
+  const { estimate, last } = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
 
   const plan = estimate.status === "ready" ? estimate.view : null;
   const unknown = plan !== null && plan.estimate_bytes === 0;
-  const tooLarge = plan !== null && !unknown && plan.estimate_bytes > plan.free_bytes;
-  // Le moteur dit si le maître sera réécrit (Ruling 33) ; inconnu : rien n'est dit.
-  const rewritten = plan?.master_rewritten === true;
+  // Dossier annoncé avec la liste, puis pour le choix courant : dit avant que « Télécharger » soit actif.
+  const folder = announcedFolder(list, last);
+  // L'estimation vaut pour tout le choix : une copie complétée n'écrit que ce qui lui manque, et le moteur
+  // juge de la place au lancement.
+  const over = plan !== null && !unknown && plan.estimate_bytes > plan.free_bytes;
+  const resumed = plan?.folder?.resumed === true;
+  const tooLarge = over && !resumed;
   const live = plan?.live === true || (list.status === "ready" && list.view.live);
   const ready = plan !== null && !none && !tooLarge;
   const bytes = (n: number): string => formatBytes(n, l);
 
   const start = (): void => {
-    if (ready && plan !== null) onStart(choice, plan.live);
+    if (ready && plan !== null) onStart(choice, plan.live, plan.folder?.name ?? null);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -241,16 +245,16 @@ export function HlsCopyDialog({
                 t("hls-copy-estimate", { estimate: bytes(plan.estimate_bytes), free: bytes(plan.free_bytes) })
               )}
             </div>
+            {folder !== null && (
+              <CopyFolderNote
+                folder={folder}
+                over={over && resumed ? { estimate: bytes(plan.estimate_bytes), free: bytes(plan.free_bytes) } : null}
+              />
+            )}
             {live && (
               <div className="open-url-msg hls-copy-warn" data-testid="hls-copy-live">
                 <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
                 {t("hls-copy-live")}
-              </div>
-            )}
-            {rewritten && !none && (
-              <div className="open-url-msg hls-copy-note" data-testid="hls-copy-rewritten">
-                <Led state="info" size={12} label={t(LED_LABEL_IDS.info)} />
-                {t("hls-copy-rewritten")}
               </div>
             )}
             {reason !== null && (

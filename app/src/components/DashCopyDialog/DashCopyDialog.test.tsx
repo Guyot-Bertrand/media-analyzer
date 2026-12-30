@@ -1,7 +1,8 @@
 // Fenêtre de choix d'une copie locale DASH (M8d, NET.DL.03) : Representations groupées par Period
 // et AdaptationSet, audio, sous-titres et vignettes en option, estimation contre la place libre,
-// et ce que la copie ne sera pas (partielle, lue en ligne, réécrite, instantané, xlink).
-import type { ApiError, DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DownloadDashPlanRequest } from "@contract";
+// et ce que la copie ne sera pas (partielle, lue en ligne, instantané, xlink) ; dossier annoncé et
+// risques de son chemin (M8g, COPY.PATH.01).
+import type { ApiError, CopyFolder, DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DownloadDashPlanRequest } from "@contract";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
@@ -32,6 +33,16 @@ const REPS: DashRepChoice[] = [
   rep(1, 0, 0, { id: "1080p", bandwidth: 6_000_000, resolution: [1920, 1080] }),
 ];
 
+const FOLDER: CopyFolder = {
+  path: "/home/demo/.cache/media-analyzer/ws/cdn.lab-2026-12-30",
+  name: "cdn.lab-2026-12-30",
+  resumed: false,
+  risks: [],
+};
+
+/** Date envoyée au plan. */
+const DATE: unknown = expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/);
+
 function chosen(r: DashRepChoice, c: DashCopyChoiceView): boolean {
   const same = (k: DashRepChoice["key"]): boolean => k.period === r.key.period && k.aset === r.key.aset && k.rep === r.key.rep;
   if (c.reps?.some(same) === true) return true;
@@ -48,9 +59,10 @@ function engine(free: number, over: Partial<DashCopyPlanView> = {}, reps = REPS)
       estimate_bytes: list.filter((x) => x.chosen).reduce((a, x) => a + ((x.bandwidth ?? 0) * 100) / 8, 0),
       free_bytes: free,
       live: false,
-      mpd_rewritten: false,
+      mpd_rewritten: true,
       xlinks: 0,
       online: 0,
+      folder: FOLDER,
       ...over,
     };
   });
@@ -75,7 +87,7 @@ describe("DASH copy dialog", () => {
     // 1er appel : choix vide (liste rendue même au-delà du budget du manifeste).
     expect(transport.calls[0]).toEqual({
       method: "download_plan_dash",
-      request: { url: URL, choice: { reps: [], audio: false, text: false, images: false }, dest: "workspace" },
+      request: { url: URL, choice: { reps: [], audio: false, text: false, images: false }, dest: "workspace", date: DATE },
     });
     const groups = within(dialog).getAllByTestId("dash-copy-set");
     expect(groups).toHaveLength(2);
@@ -92,7 +104,7 @@ describe("DASH copy dialog", () => {
     expect(within(dialog).getByTestId("dash-copy-text")).toBeChecked();
     expect(within(dialog).getByTestId("dash-copy-images")).toBeDisabled();
     await waitFor(() => expect(within(dialog).getByTestId("dash-copy-reason")).toHaveTextContent("Place insuffisante"));
-    expect(last(transport)).toEqual({ url: URL, choice: { reps: null, audio: true, text: true, images: false }, dest: "workspace" });
+    expect(last(transport)).toEqual({ url: URL, choice: { reps: null, audio: true, text: true, images: false }, dest: "workspace", date: DATE });
     const start = within(dialog).getByTestId("dash-copy-start");
     expect(start).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(start);
@@ -105,11 +117,11 @@ describe("DASH copy dialog", () => {
     fireEvent.click(within(dialog).getByTestId("dash-copy-text"));
     await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
     const choice = { reps: [{ period: 0, aset: 0, rep: 1 }], audio: false, text: false, images: false };
-    expect(last(transport)).toEqual({ url: URL, choice, dest: "workspace" });
+    expect(last(transport)).toEqual({ url: URL, choice, dest: "workspace", date: DATE });
     expect(within(dialog).getByTestId("dash-copy-estimate")).toHaveTextContent("Estimation : 23,8 Mo");
     expect(within(dialog).getByTestId("dash-copy-partial")).toHaveTextContent("4 Representations non choisies ne seront pas copiées");
     fireEvent.click(start);
-    expect(onStart).toHaveBeenCalledWith(choice, false);
+    expect(onStart).toHaveBeenCalledWith(choice, false, FOLDER.name);
   });
 
   test("audio alone can be copied; nothing chosen is refused", async () => {
@@ -121,7 +133,7 @@ describe("DASH copy dialog", () => {
     const start = within(dialog).getByTestId("dash-copy-start");
     await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
     fireEvent.click(start);
-    expect(onStart).toHaveBeenCalledWith({ reps: [], audio: true, text: false, images: false }, false);
+    expect(onStart).toHaveBeenCalledWith({ reps: [], audio: true, text: false, images: false }, false, FOLDER.name);
     fireEvent.click(within(dialog).getByTestId("dash-copy-audio"));
     expect(within(dialog).getByTestId("dash-copy-reason")).toHaveTextContent("Cochez au moins une Representation");
     expect(start).toHaveAttribute("aria-disabled", "true");
@@ -129,13 +141,70 @@ describe("DASH copy dialog", () => {
 
   test("says before the copy what it will not be", async () => {
     covers("NET.DL.03");
-    const transport = engine(1e12, { live: true, mpd_rewritten: true, xlinks: 2, online: 1 });
+    const transport = engine(1e12, { live: true, xlinks: 2, online: 1 });
     const { dialog } = renderDialog(transport);
     expect(await within(dialog).findByTestId("dash-copy-online")).toHaveTextContent("1 Representation choisie sera lue en ligne");
     expect(within(dialog).getByTestId("dash-copy-online")).toHaveTextContent("hors ligne");
     expect(within(dialog).getByTestId("dash-copy-live")).toHaveTextContent("instantané");
-    expect(within(dialog).getByTestId("dash-copy-rewritten")).toHaveTextContent(".orig");
+    // Réécrit toujours, et l'application montre l'original : rien à en dire.
+    expect(dialog).not.toHaveTextContent(".orig");
     expect(within(dialog).getByTestId("dash-copy-xlinks")).toHaveTextContent("2 éléments xlink");
+  });
+
+  test("a base added by the engine is said", async () => {
+    covers("NET.DL.03");
+    const transport = engine(1e12);
+    const { dialog } = renderDialog(transport);
+    await waitFor(() => expect(within(dialog).getByTestId("dash-copy-start")).not.toHaveAttribute("aria-disabled"));
+    expect(within(dialog).queryByTestId("dash-copy-added")).toBeNull();
+    const all = REPS.map((r) => ({ ...r, chosen: true }));
+    transport.on("download_plan_dash", (): DashCopyPlanView => ({
+      reps: all,
+      estimate_bytes: 1000,
+      free_bytes: 1e12,
+      live: false,
+      mpd_rewritten: true,
+      xlinks: 0,
+      online: 0,
+      folder: FOLDER,
+    }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /720p/ }));
+    expect(await within(dialog).findByTestId("dash-copy-added")).toHaveTextContent("1 Representation ajoutée");
+  });
+
+  test("the ampersand warning shows and does not block", async () => {
+    covers("COPY.PATH.01");
+    const folder: CopyFolder = { ...FOLDER, path: "/home/demo/A & B/cdn.lab-2026-12-30", risks: ["ampersand"] };
+    const { dialog, onStart } = renderDialog(engine(1e12, { folder }));
+    const risk = await within(dialog).findByTestId("copy-risk-ampersand");
+    expect(risk).toHaveTextContent("Le chemin contient « & » : FFmpeg, et les lecteurs qui l’emploient, peuvent lire un dossier voisin");
+    expect(risk).toHaveTextContent("La copie reste possible.");
+    expect(within(dialog).queryByTestId("copy-risk-dollars")).toBeNull();
+    expect(within(dialog).getByTestId("copy-path").textContent).toBe(folder.path);
+    const start = within(dialog).getByTestId("dash-copy-start");
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
+    expect(within(dialog).queryByTestId("dash-copy-reason")).toBeNull();
+    fireEvent.click(start);
+    expect(onStart).toHaveBeenCalledWith({ reps: null, audio: true, text: true, images: false }, false, FOLDER.name);
+  });
+
+  test("a failed estimate hides the folder", async () => {
+    covers("COPY.PATH.01");
+    const refusal: ApiError = { type: "download", message: { id: "download-location-refused", params: [] } };
+    const view: DashCopyPlanView = { reps: REPS, estimate_bytes: 1, free_bytes: 1e12, live: false, mpd_rewritten: true, xlinks: 0, online: 0, folder: { ...FOLDER, resumed: true } };
+    const { dialog } = renderDialog(new FakeTransport().on("download_plan_dash", (r: DownloadDashPlanRequest) => (r.choice.audio ? (refusal as never) : view)));
+    expect(await within(dialog).findByTestId("copy-folder")).toHaveTextContent("elle sera complétée");
+    expect(await within(dialog).findByTestId("dash-copy-reason")).toHaveTextContent("Copie impossible");
+    expect(within(dialog).queryByTestId("copy-folder")).toBeNull();
+  });
+
+  test("a resumed copy is completed even if the whole choice would not fit", async () => {
+    covers("COPY.PATH.01", "COPY.RESUME.01");
+    const { dialog } = renderDialog(engine(120_000_000, { folder: { ...FOLDER, resumed: true } }));
+    expect(await within(dialog).findByTestId("copy-resumed-space")).toHaveTextContent("La place est vérifiée au lancement");
+    expect(within(dialog).getByTestId("copy-folder")).toHaveTextContent("elle sera complétée dans son dossier");
+    expect(within(dialog).queryByTestId("dash-copy-reason")).toBeNull();
+    expect(within(dialog).getByTestId("dash-copy-start")).not.toHaveAttribute("aria-disabled");
   });
 
   test("a refused location is said in the dialog, before anything is started", async () => {
@@ -146,11 +215,8 @@ describe("DASH copy dialog", () => {
       message: {
         id: "download-location-refused",
         params: [
-          ["kind", text("dash")],
-          ["place", text("folder")],
-          ["cause", text("character")],
-          ["character", text("?")],
-          ["url", text(URL)],
+          ["cause", text("cut")],
+          ["character", text("#")],
         ],
       },
     };
@@ -159,7 +225,8 @@ describe("DASH copy dialog", () => {
     // Rien n'a été lancé : pas d'« Échec du téléchargement ».
     expect(failed).toHaveTextContent(/^\S*Copie impossible/);
     expect(failed).not.toHaveTextContent("Échec du téléchargement");
-    expect(failed).toHaveTextContent("le dossier choisi contient le caractère « ? »");
+    expect(failed).toHaveTextContent("le chemin du dossier choisi contient « # »");
+    expect(failed).toHaveTextContent("FFmpeg coupe le chemin à ce caractère");
     expect(failed).toHaveTextContent("Choisissez une autre destination.");
     expect(within(dialog).getByTestId("dash-copy-start")).toHaveAttribute("aria-disabled", "true");
   });

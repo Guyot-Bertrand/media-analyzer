@@ -51,12 +51,16 @@ same_text = [
     "video-where-tile",
     "welcome-extensions",
     "welcome-mod-es-v",
-    "welcome-mod-tr-tip",
     "welcome-mod-ts",
     "welcome-mod-ts-tip",
     "welcome-mod-mp4",
     "welcome-mod-hls",
     "welcome-mod-dash",
+    "welcome-mod-declared",
+    "welcome-mod-manifests",
+    "welcome-mod-source",
+    "welcome-mod-timing",
+    "welcome-formats-explore",
     "data-group-manifest-dash",
     "export-view-col-pid",
     "export-view-col-stream-type",
@@ -108,7 +112,6 @@ same_text = [
     "tree-title",
     "video-zoom",
     "video-zoom-pct-tip",
-    "welcome-formats-analyses",
     "welcome-mod-audio",
     "welcome-mod-structure",
     "export-col-description",
@@ -611,6 +614,56 @@ needle = "welcome-mod-${it}"
 
 [[dynamic_prefixes]]
 prefix = "welcome-mod-report"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-source"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-video"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-subtitles"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-ads"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-metadata"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-conformance"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-timing"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-declared"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-manifests"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-bitrate"
 file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
 needle = "welcome-mod-${it}"
 

@@ -91,6 +91,8 @@ pub struct AdaptationSet {
 pub struct Representation {
     pub pos: Pos,
     pub id: Option<String>,
+    /// `@dependencyId` : Representations de la Period sans lesquelles celle-ci ne se décode pas.
+    pub dependency_ids: Vec<String>,
     pub bandwidth: Option<u64>,
     pub width: Option<u32>,
     pub height: Option<u32>,

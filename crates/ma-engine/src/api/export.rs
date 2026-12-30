@@ -50,8 +50,9 @@ pub struct ReportExport {
     /// Chemin absolu du fichier à écrire. Il est remplacé une fois l'export réussi, s'il existe :
     /// un fichier (même en lecture seule : seul le droit d'écrire dans le dossier compte) ou un
     /// lien symbolique (le lien est remplacé par le fichier, sa cible n'est pas touchée). Un
-    /// dossier est refusé (`Io { kind: "is_directory" }`). Annulé ou en échec, l'export ne
-    /// touche pas ce chemin.
+    /// dossier est refusé (`Io { kind: "is_directory" }`), le contenu ouvert aussi, par quelque
+    /// chemin ou lien que ce soit (`Io { kind: "opened_media" }`). Annulé ou en échec, l'export
+    /// ne touche pas ce chemin.
     pub path: String,
     pub format: ExportFormat,
     /// Filtre du rapport (celui de l'écran) ; absent : tous les messages des analyses

@@ -1,0 +1,17 @@
+/* Chemin d'une copie : la tête se coupe (« … »), puis le début du nom du dossier ; la fin du nom reste
+   entière. Éléments en ligne, pas une boîte flexible : la sélection rend le chemin d'un seul tenant, sans
+   saut de ligne. */
+.copy-path {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--fs-mono);
+  user-select: text;
+}
+
+.copy-path-cut {
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}

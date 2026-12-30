@@ -795,12 +795,21 @@ describe("final review of the milestone", () => {
     expect(summary()).toContain("1 image non jugée, sans effet sur le verdict : première image, coupée par le début de la capture");
     expect(summary()).not.toContain("en entier");
     view.unmount();
+    for (const [why, said] of [
+      ["near_pmt", "1 image non jugée, sans effet sur le verdict : première image, commencée juste avant la table (PMT)"],
+      ["before_access", "Images non jugées, sans effet sur le verdict : avant le premier point d'accès"],
+    ] as const) {
+      const edge = await show(engine(of(why)));
+      expect(summary()).toContain(said);
+      expect(summary()).not.toContain("en entier");
+      edge.unmount();
+    }
     const lost = await show(engine(of("start_lost")));
     expect(summary()).toContain("vidéo non jugée en entier (début d'image perdu)");
     lost.unmount();
     // Pas lu : jamais dit perdu, ni reçu.
     await show(engine(of("before_pmt")));
-    expect(summary()).toContain("vidéo non jugée en entier (début d'image avant la PMT)");
+    expect(summary()).toContain("vidéo non jugée en entier (début de la vidéo avant la PMT)");
     expect(summary()).not.toContain("perdu");
   });
 

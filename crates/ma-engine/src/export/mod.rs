@@ -249,7 +249,8 @@ pub(crate) fn run(
         return Err(ApiError::Cancelled);
     }
     sink.progress(0.0, JobStep::Writing);
-    let mut file = AtomicFile::create(std::path::Path::new(&job.export.path))?;
+    let mut file =
+        AtomicFile::export(std::path::Path::new(&job.export.path), job.session.opened())?;
     let format = match job.export.format {
         ExportFormat::Csv => {
             file.writer()

@@ -186,6 +186,7 @@ impl TimingRules {
                     | UnjudgedWhy::StartLost
                     | UnjudgedWhy::CaptureStart
                     | UnjudgedWhy::BeforePmt
+                    | UnjudgedWhy::NearPmt
             )
         );
         if lossy {

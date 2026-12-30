@@ -133,13 +133,46 @@ pub fn parse(bytes: &[u8], base: &Url) -> Result<(Mpd, Vec<Finding>), DashError>
 /// # Errors
 /// Comme [`parse`], sauf l'encodage.
 pub fn parse_str(text: &str, base: &Url) -> Result<(Mpd, Vec<Finding>), DashError> {
+    // Jamais annulée : le repli ne sert pas.
+    parse_str_cancellable(text, base, &mut || false).unwrap_or(Err(DashError::Xml { line: 1 }))
+}
+
+/// Éléments lus entre deux consultations de `cancelled`.
+const CANCEL_EVENTS: u32 = 1 << 10;
+
+/// [`parse_str`] annulable : `cancelled` est consulté au début puis à intervalle borné ; vrai, la
+/// lecture s'arrête et rend `None`.
+///
+/// # Errors
+/// Celles de [`parse_str`].
+pub fn parse_str_cancellable(
+    text: &str,
+    base: &Url,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Option<Result<(Mpd, Vec<Finding>), DashError>> {
     let _ = base;
+    match read(text, cancelled) {
+        Ok(None) => None,
+        Ok(Some(v)) => Some(Ok(v)),
+        Err(e) => Some(Err(e)),
+    }
+}
+
+/// `None` : annulée.
+fn read(
+    text: &str,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Option<(Mpd, Vec<Finding>)>, DashError> {
+    // Les positions du lecteur XML ne comptent pas le BOM.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if u64::try_from(text.len()).unwrap_or(u64::MAX) > 2 * MAX_MPD_BYTES {
         return Err(DashError::TooLarge {
             limit: "MAX_MPD_BYTES",
         });
     }
-    let mut b = build(text)?;
+    let Some(mut b) = build(text, cancelled)? else {
+        return Ok(None);
+    };
     let Some(mut mpd) = b.root.take() else {
         return Err(DashError::Xml {
             line: b.lines.line(u64::try_from(text.len()).unwrap_or(0)),
@@ -171,11 +204,14 @@ pub fn parse_str(text: &str, base: &Url) -> Result<(Mpd, Vec<Finding>), DashErro
             });
         }
     }
-    Ok((*mpd, findings))
+    Ok(Some((*mpd, findings)))
 }
 
-/// Lit le texte décodé.
-fn build(text: &str) -> Result<Builder<'_>, DashError> {
+/// Lit le texte décodé ; `None` : annulée.
+fn build<'t>(
+    text: &'t str,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Option<Builder<'t>>, DashError> {
     let mut b = Builder {
         text,
         lines: Lines::new(text),
@@ -191,8 +227,7 @@ fn build(text: &str) -> Result<Builder<'_>, DashError> {
         path_bytes: 0,
         root: None,
     };
-    b.run()?;
-    Ok(b)
+    Ok(b.run(cancelled)?.then_some(b))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -321,10 +356,14 @@ fn truncate(s: &str) -> String {
 }
 
 impl Builder<'_> {
-    fn run(&mut self) -> Result<(), DashError> {
+    /// Faux si la lecture est annulée.
+    fn run(&mut self, cancelled: &mut dyn FnMut() -> bool) -> Result<bool, DashError> {
         let text = self.text;
         let mut reader = NsReader::from_str(text);
-        loop {
+        for tick in (0..CANCEL_EVENTS).cycle() {
+            if tick == 0 && cancelled() {
+                return Ok(false);
+            }
             let start = reader.buffer_position();
             let (ns, ev) = match reader.read_resolved_event() {
                 Ok((ns, ev)) => {
@@ -359,7 +398,7 @@ impl Builder<'_> {
                 line: self.lines.line(u64::try_from(text.len()).unwrap_or(0)),
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     fn emit(
@@ -979,6 +1018,10 @@ impl Builder<'_> {
         Kind::Rep(Box::new(Representation {
             pos: Pos::default(),
             id: a.string("id"),
+            dependency_ids: a
+                .get("dependencyId")
+                .map(|v| v.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default(),
             bandwidth: self.num(a, "bandwidth"),
             width: self.num(a, "width").or(i.width),
             height: self.num(a, "height").or(i.height),
@@ -1503,6 +1546,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_is_cancellable() {
+        let base = Url::parse("http://h.test/m.mpd").unwrap();
+        let text = format!("<MPD>{}</MPD>", "<Period/>".repeat(5_000));
+        let mut asked = 0;
+        let all = parse_str_cancellable(&text, &base, &mut || {
+            asked += 1;
+            false
+        });
+        assert_eq!(all.unwrap(), parse_str(&text, &base));
+        assert!(asked > 3);
+        let mut left = 3;
+        let stopped = parse_str_cancellable(&text, &base, &mut || {
+            left -= 1;
+            left == 0
+        });
+        assert!(stopped.is_none() && left == 0);
+    }
+
+    #[test]
     fn base_url_text() {
         assert_eq!(element_text(" a&amp;b "), "a&b");
         assert_eq!(
@@ -1524,7 +1586,7 @@ mod tests {
             write!(text, "<u{i}/>").unwrap();
         }
         text += "</Period></MPD>";
-        let b = build(&text).unwrap();
+        let b = build(&text, &mut || false).unwrap().unwrap();
         assert_eq!(b.unknown_seen.len(), MAX_FINDINGS_PER_MESSAGE);
         assert_eq!(b.elements.len(), n);
         let unknown = b

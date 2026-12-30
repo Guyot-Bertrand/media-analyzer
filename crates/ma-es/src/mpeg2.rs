@@ -427,6 +427,10 @@ impl NalParser for Mpeg2 {
     fn dropped(&self) -> u64 {
         self.ev.dropped()
     }
+
+    fn access_from(&mut self, at: u64) {
+        self.ev.access_from(at);
+    }
 }
 
 #[cfg(test)]

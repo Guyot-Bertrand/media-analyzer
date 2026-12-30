@@ -459,7 +459,7 @@ const PICK_SKIPS = 32;
 
 /** Image sans horodatage lu, perdue ou reçue sans PTS : elle n'a pas d'instant à elle. */
 const undated = (p: PictureTiming | null): boolean => p !== null && p.at === undefined && p.dts === null;
-const LOST: readonly (TimingReason | null)[] = ["start_lost", "capture_start", "before_pmt"];
+const LOST: readonly (TimingReason | null)[] = ["start_lost", "capture_start", "before_pmt", "near_pmt"];
 /** Image perdue, sans horodatage lu. */
 const lostUndated = (p: PictureTiming | null): boolean => undated(p) && LOST.includes(p?.margin_reason ?? null);
 

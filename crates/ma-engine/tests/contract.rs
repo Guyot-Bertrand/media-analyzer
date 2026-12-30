@@ -481,7 +481,7 @@ fn errors_have_a_catalogued_message() {
 }
 
 /// Tous les genres d'E/S ; la correspondance exhaustive casse la compilation à tout ajout.
-fn every_io_kind() -> [IoKind; 7] {
+fn every_io_kind() -> [IoKind; 8] {
     let all = [
         IoKind::Truncated,
         IoKind::Modified,
@@ -490,6 +490,7 @@ fn every_io_kind() -> [IoKind; 7] {
         IoKind::AccessDenied,
         IoKind::Other,
         IoKind::IsDirectory,
+        IoKind::OpenedMedia,
     ];
     for kind in all {
         match kind {
@@ -499,14 +500,15 @@ fn every_io_kind() -> [IoKind; 7] {
             | IoKind::NotFound
             | IoKind::AccessDenied
             | IoKind::Other
-            | IoKind::IsDirectory => {}
+            | IoKind::IsDirectory
+            | IoKind::OpenedMedia => {}
         }
     }
     all
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 24] {
+fn every_request_field() -> [RequestField; 26] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -532,6 +534,8 @@ fn every_request_field() -> [RequestField; 24] {
         RequestField::Curves,
         RequestField::Points,
         RequestField::To,
+        RequestField::Date,
+        RequestField::Folder,
     ];
     for field in all {
         match field {
@@ -558,7 +562,9 @@ fn every_request_field() -> [RequestField; 24] {
             | RequestField::Audio
             | RequestField::Curves
             | RequestField::Points
-            | RequestField::To => {}
+            | RequestField::To
+            | RequestField::Date
+            | RequestField::Folder => {}
         }
     }
     all
@@ -971,8 +977,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1), vingt-deux depuis
     // `ManifestTextRequest.original` (M8c, Tâche 9d), vingt-trois depuis
     // `ComputedSegmentsRequest.rendition` (M8d, Tâche 16, tour 1), vingt-cinq depuis
-    // `TimingViewRequest.opened` et `TimingPictureRequest.eb_delay` (M8f, Tâche 14).
-    assert_eq!(optional, 25, "champs facultatifs des requêtes");
+    // `TimingViewRequest.opened` et `TimingPictureRequest.eb_delay` (M8f, Tâche 14), vingt-sept
+    // depuis `DownloadPlanRequest.date` et `DownloadDashPlanRequest.date` (M8g, Tâche 9).
+    assert_eq!(optional, 27, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names

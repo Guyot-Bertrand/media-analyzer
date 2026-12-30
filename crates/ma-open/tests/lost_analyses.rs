@@ -242,8 +242,9 @@ fn a_lost_picture_is_neither_accused_nor_cleared() {
                 let none: Vec<String> = Vec::new();
                 assert_eq!(new(&said.timing, &before.timing), none, "{what}");
                 assert_eq!(new(&said.buffers, &before.buffers), none, "{what}");
-                // Le débit se mesure sur une durée que le flux coupé n'a plus toujours.
-                let kept = |g: &&Gap| g.why != code && g.why != "too_short";
+                // Le débit se mesure sur une durée que le flux coupé n'a plus toujours, et les paramètres des
+                // images d'avant le premier point d'accès peuvent être restés avant la coupe.
+                let kept = |g: &&Gap| ![code, "too_short", "before_access"].contains(&g.why);
                 let gaps: Vec<_> = said.gaps.iter().filter(kept).collect();
                 assert_eq!(gaps, before.gaps.iter().collect::<Vec<_>>(), "{what}");
             }
@@ -284,6 +285,53 @@ fn a_head_that_is_not_the_capture_start_prevents_green() {
     }
     let has = |why: &str| said.gaps.iter().any(|g| g.why == why);
     assert!(has("before_pmt") && !has("start_lost"), "{:?}", said.gaps);
+}
+
+/// La même, quand la PMT arrive moins de 0,5 s après le début de la capture : bord normal, dit, et les images
+/// d'avant le premier point d'accès ne sont pas accusées.
+#[covers("LOST.ANA.01")]
+#[test]
+fn a_pmt_received_at_once_does_not_prevent_green() {
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let (ts, map) = load(name);
+        let intact = open("intact.ts", &ts);
+        let before = analysed(intact.media.as_ref());
+        let at = map[4..].iter().find(|p| p.packets.len() > 6).unwrap();
+        assert!(at.decode < 9, "{name}");
+        let media = open("near.ts", &first_pmt_after(&ts, at.packets[2]));
+        let media = media.media.as_ref();
+        let whys: Vec<_> = lost(media).iter().map(|f| f.integrity).collect();
+        assert!(
+            matches!(whys[..], [Integrity::StartLost(l)] if l.why == LostWhy::NearPmt),
+            "{name} : {whys:?}"
+        );
+        let said = analysed(media);
+        assert_eq!(said.faults, before.faults, "{name}");
+        for (rows, intact) in [
+            (&said.timing, &before.timing),
+            (&said.buffers, &before.buffers),
+        ] {
+            let near = of(rows, "near-pmt");
+            assert!(
+                !near.is_empty() && near.iter().all(|u| u.edge),
+                "{name} : {rows:#?}"
+            );
+            let more: Vec<_> = barriers(rows)
+                .difference(&barriers(intact))
+                .copied()
+                .collect();
+            assert!(more.is_empty(), "{name} : {more:?}");
+        }
+        let edges = ["near_pmt", "before_access"];
+        assert!(
+            edges.iter().all(|e| said.gaps.iter().any(|g| g.why == *e)),
+            "{:?}",
+            said.gaps
+        );
+        let kept = |g: &&Gap| !edges.contains(&g.why) && g.why != "too_short";
+        let gaps: Vec<_> = said.gaps.iter().filter(kept).collect();
+        assert_eq!(gaps, before.gaps.iter().collect::<Vec<_>>(), "{name}");
+    }
 }
 
 /// Rien ne manque après l'image coupée par le début de la capture : les suivantes se jugent toutes.

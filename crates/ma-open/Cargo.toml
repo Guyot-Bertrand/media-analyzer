@@ -24,6 +24,9 @@ ma-store = { path = "../ma-store" }
 ma-timing = { path = "../ma-timing" }
 ma-tr101290 = { path = "../ma-tr101290" }
 ma-ts = { path = "../ma-ts" }
+# Accès par descripteur au dossier d'une copie locale (`openat2`, `renameat2`).
+rustix = { version = "1.1.6", features = ["fs"] }
+sha2 = "0.11.3"
 thiserror = "2"
 url = "2"
 

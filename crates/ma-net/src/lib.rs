@@ -36,6 +36,8 @@
 //! | `TooLarge`       | `net-too-large`   | `url`, `limit` (octets)       |
 //! | `Cancelled`      | `net-cancelled`   | `url`                         |
 //! | `Refused`        | `net-refused`     | `url`                         |
+//! | `NotCopied(_)`   | `net-not-copied`  | `url`, `why`                  |
+//! | `CopyAltered`    | `net-copy-altered` | `url`                        |
 //!
 //! `net-tls-insecure` (`host`, `detail`) est l'avertissement d'un hôte ouvert malgré une erreur
 //! de certificat, ou atteint en clair par une redirection depuis HTTPS

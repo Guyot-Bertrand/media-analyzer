@@ -589,7 +589,10 @@ pub(crate) fn read_entry(
     // Image au début perdu dont les octets reçus commencent juste après la perte.
     let lost = match au.integrity {
         // Le début n'est pas perdu : il est hors du fichier, ou avant la PMT.
-        Integrity::StartLost(l) => !matches!(l.why, LostWhy::CaptureStart | LostWhy::BeforePmt),
+        Integrity::StartLost(l) => !matches!(
+            l.why,
+            LostWhy::CaptureStart | LostWhy::BeforePmt | LostWhy::NearPmt
+        ),
         _ => false,
     };
     if lost && map.loss.is_none() {

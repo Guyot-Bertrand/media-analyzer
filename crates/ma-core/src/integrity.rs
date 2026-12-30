@@ -14,6 +14,8 @@ pub enum LostWhy {
     CaptureStart,
     /// Le début de l'image est arrivé avant la PMT qui déclare la vidéo.
     BeforePmt,
+    /// De même, et cette PMT arrive moins de 0,5 s après le début de la capture : bord normal.
+    NearPmt,
 }
 
 /// Pourquoi le nombre d'images perdues ne se déduit pas.
@@ -80,12 +82,13 @@ const CODE_DAMAGED: u8 = 1;
 /// 1er code d'un début perdu : `CODE_LOST + 3 × raison + forme du compte`.
 const CODE_LOST: u8 = 2;
 
-const WHYS: [LostWhy; 5] = [
+const WHYS: [LostWhy; 6] = [
     LostWhy::SliceStart,
     LostWhy::PesStart,
     LostWhy::Nothing,
     LostWhy::CaptureStart,
     LostWhy::BeforePmt,
+    LostWhy::NearPmt,
 ];
 
 impl LostWhy {
@@ -97,7 +100,14 @@ impl LostWhy {
             LostWhy::Nothing => 2,
             LostWhy::CaptureStart => 3,
             LostWhy::BeforePmt => 4,
+            LostWhy::NearPmt => 5,
         }
+    }
+
+    /// Bord normal d'une capture : rien ne manque au flux, et l'image n'empêche pas « conforme ».
+    #[must_use]
+    pub const fn is_edge(self) -> bool {
+        matches!(self, LostWhy::CaptureStart | LostWhy::NearPmt)
     }
 }
 
@@ -222,7 +232,7 @@ mod tests {
             assert_eq!(i.is_start_lost(), matches!(i, Integrity::StartLost(_)));
         }
         // Codes inconnus, avec tout détail plausible.
-        for code in 17..=u8::MAX {
+        for code in 20..=u8::MAX {
             for detail in 0..4 {
                 assert_eq!(Integrity::from_parts(code, 0, detail), None, "{code}");
             }

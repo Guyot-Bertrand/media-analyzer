@@ -161,6 +161,46 @@ impl Template {
             .any(|p| matches!(p, Part::Id(Ident::Time, _)))
     }
 
+    /// Vrai si le modèle porte `$Number$`.
+    #[must_use]
+    pub fn uses_number(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|p| matches!(p, Part::Id(Ident::Number, _)))
+    }
+
+    /// Modèle des seuls segments d'une Representation : `$RepresentationID$` et `$Bandwidth$`
+    /// remplacés comme par [`Self::expand`], `$Number$`, `$Time$` et `$$` laissés. `None` s'il
+    /// dépasserait [`MAX_URL_BYTES`].
+    #[must_use]
+    pub fn of_representation(&self, rep_id: &str, bandwidth: u64) -> Option<String> {
+        let mut out = String::new();
+        for p in &self.parts {
+            match p {
+                Part::Lit(s) => out.push_str(&s.replace('$', "$$")),
+                Part::Id(Ident::RepresentationId, _) => encode(rep_id, &mut out),
+                Part::Id(Ident::Bandwidth, w) => {
+                    let _ = write!(out, "{bandwidth:0w$}");
+                }
+                Part::Id(id, w) => {
+                    out.push_str(if *id == Ident::Time {
+                        "$Time"
+                    } else {
+                        "$Number"
+                    });
+                    if *w > 0 {
+                        let _ = write!(out, "%0{w}d");
+                    }
+                    out.push('$');
+                }
+            }
+            if out.len() > MAX_URL_BYTES {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
     /// Identifiant qui change d'un segment à l'autre et sa largeur (`true` : `$Time$`), s'il n'y en a
     /// qu'un, écrit une fois.
     #[must_use]

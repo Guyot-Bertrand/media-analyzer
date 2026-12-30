@@ -14,6 +14,7 @@ import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/synthet
 import { renderWithApp } from "../../test/render";
 import { EventSource } from "./SegmentDetail";
 import { EVENT_KIND_NAME } from "./format";
+import { segmentLed } from "./SegmentTable";
 import { SegmentsView } from "./SegmentsView";
 
 /** Hauteur visible simulée des listes (jsdom ne calcule aucune mise en page) : 10 lignes. */
@@ -52,6 +53,8 @@ function engine(
     segments?: number;
     missing?: number;
     gap?: number;
+    notCopied?: number;
+    altered?: number;
     reconstructed?: number[];
     events?: number;
     /** Rang (à partir de 1) d'une balise `EXT-X-CUE-IN` non placée (après le dernier segment). */
@@ -71,6 +74,8 @@ function engine(
           const i = r.from + k;
           if (i === o.missing) return seg(i, { state: "missing", error: "404", size: null, led: "error", first_frame: null });
           if (i === o.gap) return seg(i, { state: "missing", error: "gap", size: null, first_frame: null });
+          if (i === o.notCopied) return seg(i, { state: "missing", error: "not_copied_pending", size: null, led: "partial", first_frame: null });
+          if (i === o.altered) return seg(i, { state: "missing", error: "copy_altered", size: null, led: "error", first_frame: null });
           // Segment reconstitué indexé : durée mesurée, début inconnu.
           if (o.reconstructed?.includes(i) === true) return seg(i, { reconstructed: true, measured: true, duration_s: 5.96, start_s: null });
           return seg(i);
@@ -158,6 +163,24 @@ const segRow = (i: number): HTMLElement => {
   if (r === undefined) throw new Error(`ligne ${i} absente`);
   return r;
 };
+
+describe("LED d'un segment absent", () => {
+  const led = (error: string, state: "error" | "warning" | "partial" | "ok") => segmentLed(seg(0, { state: "missing", error, led: state }));
+  test("pas copié : jamais vert, et une faute que dit le moteur se voit", () => {
+    covers("COPY.OPEN.01");
+    for (const error of ["not_copied", "not_copied_pending", "not_copied_not_media", "not_copied_unreadable", "not_copied_place", "not_copied_uncopiable"]) {
+      expect(led(error, "partial")).toBe("info");
+      expect(led(error, "ok")).toBe("info");
+      expect(led(error, "error")).toBe("err");
+      expect(led(error, "warning")).toBe("warn");
+    }
+    expect(led("404", "ok")).toBe("err");
+    expect(led("copy_altered", "ok")).toBe("err");
+    expect(led("gap", "ok")).toBe("info");
+    // Reçu, mais dans une variante incomplète : son état est le sien.
+    expect(segmentLed(seg(0, { led: "partial" }))).toBe("info");
+  });
+});
 
 describe("segments table", () => {
   test("the origin column tells listed from reconstructed segments, with their style, a measured duration after ≈ and a legend", async () => {
@@ -331,6 +354,15 @@ describe("segments table", () => {
     renderWithApp(<SegmentsView />, { transport: engine({ gap: 3 }), state: READY });
     await waitFor(() => expect(segRow(3)).toHaveAttribute("data-led", "info"));
     expect(segRow(3)).toHaveTextContent("absent (déclaré par EXT-X-GAP)");
+  });
+
+  test("a segment the local copy lacks is an information; a copied file altered since is an error", async () => {
+    covers("COPY.OPEN.01");
+    renderWithApp(<SegmentsView />, { transport: engine({ notCopied: 2, altered: 3 }), state: READY });
+    await waitFor(() => expect(segRow(2)).toHaveAttribute("data-led", "info"));
+    expect(segRow(2)).toHaveTextContent("absent (pas encore reçu, copie interrompue)");
+    expect(segRow(3)).toHaveAttribute("data-led", "err");
+    expect(segRow(3)).toHaveTextContent("absent (fichier de la copie manquant, illisible ou changé)");
   });
 
   test("a missing segment has no first picture: Enter says so", async () => {

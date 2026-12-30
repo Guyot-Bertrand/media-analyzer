@@ -23,14 +23,14 @@ import { SegmentDetail } from "./SegmentDetail";
 import { VirtualGrid, useGridScroll, type GridColumn } from "./VirtualGrid";
 
 /**
- * LED d'un segment : rouge s'il est absent, sinon l'état agrégé de ses messages. MPD : toujours
- * l'état du moteur ; absent sans message grave, une information. Absence déclarée par la playlist
- * (`EXT-X-GAP`) : une information.
+ * LED d'un segment : rouge s'il est absent, sinon l'état agrégé de ses messages. MPD, ou segment qu'une
+ * copie locale n'a pas : toujours l'état du moteur ; absent sans message grave, une information. Absence
+ * déclarée par la playlist (`EXT-X-GAP`) : une information.
  */
 export function segmentLed(r: SegmentView): LedState {
   if (r.state !== "missing") return LED_OF_STATE[r.led];
   if (r.error === "gap") return "info";
-  if (!hasPeriod(r)) return "err";
+  if (!hasPeriod(r) && r.error?.startsWith("not_copied") !== true) return "err";
   return r.led === "error" || r.led === "warning" ? LED_OF_STATE[r.led] : "info";
 }
 
@@ -85,6 +85,20 @@ export function useMissingReason(): (error: string | null) => string {
         return t("seg-error-cancelled");
       case "refused":
         return t("seg-error-refused");
+      case "not_copied":
+        return t("seg-error-not-copied");
+      case "not_copied_pending":
+        return t("seg-error-not-copied-pending");
+      case "not_copied_not_media":
+        return t("seg-error-not-copied-not-media");
+      case "not_copied_unreadable":
+        return t("seg-error-not-copied-unreadable");
+      case "not_copied_place":
+        return t("seg-error-not-copied-place");
+      case "not_copied_uncopiable":
+        return t("seg-error-not-copied-uncopiable");
+      case "copy_altered":
+        return t("seg-error-copy-altered");
       case "gap":
         return t("seg-error-gap");
       default:

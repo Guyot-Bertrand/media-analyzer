@@ -961,6 +961,7 @@ fn unreachable_segment_is_said() {
         assert_eq!(param(got, name), &Param::UInt(want), "{name}");
     }
     assert_eq!(param(got, "error"), &Param::Text("status".into()));
+    assert_eq!(param(got, "advice"), &Param::Text("server".into()));
     let why = reasons(m, run);
     assert!(
         why.iter().any(|(_, w)| w == "segment_unreachable"),

@@ -2,9 +2,9 @@
 // servi en local par `test-http-server`, aucune requête hors de la machine). Destination par
 // défaut : l'espace de travail du pont de test (`MA_WORK_DIR`, dossier temporaire supprimé avec
 // lui). 1) `ts_ref.ts` téléchargé puis ouvert comme un fichier local : image 0 peinte. 2) Copie
-// locale de `hls_cmaf` réduite à une variante : manifeste local ouvert, message « copie locale de
-// <URL> » au rapport, et « Voir l'original » dans la vue Manifeste (choix partiel : le maître est
-// réécrit, son original gardé). Ruling 35 (la case et un seul bouton « Ouvrir ») : 3) playlist
+// locale de `hls_cmaf` réduite à une variante : dossier annoncé avant de lancer (M8g), manifeste local
+// ouvert, message « copie locale de <URL> » au rapport, texte reçu du serveur dans la vue Manifeste ;
+// relancée, la copie est dite complétée dans le même dossier. Ruling 35 (la case et un seul bouton « Ouvrir ») : 3) playlist
 // servie sans extension, case cochée : le moteur la lit comme HLS, la fenêtre de copie locale
 // s'ouvre directement, sans avertissement ; 4) case décochée, URL en `.m3u8` : avertissement
 // discret, Entrée l'ouvre directement depuis le serveur.
@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
+import { expectCopyFolder, expectCutPath, expectWindowFits } from "./copy-window";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
 import { startTestHttpServer, type TestHttpServer } from "./http-server";
 
@@ -58,7 +59,7 @@ test("a TS file is downloaded to the workspace, then opened as a local file", as
 });
 
 test("hls_cmaf copied with one variant opens as a local manifest", async ({ app }) => {
-  covers("NET.DL.02");
+  covers("NET.DL.02", "COPY.PATH.01", "COPY.OPEN.01", "COPY.RESUME.01");
   test.setTimeout(180_000);
   const { page } = app;
   server = await startTestHttpServer(dirname(corpusFile("hls_cmaf/master.m3u8")));
@@ -66,9 +67,10 @@ test("hls_cmaf copied with one variant opens as a local manifest", async ({ app 
   await downloadUrl(page, url);
   const dialog = page.getByTestId("hls-copy-dialog");
   await expect(dialog.getByTestId("hls-copy-variant")).toHaveCount(2, { timeout: STEP_TIMEOUT_MS });
-  // Une variante : la 2e décochée ; le moteur dit que le maître sera réécrit.
+  const folder = await expectCopyFolder(dialog, server.origin, "Un dossier sera créé pour cette copie");
+  await expectCutPath(page, dialog);
+  // Une variante : la 2e décochée.
   await dialog.getByTestId("hls-copy-variant").nth(1).getByRole("checkbox").uncheck();
-  await expect(dialog.getByTestId("hls-copy-rewritten")).toBeVisible({ timeout: STEP_TIMEOUT_MS });
   const start = dialog.getByTestId("hls-copy-start");
   await expect(start).not.toHaveAttribute("aria-disabled", "true", { timeout: STEP_TIMEOUT_MS });
   await start.click();
@@ -78,15 +80,20 @@ test("hls_cmaf copied with one variant opens as a local manifest", async ({ app 
   const copyRow = page.getByTestId("report-row").filter({ hasText: "Copie locale de" });
   await expect(copyRow).toHaveCount(1, { timeout: STEP_TIMEOUT_MS });
   await expect(copyRow).toContainText(url);
-  // Vue Manifeste du maître : l'original (URI de la variante non choisie relative) se montre.
+  // Vue Manifeste du maître : le texte reçu, pas celui que la copie a réécrit (`v1/` pour la 1re variante,
+  // adresse absolue pour l'autre).
   await page.locator("#tab-manifest").click();
   await page.getByRole("radio", { name: /maître/i }).click();
-  const original = page.getByTestId("mf-show-original");
-  await expect(original).toBeVisible({ timeout: STEP_TIMEOUT_MS });
-  await expect(page.getByTestId("manifest-view")).toContainText("http://127.0.0.1");
-  await original.check();
-  await expect(page.getByTestId("manifest-view")).toContainText("v1/index.m3u8");
-  await expect(page.getByTestId("manifest-view")).not.toContainText(`${server.origin}/v1/index.m3u8`);
+  const manifest = page.getByTestId("manifest-view");
+  await expect(manifest).toContainText("v0/index.m3u8", { timeout: STEP_TIMEOUT_MS });
+  await expect(manifest).toContainText("v1/index.m3u8");
+  await expect(manifest).not.toContainText(`${server.origin}/v1/index.m3u8`);
+  // Relancée : la même copie, complétée.
+  await downloadUrl(page, url);
+  await expect(dialog.getByTestId("copy-folder")).toBeVisible({ timeout: STEP_TIMEOUT_MS });
+  expect(await expectCopyFolder(dialog, server.origin, "Une copie de cette adresse existe déjà")).toBe(folder);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
 });
 
 test("an extensionless HLS playlist, box checked, goes straight to the HLS copy window", async ({ app }) => {
@@ -151,14 +158,8 @@ test.describe("at 1366×768", () => {
       await downloadUrl(page, server.url("master.m3u8"));
       const dialog = page.getByTestId("hls-copy-dialog");
       await expect(dialog.getByTestId("hls-copy-variant")).toHaveCount(10, { timeout: STEP_TIMEOUT_MS });
-      const box = await dialog.boundingBox();
-      expect(box).not.toBeNull();
-      if (box !== null) {
-        expect(box.y).toBeGreaterThanOrEqual(0);
-        expect(box.y + box.height).toBeLessThanOrEqual(768);
-        expect(box.x + box.width).toBeLessThanOrEqual(1366);
-      }
-      await expect(dialog.getByTestId("hls-copy-start")).toBeInViewport();
+      await expect(dialog.getByTestId("hls-copy-estimate")).toContainText("place libre", { timeout: STEP_TIMEOUT_MS });
+      await expectWindowFits(page, dialog, "hls-copy-start");
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
     } finally {

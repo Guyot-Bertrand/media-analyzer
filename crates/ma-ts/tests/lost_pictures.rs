@@ -24,6 +24,7 @@ use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_trace::covers;
 use ma_ts::{
     AuInfo, EsMap, IndexOptions, PacketFormat, PacketScanner, PesAssembler, ScanEvent, TsIndex,
+    VideoIndex,
 };
 
 const MESSAGE: &str = "ts-picture-start-lost";
@@ -1785,7 +1786,7 @@ fn assert_head<'a>(
     );
     let said = said(sink, HEAD);
     let name = match why {
-        LostWhy::BeforePmt => "before_pmt",
+        LostWhy::BeforePmt | LostWhy::NearPmt => "before_pmt",
         LostWhy::PesStart => "pes_start",
         _ => "capture_start",
     };
@@ -2003,12 +2004,14 @@ fn pmt_late_message_only() {
 fn picture_across_the_pmt_says_so() {
     let ts = load("h264_720p_nob");
     let map = picture_map(&ts, VIDEO_PID);
-    for k in [0, 25] {
+    // 25 images par seconde : 0, 0,4 s, puis 0,6 et 1 s.
+    let (near, late) = (LostWhy::NearPmt, LostWhy::BeforePmt);
+    for (k, why) in [(0, near), (10, near), (15, late), (25, late)] {
         let p = &map[k].packets;
         let half = p.len() / 2;
         let what = format!("image {k}");
         let (_, got, sink) = indexed(with_pmts(&ts, &[(p[half], true)]));
-        let why = (LostWhy::BeforePmt, p.len() - half);
+        let why = (why, p.len() - half);
         assert_head(&got, &sink, why, &map[k + 1..], &what);
         assert_eq!(before_pmt(&sink), [k as u64 + 1], "{what}");
     }
@@ -2024,6 +2027,71 @@ fn picture_across_the_pmt_says_so() {
     let (_, got, sink) = indexed(cut);
     assert_eq!(got[0].start_lost().unwrap().why, LostWhy::BeforePmt);
     assert_eq!(before_pmt(&sink), [0u64; 0]);
+}
+
+/// Un flux qui a perdu des paquets avant l'image, ou dont rien ne date la PMT : jamais un bord normal.
+#[covers("LOST.PIC.02")]
+#[test]
+fn a_near_pmt_needs_a_clock_and_no_loss() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let p = &map[5].packets;
+    let near = with_pmts(&ts, &[(p[p.len() / 2], true)]);
+    let why = |ts: Vec<u8>| indexed(ts).1[0].start_lost().unwrap().why;
+    assert_eq!(why(near.clone()), LostWhy::NearPmt);
+    // Paquets de la vidéo entiers retirés dans une image d'avant.
+    let lost = drop_packets(&near, &map[2].packets[1..3]);
+    assert_eq!(why(lost), LostWhy::BeforePmt);
+    // PCR d'avant la PMT, le 1er excepté.
+    let is_pcr = |q: &[u8]| q[3] & 0x20 != 0 && q[4] > 0 && q[5] & 0x10 != 0;
+    let pcrs: Vec<usize> = (0..near.len() / 188)
+        .filter(|n| is_pcr(&near[n * 188..][..188]) && *n < p[0] as usize)
+        .collect();
+    assert!(pcrs.len() >= 3, "{pcrs:?}");
+    let at = pcrs[1] * 188;
+    // Nouvelle base de temps, annoncée par un paquet sans PCR.
+    let mut told = near.clone();
+    told[at + 5] = told[at + 5] & !0x10 | 0x80;
+    assert_eq!(why(told), LostWhy::BeforePmt);
+    // Horloge qui recule sans le dire : ce PCR est une demi-heure en avance (base sur 33 bits).
+    let mut back = near.clone();
+    back[at + 6] = back[at + 6].wrapping_add(10);
+    assert_eq!(why(back), LostWhy::BeforePmt);
+    // PCR retirés : `PCR_flag` à 0.
+    let mut mute = near;
+    for q in mute.as_chunks_mut::<188>().0 {
+        if q[3] & 0x20 != 0 && q[4] > 0 {
+            q[5] &= !0x10;
+        }
+    }
+    assert_eq!(why(mute), LostWhy::BeforePmt);
+}
+
+/// PMT exactement entre deux images : aucune n'est coupée, mais l'index dit que la vidéo a commencé avant
+/// elle, sauf si elle arrive aussitôt après le début du fichier, sans perte avant elle ; après elle, une perte
+/// n'y change rien.
+#[covers("LOST.PIC.02")]
+#[test]
+fn a_pmt_between_two_pictures_is_known() {
+    let ts = load("h264_720p_nob");
+    let map = picture_map(&ts, VIDEO_PID);
+    let at = |k: usize| with_pmts(&ts, &[(map[k].packets[0], true)]);
+    let begun = |ts: Vec<u8>| {
+        let (index, got, _) = indexed(ts);
+        assert!(got.iter().all(|g| g.start_lost().is_none()));
+        index.with_video(VIDEO_PID, VideoIndex::begun_before_pmt)
+    };
+    // 25 images par seconde.
+    for (k, late) in [(0, false), (5, false), (25, true)] {
+        assert_eq!(begun(at(k)), Some(late), "image {k}");
+    }
+    assert_eq!(
+        begun(drop_packets(&at(5), &map[2].packets[1..3])),
+        Some(true)
+    );
+    // Une image d'après, PMT comprise dans le décalage.
+    let inside: Vec<u64> = map[8].packets[1..3].iter().map(|p| p + 1).collect();
+    assert_eq!(begun(drop_packets(&at(5), &inside)), Some(false));
 }
 
 /// La capture commence dans une image, et la PMT arrive avant sa fin : son début est bien avant le

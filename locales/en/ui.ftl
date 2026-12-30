@@ -59,6 +59,7 @@ err-io-not-found = File or folder not found.
 err-io-access-denied = Access denied: insufficient permissions on the file or its folder.
 err-io-other = The file could not be read or written.
 err-io-is-directory = The path is a folder: choose a file name.
+err-io-opened-media = This file is part of the open content: the export would have replaced it. Nothing was written; choose another name.
 err-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
 err-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
 err-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
@@ -83,7 +84,7 @@ err-unsupported-encrypted = Encrypted variant: pictures are indexed and navigabl
 err-unsupported-not-ott = Operation only possible on OTT content (HLS or DASH manifest).
 err-unsupported-not-mp4 = Operation only possible on an MP4 (ISO BMFF) file.
 err-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
-err-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
+err-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, impossible to copy, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
 err-init-incompatible = Initialization segment refused; the fragment stays open.
 err-download = Download failed.
 err-manifest = Unreadable manifest.
@@ -990,6 +991,7 @@ tree-pcr-row-info = PID dedicated to the PCR, no elementary stream
 tree-pcr-row-tip = PID carrying the PCR (PCR_PID of the PMT) with no elementary stream; its messages count in the program state
 tree-tip-ok = No messages
 tree-tip-pending = Indexing in progress: provisional state
+tree-tip-partial = Incomplete local copy, a part is not judged
 tree-tip-errors = { $n ->
     [one] { $count } error
    *[other] { $count } errors
@@ -1209,6 +1211,8 @@ tr-state-complete = Analysis complete · { $size }
 tr-state-cancelled = Analysis stopped · { $percent } % · partial results
 tr-state-failed = Analysis failed · { $percent } % · partial results
 tr-state-unreadable = Analysis state unknown: reading the dashboard again failed
+tr-outdated = TR 101 290 settings have changed: these results come from the previous ones. Running the analysis again downloads the content again, so it waits for your request.
+tr-outdated-running = TR 101 290 settings have changed: this analysis uses the previous ones. Running it again downloads the content again, so it waits for your request.
 tr-stop = Stop
 tr-stop-tip = Stop the TR 101 290 analysis — partial results stay visible
 tr-rerun = Run again
@@ -1454,7 +1458,7 @@ welcome-title = Open a file to analyze
 welcome-intro = Transport Stream, raw elementary stream, MP4/MOV/fMP4, HLS or DASH. Multi-GB files open at once: indexing goes on in the background.
 welcome-open = Open a file…
 welcome-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4, HLS playlist or DASH MPD
-welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8 .mpd
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .es .bin · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8 .m3u .mpd
 welcome-extensions-tip = Recognized extensions; for any other extension, the format is asked when opening
 welcome-opening = Opening { $path }…
 welcome-drop-hint = or drop a file here
@@ -1470,41 +1474,73 @@ welcome-recent-clear = Clear the list
 welcome-recent-clear-tip = Clear the list of recent files (the files themselves are not touched)
 welcome-recent-empty = No recently opened file.
 welcome-formats-title = Available formats and analyses
-welcome-formats-containers = Containers and streams
-welcome-formats-analyses = Analyses
+welcome-formats-containers = Containers and sources
+welcome-formats-codecs = Codecs and tracks
+welcome-formats-checks = Checks
+welcome-formats-explore = Exploration
 welcome-mod-ts = MPEG-2 TS / TTS
-welcome-mod-ts-v = 188, 204, 208-byte packets · SPTS, MPTS
+welcome-mod-ts-v = 188, 192, 204, 208-byte packets · SPTS, MPTS
 welcome-mod-ts-tip = ISO/IEC 13818-1
 welcome-mod-es = Raw ES
 welcome-mod-es-v = H.264/AVC · H.265/HEVC · MPEG-2 Video
-welcome-mod-es-tip = Elementary streams without a container
+welcome-mod-es-tip = Video elementary streams without a container
 welcome-mod-mp4 = MP4 / MOV / fMP4
 welcome-mod-mp4-v = ISO BMFF, QuickTime, CMAF · lone fragment
-welcome-mod-mp4-tip = ISO/IEC 14496-12 and 14496-14; box tree, tracks, fragments and conformance checks
+welcome-mod-mp4-tip = ISO/IEC 14496-12 and 14496-14; box tree, tracks and fragments
 welcome-mod-hls = HLS
-welcome-mod-hls-v = local playlist or URL · TS and fMP4 segments
-welcome-mod-hls-tip = RFC 8216; variants, segments, manifest and playlist checks
+welcome-mod-hls-v = TS and fMP4 segments
+welcome-mod-hls-tip = RFC 8216; a live stream is read once, when opened; encrypted content is flagged, never decrypted
 welcome-mod-dash = DASH
-welcome-mod-dash-v = local MPD or URL · fMP4 and TS segments
-welcome-mod-dash-tip = ISO/IEC 23009-1; Periods, Representations, segments, MPD and its checks
+welcome-mod-dash-v = fMP4 and TS segments
+welcome-mod-dash-tip = ISO/IEC 23009-1; a live stream is read once, when opened; encrypted content is flagged, never decrypted
+welcome-mod-source = Sources
+welcome-mod-source-v = local file, HTTP or HTTPS URL · local copy of an HLS or DASH source
+welcome-mod-source-tip = Remote content is opened in place, or downloaded then opened
+welcome-mod-video = Video
+welcome-mod-video-v = H.264/AVC, H.265/HEVC, MPEG-2 Video: decoded and analyzed
+welcome-mod-video-tip = SDR, HDR10, HDR10+, HLG and Dolby Vision told apart; any other video codec (AV1, VP9, VC-1…) is listed, not analyzed
 welcome-mod-audio = Audio
-welcome-mod-audio-v = AAC, AC-3/E-AC-3, MPEG Audio: detection
-welcome-mod-audio-tip = Audio streams recognized and split into frames; no detailed audio analysis
-welcome-mod-structure = Structure
-welcome-mod-structure-v = PAT · CAT · PMT · SDT · bitrates per PID
-welcome-mod-structure-tip = Tree of the file’s tables and streams
+welcome-mod-audio-v = AAC, AC-3, E-AC-3, MPEG Audio: recognized, not analyzed
+welcome-mod-audio-tip = Frames located and aligned with the picture, audio/video offset measured; no decoding, playback or content analysis
+welcome-mod-subtitles = Subtitles
+welcome-mod-subtitles-v = DVB, teletext, WebVTT, TTML: recognized, not decoded
+welcome-mod-subtitles-tip = DVB and teletext in TS; WebVTT, TTML, tx3g and CEA-608 as MP4 tracks; in HLS and DASH, tracks listed with the manifest
+welcome-mod-ads = Advertising
+welcome-mod-ads-v = SCTE-35, HLS and DASH markers: located, content not decoded
+welcome-mod-ads-tip = SCTE-35 sections of a TS, emsg of an fMP4, EXT-X-CUE-OUT/IN, EXT-X-DATERANGE and EventStream, placed on the pictures when their time is known; SCTE-35 content is not decoded
+welcome-mod-metadata = Metadata
+welcome-mod-metadata-v = timed ID3, emsg (fMP4): located, content not decoded
+welcome-mod-metadata-tip = Events placed on the pictures; other data are listed as tracks, without content analysis
 welcome-mod-tr = TR 101 290
-welcome-mod-tr-v = priorities 1 and 2, in the background
-welcome-mod-tr-tip = ETSI TR 101 290
+welcome-mod-tr-v = priorities 1 and 2 (not 3), TS only
+welcome-mod-tr-tip = ETSI TR 101 290: synchronization, continuity, PAT, PMT, CAT, CRC, PCR and PTS; priority 3 indicators are not checked
+welcome-mod-conformance = Video conformance
+welcome-mod-conformance-v = profile, level, unit and output order, HDR · DVB optional
+welcome-mod-conformance-tip = H.264, HEVC and MPEG-2 against their standard; the DVB rules (ETSI TS 101 154), TS only, are enabled in the settings
+welcome-mod-timing = Timing, buffers
+welcome-mod-timing-v = margin, cadence, audio/video offset · T-STD, CPB, DPB, VBV
+welcome-mod-timing-tip = Timestamps and buffers of the reference decoder; whatever a container does not allow to measure is stated, with the reason
+welcome-mod-declared = MP4 / CMAF
+welcome-mod-declared-v = boxes, tables, fragments · declared versus measured
+welcome-mod-declared-tip = Declared key frames, codec configuration, dimensions, colors, durations and bitrates, compared with the stream
+welcome-mod-manifests = HLS / DASH
+welcome-mod-manifests-v = syntax, unreachable segments, durations, bitrate, alignment
+welcome-mod-manifests-tip = Playlists and MPDs are checked, then compared with their segments and from one variant to another
+welcome-mod-structure = Structure
+welcome-mod-structure-v = PAT, CAT, PMT, SDT · MP4 boxes · variants and segments
+welcome-mod-structure-tip = Tree of the file or of the manifest
+welcome-mod-bitrate = Bitrates
+welcome-mod-bitrate-v = per PID, over time (TS)
+welcome-mod-bitrate-tip = Table and graph of the bitrate of each PID of a TS
 welcome-mod-syntax = Syntax
-welcome-mod-syntax-v = bit by bit: VPS/SPS/PPS, SEI, slices
-welcome-mod-syntax-tip = Syntax elements of each picture, with their bytes
+welcome-mod-syntax-v = bit by bit: VPS/SPS/PPS, SEI, slice headers
+welcome-mod-syntax-tip = Syntax elements of each picture, with their bytes; in MPEG-2, sequence, GOP and picture headers
 welcome-mod-image = Picture
-welcome-mod-image-v = decoding, 50–400% zoom, Y/U/V, slices, tiles
+welcome-mod-image-v = 50–400% zoom, Y/U/V, slices, tiles
 welcome-mod-image-tip = Decoded picture, components and partitioning grid
 welcome-mod-report = Report
-welcome-mod-report-v = filters, grouping, CSV / text export
-welcome-mod-report-tip = Analysis messages, filterable and exportable
+welcome-mod-report-v = filters, grouping · CSV, text, diagnostic export
+welcome-mod-report-tip = Analysis messages, filterable and exportable; the diagnostic describes a defect with no real name or file content
 recent-list-label = Recent files
 recent-list-tip = Arrows to choose a file, Enter to open it
 recent-col-name = Name
@@ -1645,7 +1681,7 @@ set-export-format = Default export format
 set-export-format-tip = Format offered when exporting the report
 set-grp-general = General
 set-launch = Start analyses at the end of indexing
-set-launch-tip = Automatic: launched with hardware decoding, left on demand with software decoding
+set-launch-tip = Automatic: launched with hardware decoding, left on demand with software decoding. A remote MP4 or a TS read over HTTP always waits for a request: each analysis would download it
 set-launch-auto = Automatic
 set-launch-on-demand = On demand
 set-launch-always = Always
@@ -1682,7 +1718,7 @@ set-ext-none = No forced format: the format is recognized from the file content.
 set-ext-empty = Empty extension
 set-ext-collision = Extension “{ $ext }” entered twice
 set-num-invalid = whole number expected
-set-tr-note = TR 101 290 changes rerun the analysis of the open file.
+set-tr-note = TR 101 290 changes rerun the analysis of the open file, unless it has to be downloaded again: it then waits for your request.
 set-cancel-tip = Close without applying (Esc)
 set-apply = Apply
 set-apply-tip = Apply without closing
@@ -1800,6 +1836,13 @@ err-net-protocol = Invalid or interrupted server response ({ $url }).
 err-net-too-large = Resource too large to be read in one piece: the server does not support partial reads (Range). Download the file, then open it locally ({ $url }).
 err-net-cancelled = Request cancelled ({ $url }).
 err-net-refused = Resource refused: a playlist read over the network can only point to an HTTP or HTTPS resource ({ $url }).
+err-net-not-copied = Not in the local copy: { $url }. Nothing was requested from the server.
+err-net-not-copied-pending = Not received yet, the local copy was interrupted: { $url }. Nothing was requested from the server.
+err-net-not-copied-not-media = Not in the local copy, the server gave a manifest instead of media: { $url }.
+err-net-not-copied-unreadable = Not in the local copy, the playlist received is unreadable: { $url }.
+err-net-not-copied-place = Not in the local copy, its file could not be written: { $url }.
+err-net-not-copied-uncopiable = Not in the local copy, its Representation cannot be copied: { $url }.
+err-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Start the same copy again to repair it.
 
 ## Segments and Variants tabs (UI.SEG.TAB.01)
 
@@ -1849,6 +1892,13 @@ seg-error-protocol = protocol error
 seg-error-too-large = too large
 seg-error-cancelled = cancelled
 seg-error-refused = refused
+seg-error-not-copied = not in the local copy
+seg-error-not-copied-pending = not received yet, copy interrupted
+seg-error-not-copied-not-media = not copied: manifest received instead of media
+seg-error-not-copied-unreadable = not copied: playlist received unreadable
+seg-error-not-copied-place = not copied: file could not be written
+seg-error-not-copied-uncopiable = not copied: Representation impossible to copy
+seg-error-copy-altered = file of the copy missing, unreadable or changed
 seg-error-gap = declared by EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-click or Enter: first picture
 seg-none = No segment
@@ -2675,7 +2725,7 @@ open-url-dest = Save to
 open-url-dest-workspace = Workspace
 open-url-dest-workspace-tip = In the workspace: counted in its maximum size, deleted by “Empty the workspace”
 open-url-dest-downloads = Downloads folder
-open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept; an existing file is never overwritten
+open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept; a single file never overwrites an existing one, an HLS or DASH copy has its own folder
 open-url-download-go-tip = Download, then open (Enter)
 open-url-direct-warn = Opened directly from the server. Check “Download, then open” for a local copy (offline analysis, a frozen state of a live stream).
 download-title = Download
@@ -2713,38 +2763,57 @@ download-replaced = { $n ->
     [one] { $count } file from a previous copy replaced: its size changed on the server.
    *[other] { $count } files from a previous copy replaced: their size changed on the server.
 }
+download-repaired = { $n ->
+    [one] { $count } damaged file of the copy replaced: it had changed since the copy.
+   *[other] { $count } damaged files of the copy replaced: they had changed since the copy.
+}
 download-unverified = { $n ->
-    [one] { $count } file from a previous copy kept unchecked: the server did not give its size.
-   *[other] { $count } files from a previous copy kept unchecked: the server did not give their size.
+    [one] { $count } file from a previous copy kept unchecked: the server’s responses do not tell whether it is up to date.
+   *[other] { $count } files from a previous copy kept unchecked: the server’s responses do not tell whether they are up to date.
 }
 download-missing = { $count ->
     [one] { $count } missing resource, kept missing in the copy:
    *[other] { $count } missing resources, kept missing in the copy:
 }
+download-missing-or-damaged = { $count ->
+    [one] { $count } missing or damaged resource, not received:
+   *[other] { $count } missing or damaged resources, not received:
+}
+download-missing-kept = { $cause }; the file already in the copy is kept, start the same copy again to retry
 download-missing-more = { $n ->
     [one] and { $count } other
    *[other] and { $count } others
 }
 download-missing-list = Resources missing from the copy
 download-missing-refused = Refused or unresolvable URI: { $uri }
-download-cause-refused = refused (local file, outside the server or unresolvable)
+download-cause-refused = refused (local file, outside the server, too long or unresolvable)
 download-cause-unreachable = unreachable
+download-cause-protocol = invalid or incomplete server response
 download-cause-status = HTTP status { $status }
 download-cause-too-large = too large (over { $limit })
-download-cause-not-media = not media (playlist or MPD)
+download-cause-not-media = not media (playlist, MPD or error page)
 download-cause-name-collision = local name already taken by another resource
 download-cause-unwritable = could not be written
 download-cause-link = not written: “{ $path }” is a symbolic link { $outside ->
     [yes] that leads outside the destination folder
    *[no] that the copy does not follow
 }
-download-cause-occupied = not written: “{ $path }” already exists and was not replaced; delete it or choose another destination
+download-cause-occupied = not written: “{ $path }” already exists and was not replaced: nothing proves that the copy wrote it; delete or move it, then start the copy again to receive it
 download-cause-unreadable = unreadable manifest
+download-cause-uncopiable = Representation impossible to copy: its addresses cannot be computed, or no rewritten MPD can designate them
+download-cause-mount = not written: “{ $path }” is another disk, mounted inside the copy
 download-close = Close
 download-close-tip = Close (Esc); the copy stays open
+download-folder = Folder of the copy:
+download-foreign = Files found in the folder of the copy but not part of it; they were not touched:
 hls-copy-title = HLS local copy
 hls-copy-dest-workspace = Destination: workspace
 hls-copy-dest-downloads = Destination: Downloads folder
+copy-folder-new = A folder will be created for this copy in the chosen destination; it will hold all the files:
+copy-folder-resumed = A copy of this address already exists; it will be completed in its folder:
+copy-resumed-space = The estimate ({ $estimate }) covers the whole choice and exceeds the free space ({ $free }); what is already copied is not copied again, and what this copy lacks is completed. Space is checked at launch.
+copy-risk-ampersand = The path contains “&”: FFmpeg, and the players that use it, may read a neighbouring folder instead of this copy. The copy is still possible.
+copy-risk-dollars = The path contains “$$”: FFmpeg, and the players that use it, may read a neighbouring folder instead of this copy. The copy is still possible.
 hls-copy-pending = Reading the master and playlists… (up to one minute)
 hls-copy-variants = Variants
 hls-copy-all = All variants
@@ -2763,7 +2832,6 @@ hls-copy-estimating = Estimating the size…
 hls-copy-too-large = Not enough space: the estimate ({ $estimate }) exceeds the free space ({ $free }) at the destination. Choose fewer variants, or the other destination.
 hls-copy-none = Check at least one variant.
 hls-copy-live = Live playlist: the copy will be a snapshot of the segments listed at download time; the rest of the live stream is not copied.
-hls-copy-rewritten = The master will be rewritten: the URIs of the variants, renditions or I-frame playlists not chosen become absolute remote URLs; it is not copied byte for byte (the original is kept as “.orig”).
 hls-copy-start = Download
 hls-copy-start-tip = Copy the chosen playlists and segments, then open the local manifest
 hls-copy-cancel-tip = Esc
@@ -2791,6 +2859,10 @@ dash-copy-online = { $n ->
     [one] { $count } chosen Representation will be read online (an address the copy cannot make local): the copy will not be fully readable offline.
    *[other] { $count } chosen Representations will be read online (addresses the copy cannot make local): the copy will not be fully readable offline.
 }
+dash-copy-added = { $n ->
+    [one] { $count } Representation added: a checked Representation depends on it.
+   *[other] { $count } Representations added: checked Representations depend on them.
+}
 dash-copy-partial = { $n ->
     [one] { $count } Representation not chosen will not be copied; the copy will report it when opened.
    *[other] { $count } Representations not chosen will not be copied; the copy will report them when opened.
@@ -2799,11 +2871,8 @@ dash-copy-xlinks = { $n ->
     [one] { $count } xlink element is neither resolved nor copied.
    *[other] { $count } xlink elements are neither resolved nor copied.
 }
-dash-copy-rewritten = The MPD will be rewritten (local addresses, encoding): it is not copied byte for byte (the original is kept as “.orig”).
 dash-copy-start-tip = Copy the MPD and the chosen segments, then open the local MPD
 recent-origin = Downloaded from { $url }
-manifest-show-original = Show original
-manifest-show-original-tip = Local copy: show the manifest as received from the server (“.orig”), before its URIs were rewritten; same line numbers
 
 ## Tree of an MPD (M8d, UI.DASH.TREE.01); Period, AdaptationSet and Representation are not translated
 tree-dash-periods = { $n ->
@@ -3262,10 +3331,14 @@ sheet-why-start-lost = start of a picture lost
 sheet-why-start-lost-long = Pictures of the sequence have lost their start: they are neither read nor judged, and parameters may have been lost with them.
 sheet-why-capture-start = first picture cut by the start of the capture
 sheet-why-capture-start-long = The capture starts in the middle of the first picture, which is not judged. This is normal, and does not affect the verdict.
-sheet-why-before-pmt = start of a picture before the PMT
-sheet-why-before-pmt-long = The start of the first picture is before the table (PMT) that declares the video, and was not read: this picture is not judged, and parameters placed before this table may be missing.
+sheet-why-before-pmt = start of the video before the PMT
+sheet-why-before-pmt-long = The video starts before the table (PMT) that declares it, and what comes before this table was not read: a picture cut by it is not judged, and parameters placed before it may be missing.
+sheet-why-near-pmt = first picture started before the PMT
+sheet-why-near-pmt-long = The start of the first picture is before the table (PMT) that declares the video: it is not judged. This table arrives less than 0.5 s after the start of the capture: this is normal, and does not affect the verdict.
+sheet-why-before-access = pictures before the first access point
+sheet-why-before-access-long = Pictures before the first access point refer to parameters (SPS, PPS) that were not received: they are not judged. This is normal for a capture taken while on air, and does not affect the verdict.
 sheet-why-segment-unreachable = unreachable segment
-sheet-why-segment-unreachable-long = A remote segment could not be read.
+sheet-why-segment-unreachable-long = A segment could not be read.
 sheet-why-encrypted = encrypted video
 sheet-why-encrypted-long = The video is encrypted: its content cannot be checked.
 sheet-why-profile-unjudged = profile not covered
@@ -3409,6 +3482,8 @@ sheet-gaps = { $n ->
 } ({ $why })
 sheet-gaps-some = video not judged in full ({ $why })
 sheet-capture-start = 1 picture not judged, no effect on the verdict: first picture, cut by the start of the capture
+sheet-near-pmt = 1 picture not judged, no effect on the verdict: first picture, started just before the table (PMT) that declares the video
+sheet-before-access = Pictures not judged, no effect on the verdict: before the first access point, their parameters were not received
 sheet-raw-container = declared by the container
 sheet-reopen = Open the file again
 sheet-reopen-tip = Opens the file again and indexes it: its analyses start over
@@ -3521,6 +3596,7 @@ timing-why-unknown-level = the level of the stream is unknown
 timing-why-unknown-rate = the cadence is neither declared nor recognised
 timing-why-encrypted = the content is encrypted
 timing-why-loss = packets may be lost, or a splice is not announced
+timing-why-not-copied = a part is not in the local copy
 timing-why-damaged = bytes of the picture are lost
 timing-why-before-access = before the first access point, as at the start of any capture
 timing-why-access-late = no access point in the first 10 seconds
@@ -3568,6 +3644,7 @@ timing-why-unknown-fill = the stream does not say how much data the VBV holds (v
 timing-why-start-lost = the start of the picture is lost: it is not judged, and is not used to judge the others
 timing-why-capture-start = first picture, cut by the start of the capture: nothing is missing from the stream
 timing-why-before-pmt = the start of the picture is before the table (PMT) that declares the video, and was not read: the picture is not judged, and is not used to judge the others
+timing-why-near-pmt = the start of the picture is before the table (PMT) that declares the video, received less than 0.5 s after the start of the capture: this is normal, and nothing is missing from the stream
 timing-why-other = reason this version cannot name
 timing-break-tip = { $cause }, at { $at }. The curves stop and start again: nothing joins them.
 timing-cut = No curve at this zoom: every point holds a break, and drawing it would join two unrelated parts.

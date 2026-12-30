@@ -11,9 +11,8 @@
 // laisse le texte d'origine exact. Liste virtualisée (une playlist de 1 800 segments et plus, ou en
 // direct, reste fluide), focus unique (`aria-activedescendant`).
 //
-// Copie locale (M8c, NET.DL.02) : une playlist que la copie a réécrite a son texte d'origine
-// (`<nom>.orig`, `has_original`) ; « Voir l'original » le montre à la place de la copie (mêmes
-// numéros de ligne, sans lignes reconstituées), décoché à chaque changement de playlist.
+// Copie locale (M8g, COPY.OPEN.01) : le moteur rend toujours le texte reçu du serveur, jamais celui que la
+// copie a réécrit pour les autres lecteurs.
 //
 // Identifiants d'URL : le moteur rend le texte reçu tel quel, l'affichage et la copie aussi
 // (`user:pass@` et jetons compris : l'outil sert au diagnostic, décision du porteur du 2026-12-22).
@@ -84,20 +83,12 @@ function HlsView({ manifest, session, compact = false }: { manifest: StructureNo
   const owner = `${session}|${key}`;
 
   const [attempt, setAttempt] = useState(0);
-  /** « Voir l'original » coché pour cette playlist (copie locale). */
-  const original = view.original === key;
-  const textOwner = original ? `${owner}|orig` : owner;
-  const q = useEngineQuery(
-    "manifest_text",
-    { session, playlist, ...(original ? { original: true } : {}) },
-    { version, attempt },
-  );
+  const q = useEngineQuery("manifest_text", { session, playlist }, { version, attempt });
   // Texte montré : la réponse, ou la dernière de cette playlist pendant une relecture (jamais celle
-  // d'une autre playlist sous le nom de celle-ci, ni l'original sous le nom de la copie).
+  // d'une autre playlist sous le nom de celle-ci).
   const [kept, setKept] = useState<{ owner: string; value: ManifestText } | null>(null);
-  if (q.status === "ready" && (kept === null || kept.owner !== textOwner || kept.value !== q.value)) setKept({ owner: textOwner, value: q.value });
-  const text = q.status === "ready" ? q.value : kept !== null && kept.owner === textOwner ? kept.value : null;
-  const hasOriginal = text?.has_original === true;
+  if (q.status === "ready" && (kept === null || kept.owner !== owner || kept.value !== q.value)) setKept({ owner, value: q.value });
+  const text = q.status === "ready" ? q.value : kept !== null && kept.owner === owner ? kept.value : null;
 
   const { showRecon, collapsed, place } = view;
   const collapsedBlocks = collapsed?.key === key ? collapsed.blocks : NO_BLOCKS;
@@ -440,19 +431,6 @@ function HlsView({ manifest, session, compact = false }: { manifest: StructureNo
                   onChange={(e) => keep({ showRecon: e.currentTarget.checked })}
                 />
                 {t("manifest-show-reconstructed")}
-              </label>
-            </Tooltip>
-          )}
-          {(hasOriginal || original) && (
-            <Tooltip content={t("manifest-show-original-tip")}>
-              <label className="mf-check">
-                <input
-                  type="checkbox"
-                  checked={original}
-                  data-testid="mf-show-original"
-                  onChange={(e) => keep({ original: e.currentTarget.checked ? key : null })}
-                />
-                {t("manifest-show-original")}
               </label>
             </Tooltip>
           )}

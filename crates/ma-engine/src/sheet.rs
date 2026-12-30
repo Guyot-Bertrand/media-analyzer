@@ -429,6 +429,8 @@ fn reason(code: &str) -> UnjudgedReason {
         "start_lost" => R::StartLost,
         "capture_start" => R::CaptureStart,
         "before_pmt" => R::BeforePmt,
+        "near_pmt" => R::NearPmt,
+        "before_access" => R::BeforeAccess,
         _ => R::Other,
     }
 }
@@ -1365,6 +1367,8 @@ mod tests {
             "start_lost",
             "capture_start",
             "before_pmt",
+            "near_pmt",
+            "before_access",
         ] {
             assert_ne!(reason(code), UnjudgedReason::Other, "{code}");
         }

@@ -29,6 +29,12 @@ pub(crate) const OPEN_NOT_COPIED: MsgDef = MsgDef {
     id: "open-not-copied",
     params: &[],
 };
+/// Copie locale refusée : `fault`, défaut de sa table (`version`, `too_large`, `line`, `name`,
+/// `duplicate`, `fingerprint`, `link`), et sa ligne (0 : aucune).
+pub const OPEN_COPY_TABLE: MsgDef = MsgDef {
+    id: "open-copy-table",
+    params: &["fault", "line"],
+};
 /// Format reconnu, mais aucune image vidéo.
 pub(crate) const OPEN_NO_VIDEO: MsgDef = MsgDef {
     id: "open-no-video",
@@ -81,7 +87,8 @@ pub const OTT_PLAN_OVERFLOW: MsgDef = MsgDef {
 /// Segment d'une variante absent (`segment` : rang, `uri` : son URI, paramètres de contexte) :
 /// injoignable au dimensionnement ou perdu pendant la lecture ; l'indexation a repris après lui
 /// (SEG.MISSING.01). `number` : rang du segment ; `error` : genre d'échec (`unreachable`,
-/// `timeout`, `status`, `certificate`, `protocol`, `too-large`, `cancelled`, `refused`) ;
+/// `timeout`, `status`, `certificate`, `protocol`, `too-large`, `cancelled`, `refused`,
+/// `not-copied`, `copy-altered`) ;
 /// `status` : statut HTTP (0 hors `status`).
 pub const OTT_SEGMENT_LOST: MsgDef = MsgDef {
     id: "ott-segment-lost",
@@ -117,8 +124,8 @@ pub const OTT_MANIFEST_BUDGET: MsgDef = MsgDef {
     params: &["skipped", "max"],
 };
 
-/// Copie locale (M8c, `NET.DL.02`) : le manifeste ouvert est la copie locale de `url` (fichier
-/// `<manifeste>.media-analyzer-origin` à côté de lui). Information.
+/// Copie locale (M8c, `NET.DL.02`) : le manifeste ouvert est la copie locale de `url`, que
+/// dit sa table de correspondance. Information.
 pub const OTT_LOCAL_COPY: MsgDef = MsgDef {
     id: "ott-local-copy",
     params: &["url"],
@@ -129,6 +136,13 @@ pub const OTT_LOCAL_COPY: MsgDef = MsgDef {
 pub const OTT_LOCAL_COPY_LIVE: MsgDef = MsgDef {
     id: "ott-local-copy-live",
     params: &["url"],
+};
+
+/// Copie locale interrompue (`COPY.OPEN.01`) : ce qui n'a pas été reçu n'est pas analysé.
+/// Information.
+pub const OTT_LOCAL_COPY_PARTIAL: MsgDef = MsgDef {
+    id: "ott-local-copy-partial",
+    params: &[],
 };
 
 /// Segments non listés reconstitués (HLS.RECON.02, HLS.RECON.03) : `before` avant la fenêtre
@@ -183,10 +197,10 @@ pub const HLS_PLAYLIST_UNREACHABLE: MsgDef = MsgDef {
 };
 
 /// Information (NET.DL.02) : dans une copie locale, playlist média non copiée ; ni lue sur le
-/// serveur ni contrôlée. Contexte : `playlist`, `variant`, `uri`.
+/// serveur ni contrôlée ; `reason` : comme `error` de `ott-segment-lost`. Contexte : `playlist`, `variant`, `uri`.
 pub const HLS_PLAYLIST_NOT_COPIED: MsgDef = MsgDef {
     id: "hls-playlist-not-copied",
-    params: &[],
+    params: &["reason"],
 };
 
 /// Segment `number` (séquence) injoignable au sondage (`HEAD`, ou `GET` du début) :
@@ -273,6 +287,13 @@ pub const HLS_AVERAGE_BANDWIDTH_OFF: MsgDef = MsgDef {
 pub const HLS_AVERAGE_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
     id: "hls-average-bandwidth-unchecked",
     params: &["rendition"],
+};
+
+/// Copie locale à laquelle manquent `count` segments de la variante ou de son rendu audio :
+/// `AVERAGE-BANDWIDTH`, qui les compte tous, n'est pas contrôlé (HLS.CHECK.11).
+pub const HLS_AVERAGE_BANDWIDTH_PARTIAL: MsgDef = MsgDef {
+    id: "hls-average-bandwidth-partial",
+    params: &["count"],
 };
 
 /// Erreur (DASH.CHECK.05) : segment `segment` (numéro du modèle ou de la liste ; référence d'un
@@ -821,6 +842,13 @@ pub(crate) const PASS_AU_SKIPPED: MsgDef = MsgDef {
     id: "vid-pass-au-skipped",
     params: &["count", "first"],
 };
+/// Contrôle vidéo : images d'avant le premier point d'accès qui citent des jeux de paramètres absents, non
+/// jugées ; `access` : `later` (bord normal), `before_pmt` (vidéo commencée avant la PMT), `lost` (paquets perdus avant elles),
+/// ou `none` si le fichier n'a aucun point d'accès.
+pub(crate) const PASS_BEFORE_ACCESS: MsgDef = MsgDef {
+    id: "vid-pass-before-access",
+    params: &["count", "first", "access"],
+};
 /// Conformité : entrées de trop d'unités, dont la fin n'est pas examinée ; `limit` : unités
 /// examinées par entrée.
 pub(crate) const PASS_AU_CUT: MsgDef = MsgDef {
@@ -839,10 +867,13 @@ pub(crate) const PASS_ENCRYPTED: MsgDef = MsgDef {
     params: &["track"],
 };
 /// Contrôle vidéo : images dont le segment n'est plus joignable (absent du cache, et le serveur ne le
-/// donne plus) ; `number`, `error`, `status` : 1er segment perdu, sa cause, comme `ott-segment-lost`.
+/// donne plus) ; `number`, `error`, `status` : 1er segment perdu, sa cause, comme `ott-segment-lost` ;
+/// `advice` : ce qui peut le rendre lisible (`server`, `complete`, `remake`, ou `none`).
 pub(crate) const PASS_SEGMENTS_UNREACHABLE: MsgDef = MsgDef {
     id: "vid-pass-segments-unreachable",
-    params: &["count", "first", "segments", "number", "error", "status"],
+    params: &[
+        "count", "first", "segments", "number", "error", "status", "advice",
+    ],
 };
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
@@ -852,6 +883,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_NOT_FOUND,
     OPEN_UNRECOGNIZED,
     OPEN_NOT_COPIED,
+    OPEN_COPY_TABLE,
     OPEN_NO_VIDEO,
     OPEN_IO,
     OPEN_WORKSPACE,
@@ -867,6 +899,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OTT_MANIFEST_BUDGET,
     OTT_LOCAL_COPY,
     OTT_LOCAL_COPY_LIVE,
+    OTT_LOCAL_COPY_PARTIAL,
     HLS_RECONSTRUCTED,
     HLS_RECONSTRUCT_NO_PATTERN,
     HLS_RECONSTRUCT_BYTERANGE,
@@ -887,6 +920,7 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_BANDWIDTH_EXCEEDED,
     HLS_AVERAGE_BANDWIDTH_OFF,
     HLS_AVERAGE_BANDWIDTH_UNCHECKED,
+    HLS_AVERAGE_BANDWIDTH_PARTIAL,
     HLS_EVENTS_CAPPED,
     HLS_CUE_WITHOUT_SCTE35,
     HLS_SCTE35_NOT_DECLARED,
@@ -951,6 +985,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_DECL_FRAME_RATE,
     MP4_DECL_LIMIT,
     PASS_AU_SKIPPED,
+    PASS_BEFORE_ACCESS,
     PASS_AU_CUT,
     PASS_SEQUENCES_CUT,
     PASS_ENCRYPTED,

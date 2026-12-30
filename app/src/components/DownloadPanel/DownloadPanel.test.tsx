@@ -327,6 +327,8 @@ describe("download panel", () => {
             { url: "https://cdn.lab/v0/a.ts", cause: { type: "link", path: "/home/demo/ws/v0", outside: true } },
             { url: "https://cdn.lab/v1/a.ts", cause: { type: "link", path: "/home/demo/ws/v1", outside: false } },
             { url: "https://cdn.lab/b.ts", cause: { type: "occupied", path: "/home/demo/ws/b.ts" } },
+            { url: "https://cdn.lab/c.mp4", cause: { type: "uncopiable" } },
+            { url: "https://cdn.lab/v2/a.ts", cause: { type: "mount", path: "/home/demo/ws/v2" } },
           ],
           missing_more: 3,
         }),
@@ -334,7 +336,7 @@ describe("download panel", () => {
     );
     await waitFor(() => expect(transport.calls.some((c) => c.method === "open")).toBe(true));
     const rows = within(panel).getAllByTestId("download-missing-row");
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(7);
     expect(rows[0]).toHaveTextContent(seg);
     expect(rows[0]).toHaveTextContent("statut HTTP 404");
     expect(rows[1]).toHaveTextContent("URI refusée ou non résoluble : ../../x.ts");
@@ -343,8 +345,10 @@ describe("download panel", () => {
     expect(rows[2]?.textContent).toContain("non écrit\u00a0: «\u00a0/home/demo/ws/v0\u00a0» est un lien symbolique qui mène hors du dossier de destination");
     expect(rows[3]).toHaveTextContent("est un lien symbolique que la copie ne suit pas");
     expect(rows[4]).toHaveTextContent("« /home/demo/ws/b.ts » existe déjà et n’a pas été remplacé");
+    expect(rows[5]).toHaveTextContent("Representation impossible à copier : ses adresses ne se calculent pas");
+    expect(rows[6]).toHaveTextContent("« /home/demo/ws/v2 » est un autre disque, monté dans la copie");
     expect(within(panel).getByTestId("download-missing-more")).toHaveTextContent("et 3 autres");
-    expect(panel).toHaveTextContent("8 ressources absentes");
+    expect(panel).toHaveTextContent("10 ressources absentes");
     expect(within(panel).getByTestId("download-close")).toHaveFocus();
     fireEvent.click(within(panel).getByTestId("download-close"));
     expect(screen.queryByTestId("download-panel")).toBeNull();
@@ -366,13 +370,99 @@ describe("download panel", () => {
     act(() =>
       transport.emit({
         type: "download",
-        info: info(6, { url, state: "done", received: 10, files_done: 4, files_total: 4, path: "/home/demo/ws/index.m3u8", replaced: 1, unverified: 2 }),
+        info: info(6, { url, state: "done", received: 10, files_done: 4, files_total: 4, path: "/home/demo/ws/index.m3u8", replaced: 1, unverified: 2, repaired: 3 }),
       }),
     );
     expect(await within(panel).findByTestId("download-replaced")).toHaveTextContent("1 fichier d’une copie précédente remplacé");
+    expect(within(panel).getByTestId("download-repaired")).toHaveTextContent("3 fichiers abîmés de la copie remplacés");
     expect(within(panel).getByTestId("download-unverified")).toHaveTextContent("2 fichiers d’une copie précédente gardés sans vérification");
     expect(within(panel).queryByTestId("download-missing")).toBeNull();
     await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "open", request: { path: "/home/demo/ws/index.m3u8" } }));
+    fireEvent.click(within(panel).getByTestId("download-close"));
+    expect(screen.queryByTestId("download-panel")).toBeNull();
+  });
+
+  test("a damaged file that could not be received again is said kept, not absent", async () => {
+    covers("COPY.RESUME.01");
+    const url = "https://cdn.lab/v/index.m3u8";
+    const transport = new FakeTransport()
+      .on("download_plan", () => ({ variants: [{ rank: 0, bandwidth: 0, resolution: null, duration_s: 12 }], estimate_bytes: 0, free_bytes: 1e9, live: false }))
+      .on("download_start", () => 6)
+      .on("open", () => 2);
+    renderApp(transport);
+    startDownload(url);
+    const dialog = await screen.findByTestId("hls-copy-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(dialog).getByTestId("hls-copy-start"));
+    const panel = await screen.findByTestId("download-panel");
+    const [kept, gone] = ["https://cdn.lab/v/seg1.ts", "https://cdn.lab/v/seg2.ts"];
+    act(() =>
+      transport.emit({
+        type: "download",
+        info: info(6, {
+          url,
+          state: "done",
+          received: 10,
+          files_done: 4,
+          files_total: 4,
+          path: "/home/demo/ws/index.m3u8",
+          missing: [kept, gone],
+          missing_detail: [
+            { url: kept, cause: { type: "not_media" }, kept: true },
+            { url: gone, cause: { type: "unreachable", net: { kind: "status", status: 404, url: gone } } },
+          ],
+        }),
+      }),
+    );
+    const rows = await within(panel).findAllByTestId("download-missing-row");
+    expect(rows[0]).toHaveTextContent("pas un média (playlist, MPD ou page d’erreur) ; le fichier déjà dans la copie est gardé");
+    expect(rows[1]).not.toHaveTextContent("gardé");
+    expect(panel).toHaveTextContent("2 ressources absentes ou abîmées, non reçues");
+    expect(panel).not.toHaveTextContent("que la copie garde absentes");
+  });
+
+  test("start sends back the announced folder; the panel tells the folder really used, and foreign files", async () => {
+    covers("COPY.PATH.01", "COPY.SAFE.01");
+    const url = "https://demo-host/v/index.m3u8";
+    const dir = "/home/demo/Téléchargements";
+    const transport = new FakeTransport()
+      .on("download_plan", () => ({
+        variants: [{ rank: 0, bandwidth: 0, resolution: null, duration_s: 12 }],
+        estimate_bytes: 0,
+        free_bytes: 1e9,
+        live: false,
+        folder: { path: `${dir}/demo-host-2026-12-30`, name: "demo-host-2026-12-30", resumed: false, risks: [] },
+      }))
+      .on("download_start", () => 6)
+      .on("open", () => 2);
+    renderApp(transport);
+    startDownload(url);
+    const dialog = await screen.findByTestId("hls-copy-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(dialog).getByTestId("hls-copy-start"));
+    expect(transport.calls.at(-1)).toEqual({
+      method: "download_start",
+      request: { request: { url, dest: "workspace", hls: { variants: null, audio: true, iframe: false }, folder: "demo-host-2026-12-30" } },
+    });
+    const panel = await screen.findByTestId("download-panel");
+    expect(within(panel).queryByTestId("download-folder")).toBeNull();
+    // Le nom annoncé a été pris entre-temps : le vrai dossier est dit dès qu'il existe.
+    const folder = `${dir}/demo-host-2026-12-30-2`;
+    act(() => transport.emit({ type: "download", info: info(6, { url, received: 10, folder }) }));
+    expect(await within(panel).findByTestId("download-folder")).toHaveTextContent(`Dossier de la copie :${folder}`);
+    expect(within(panel).queryByTestId("download-foreign")).toBeNull();
+    act(() =>
+      transport.emit({
+        type: "download",
+        info: info(6, { url, state: "done", received: 10, files_done: 4, files_total: 4, path: `${folder}/index.m3u8`, folder, foreign: ["notes.txt", "v1/x.ts"], foreign_more: 5 }),
+      }),
+    );
+    // Rien d'autre à dire : le panneau reste pour ces fichiers.
+    const foreign = await within(panel).findByTestId("download-foreign");
+    expect(foreign).toHaveTextContent("ils n’ont pas été touchés");
+    expect(within(foreign).getAllByRole("listitem").map((e) => e.textContent)).toEqual(["notes.txt", "v1/x.ts"]);
+    expect(foreign).toHaveTextContent("et 5 autres");
+    expect(within(panel).getByTestId("copy-path").textContent).toBe(folder);
     fireEvent.click(within(panel).getByTestId("download-close"));
     expect(screen.queryByTestId("download-panel")).toBeNull();
   });

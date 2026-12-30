@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Param, Severity};
 use url::Url;
@@ -422,7 +423,11 @@ fn absolute(m: &str) -> bool {
     })
 }
 
-fn shared_list(urls: &[SegmentUrl]) -> SharedList {
+/// `SegmentURL` jugées entre deux lectures du jeton d'annulation.
+const CANCEL_URLS: u32 = 256;
+
+/// Annulée : les entrées déjà jugées seules ; les autres ne se calculent pas.
+fn shared_list(urls: &[SegmentUrl], cancel: Option<&AtomicBool>) -> SharedList {
     let probes = PROBE_BASES.map(|b| Url::parse(b).ok());
     let mut l = SharedList {
         urls: Arc::from(urls),
@@ -431,6 +436,9 @@ fn shared_list(urls: &[SegmentUrl]) -> SharedList {
         by_len: [Vec::new(), Vec::new(), Vec::new()],
     };
     for (i, u) in (0u32..).zip(urls) {
+        if i.is_multiple_of(CANCEL_URLS) && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            break;
+        }
         let mut j = Join {
             len: 0,
             shape: Shape::Absolute,
@@ -544,6 +552,7 @@ pub struct Segmenter<'a> {
     /// l'`AdaptationSet` n'en déclare pas (S24) ; aucune copie par Representation.
     bases: HashMap<(u32, u32), Arc<Url>>,
     counts: PreparedCounts,
+    cancel: Option<&'a AtomicBool>,
 }
 
 /// Segments de la Representation `rep` du MPD lu depuis `location` (un calcul isolé : pour
@@ -570,6 +579,18 @@ impl<'a> Segmenter<'a> {
             period_bases: HashMap::new(),
             bases: HashMap::new(),
             counts: PreparedCounts::default(),
+            cancel: None,
+        }
+    }
+
+    /// Comme [`Segmenter::new`], la lecture d'une longue liste étant arrêtée par `cancel`. Annulé, le
+    /// résultat de [`Segmenter::segments`] est incomplet : l'appelant relit `cancel` avant de s'en
+    /// servir.
+    #[must_use]
+    pub fn cancellable(mpd: &'a Mpd, location: &'a Url, cancel: &'a AtomicBool) -> Segmenter<'a> {
+        Segmenter {
+            cancel: Some(cancel),
+            ..Segmenter::new(mpd, location)
         }
     }
 
@@ -607,10 +628,10 @@ impl<'a> Segmenter<'a> {
         findings: &mut Vec<Finding>,
     ) -> Arc<SharedList> {
         let key = (d.urls.as_ptr() as usize, d.urls.len());
-        let counts = &mut self.counts;
+        let (counts, cancel) = (&mut self.counts, self.cancel);
         let (l, done) = self.lists.entry(key).or_insert_with(|| {
             counts.lists += 1;
-            (Arc::new(shared_list(&d.urls)), Reported::default())
+            (Arc::new(shared_list(&d.urls, cancel)), Reported::default())
         });
         for i in l.new_faults(base, done) {
             let i = i as usize;
@@ -868,7 +889,7 @@ impl<'a> Segmenter<'a> {
             let join = JoinBase::of(&base);
             let urls = match decls.iter().rev().find(|d| !d.urls.is_empty()) {
                 Some(d) => self.list(d, join, &mut findings),
-                None => Arc::new(shared_list(&[])),
+                None => Arc::new(shared_list(&[], None)),
             };
             if let Some(d) = decls.iter().rev().find(|d| d.initialization.is_some())
                 && let Some(i) = &d.initialization
@@ -1069,6 +1090,29 @@ impl SegmentIter {
             .filter(|_| self.kind == AddressingKind::TemplateTimeline)
     }
 
+    /// Suites (instant, durée, nombre) des segments d'un modèle dont le nombre dépend de la fin de la
+    /// Period ou de l'heure (durée fixe, `S` sans fin) ; `None` : tout autre adressage.
+    pub(crate) fn unfixed_runs(&self) -> Option<Vec<(u64, u64, u64)>> {
+        if !matches!(self.source, Source::Template(_)) || self.len == 0 {
+            return None;
+        }
+        if self.runs.is_empty() && self.open.is_none() {
+            let (t, d) = self.time(0)?;
+            return (d > 0).then(|| vec![(t, d, self.len)]);
+        }
+        let open = self.open?;
+        let mut left = self.len;
+        let mut out = Vec::new();
+        for r in self.runs.iter().chain([&open]) {
+            let n = r.count.min(left);
+            if n > 0 {
+                out.push((r.t, r.d, n));
+            }
+            left -= n;
+        }
+        Some(out)
+    }
+
     /// `@startNumber`.
     pub(crate) fn start_number(&self) -> u64 {
         self.start_number
@@ -1145,6 +1189,12 @@ impl SegmentIter {
             suffix: url[at + mark.len()..].to_owned(),
             time,
         })
+    }
+
+    /// Vrai si l'URL d'un segment dépend de `$Number$`.
+    #[must_use]
+    pub fn uses_number(&self) -> bool {
+        matches!(&self.source, Source::Template(t) if t.uses_number())
     }
 
     /// Vrai si l'URL d'un segment dépend de `$Time$`.
@@ -1295,6 +1345,31 @@ impl SegmentIter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Annulée, la lecture d'une liste s'arrête : aucune entrée n'est jugée.
+    #[test]
+    fn long_list_is_cancellable() {
+        let at = Url::parse("http://h.test/m.mpd").unwrap();
+        let text = format!(
+            "<MPD><Period duration=\"PT9S\"><AdaptationSet><Representation><SegmentList duration=\"1\">{}</SegmentList></Representation></AdaptationSet></Period></MPD>",
+            "<SegmentURL media=\"a\"/>".repeat(9)
+        );
+        let (mpd, _) = crate::parse_str(&text, &at).unwrap();
+        let rep = RepRef {
+            period: 0,
+            set: 0,
+            rep: 0,
+        };
+        let cancel = AtomicBool::new(false);
+        let read = |cancel| {
+            Segmenter::cancellable(&mpd, &at, cancel)
+                .segments(rep)
+                .unwrap()
+        };
+        assert_eq!(read(&cancel).iter().count(), 9);
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(read(&cancel).iter().count(), 0);
+    }
 
     #[test]
     fn invalid_url_never_panics() {

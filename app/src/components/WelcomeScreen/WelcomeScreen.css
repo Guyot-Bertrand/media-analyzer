@@ -1,5 +1,6 @@
 /* Écran d'accueil (Accueil.dc.html) : barre de titre (64 px), contenu centré (1360 px au plus) sur
-   bg-1, colonne principale et panneau des formats, barre d'état (24 px). */
+   bg-1, ouverture et récents côte à côte, panneau des formats dessous, barre d'état (24 px). À partir
+   de 1200 px de large, tout tient sur un écran de 1366 × 768 : la liste des récents défile seule. */
 .welcome-screen {
   height: 100%;
   display: flex;
@@ -22,19 +23,18 @@
 .welcome-inner {
   max-width: 1360px;
   margin: 0 auto;
-  padding: 48px 32px;
+  padding: 20px 32px;
   box-sizing: border-box;
   display: flex;
-  flex-wrap: wrap;
-  gap: 32px;
+  flex-direction: column;
+  gap: 20px;
 }
 
-.welcome-main {
-  flex: 999 1 640px;
+.welcome-start {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: var(--space-4);
 }
 
 .welcome-title {
@@ -55,12 +55,20 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  padding: 44px 24px;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px 24px;
   border: 1.5px dashed var(--line-strong);
   border-radius: var(--radius-card);
   background: var(--bg-field);
   text-align: center;
+}
+
+.welcome-open-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
 }
 
 .welcome-open[data-dragging] {
@@ -115,6 +123,13 @@
   color: var(--text-2);
 }
 
+.welcome-recent {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .welcome-recent-head {
   display: flex;
   align-items: center;
@@ -138,7 +153,9 @@
 }
 
 .welcome-recent-clear {
+  flex: none;
   height: 24px;
+  white-space: nowrap;
   padding: 0 var(--space-2);
   border: 0;
   border-radius: 4px;
@@ -284,17 +301,24 @@
   font-size: var(--fs-small);
 }
 
-/* Panneau des formats et analyses (cartes bg-2, bord line, rayon 8 px). */
+/* Panneau des formats et analyses (cartes bg-2, bord line, rayon 8 px), deux par deux, ou les quatre
+   de front dès que la largeur le permet. */
 .welcome-aside {
-  flex: 1 1 360px;
+  flex: none;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-2);
+}
+
+.welcome-modules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
 }
 
 .welcome-module {
-  padding: 14px 16px;
+  padding: 10px 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-2);
@@ -302,7 +326,7 @@
 
 .welcome-module-title {
   display: block;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
   font-weight: 600;
 }
 
@@ -320,12 +344,52 @@
 }
 
 .welcome-module-item dt {
-  width: 132px;
+  width: 88px;
   flex: none;
+  overflow-wrap: break-word;
   color: var(--text-2);
 }
 
 .welcome-module-item dd {
   margin: 0;
+  min-width: 0;
   color: var(--text);
+}
+
+@media (min-width: 1200px) {
+  .welcome-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    /* 512 px : les dix récents (`MAX_RECENT`) sans défiler, quand la hauteur le permet. */
+    grid-template-rows: minmax(240px, 512px) auto;
+    align-content: start;
+    height: 100%;
+  }
+
+  .welcome-open {
+    flex: 1;
+  }
+
+  .welcome-aside {
+    grid-column: 1 / -1;
+  }
+
+  .welcome-modules {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .welcome-recent .recent-table {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .welcome-recent .recent-head {
+    flex: none;
+  }
+
+  .welcome-recent .recent-list {
+    min-height: 0;
+    overflow-y: auto;
+  }
 }

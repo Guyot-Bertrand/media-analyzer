@@ -119,8 +119,7 @@ const HEALTHY: [&str; 12] = [
 
 /// Fichiers fautifs par ailleurs (transport, MP4, manifeste), dont la vidéo reste saine : la
 /// conformité n'y accuse pas l'encodeur. Les entrées qui attendent un message vidéo sont à part.
-const FAULTY_ELSEWHERE: [&str; 6] = [
-    "hevc_720p_cut",
+const FAULTY_ELSEWHERE: [&str; 5] = [
     "tr_cc",
     "tr_pts",
     "tr_flood",
@@ -147,6 +146,14 @@ fn clean_corpus_has_no_finding() {
         let ott = path.extension().is_some_and(|e| e == "m3u8" || e == "mpd");
         silent(name, &if ott { variant(&path) } else { file(&path) });
     }
+    // Coupé au milieu d'un GOP : les images d'avant le point d'accès ne sont pas jugées, et c'est dit.
+    let cut = file(&corpus_file("hevc_720p_cut"));
+    let ids: Vec<_> = cut.iter().map(|m| (m.id.as_str(), m.severity)).collect();
+    assert_eq!(
+        ids,
+        [("vid-pass-before-access", Severity::Info)],
+        "{cut:#?}"
+    );
 }
 
 /// Même chose sur les gros fichiers sains présents (`cargo xtask corpus gen --big`).
@@ -337,6 +344,11 @@ const FAULTY_TESTS: &[(&str, &str, &str)] = &[
         "vid-pass-au-skipped",
         "ma-open/tests/conformance.rs",
         "oversized_au_skipped_and_said",
+    ),
+    (
+        "vid-pass-before-access",
+        "ma-open/tests/conformance.rs",
+        "pictures_before_the_first_access_point_are_not_accused",
     ),
     (
         "vid-pass-sequences-cut",

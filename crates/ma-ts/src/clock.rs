@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use ma_core::Pcr;
 
 /// Période de bouclage d'une valeur de PCR (base sur 33 bits, extension de 300), en ticks.
-const PCR_WRAP: u64 = (1 << 33) * 300;
+pub(crate) const PCR_WRAP: u64 = (1 << 33) * 300;
 /// Plus grand écart de PCR d'un intervalle valide : 100 ms.
 const MAX_INTERVAL_TICKS: u64 = 2_700_000;
 /// Nombre d'intervalles valides gardés par PID ; le débit courant est leur médiane.

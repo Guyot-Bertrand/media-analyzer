@@ -147,7 +147,8 @@ function asFailure(e: unknown): Failure {
 const FOCUS_AFTER = "[data-open-focus]";
 
 /** Choix d'une copie locale, et son format. */
-type CopyChoice = { kind: "hls"; choice: HlsCopyChoice } | { kind: "dash"; choice: DashCopyChoiceView };
+/** `folder` : nom de dossier annoncé par la fenêtre de choix, rendu au lancement. */
+type CopyChoice = ({ kind: "hls"; choice: HlsCopyChoice } | { kind: "dash"; choice: DashCopyChoiceView }) & { folder: string | null };
 
 /** Téléchargement suivi par le panneau. */
 interface DownloadRun {
@@ -297,7 +298,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     setUrlDialog(null);
     setCopyDialog(null);
     setDownload({ n, id: null, url, dest, copy: copy?.kind ?? null, live, cancel: false });
-    client.call("download_start", { request: { url, dest, ...(copy === null ? {} : { [copy.kind]: copy.choice }) } }).then(
+    const asked = copy === null ? {} : { [copy.kind]: copy.choice, ...(copy.folder === null ? {} : { folder: copy.folder }) };
+    client.call("download_start", { request: { url, dest, ...asked } }).then(
       (id) => {
         if (n !== downloads.current) return;
         setDownload((d) => (d?.n === n ? { ...d, id } : d));
@@ -520,8 +522,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     if (end.state === "done" && end.path !== null) {
       setToOpen({ n: end.id, path: end.path, origin: download.url });
       // Absents à lire, copie lue en ligne, fichiers d'une copie précédente remplacés ou non
-      // vérifiés : le panneau reste ouvert pour le dire.
-      const said = [end.missing.length, end.missing_more, end.online, end.replaced, end.unverified];
+      // vérifiés, fichiers abîmés remplacés, fichiers étrangers à la copie : le panneau reste ouvert pour le dire.
+      const said = [end.missing.length, end.missing_more, end.online, end.replaced, end.unverified, end.repaired, end.foreign?.length];
       if (said.every((n) => (n ?? 0) === 0)) setDownload(null);
     } else if (end.state === "done") {
       // Fini sans fichier à ouvrir (jamais attendu du moteur) : dit, pas tu (revue M10).
@@ -744,7 +746,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         <HlsCopyDialog
           url={copyDialog.url}
           dest={copyDialog.dest}
-          onStart={(choice, live) => startDownload(copyDialog.url, copyDialog.dest, { kind: "hls", choice }, live)}
+          onStart={(choice, live, folder) => startDownload(copyDialog.url, copyDialog.dest, { kind: "hls", choice, folder }, live)}
           onClose={() => closeCopyDialog(copyDialog.url)}
         />
       )}
@@ -752,7 +754,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         <DashCopyDialog
           url={copyDialog.url}
           dest={copyDialog.dest}
-          onStart={(choice, live) => startDownload(copyDialog.url, copyDialog.dest, { kind: "dash", choice }, live)}
+          onStart={(choice, live, folder) => startDownload(copyDialog.url, copyDialog.dest, { kind: "dash", choice, folder }, live)}
           onClose={() => closeCopyDialog(copyDialog.url)}
         />
       )}

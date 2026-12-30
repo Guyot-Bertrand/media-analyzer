@@ -14,7 +14,7 @@ import { describe, expect, test } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
+import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticSettings, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import {
   SYNTHETIC_TR_JOB,
   SYNTHETIC_TS_BYTES,
@@ -72,6 +72,25 @@ describe("transport view", () => {
     await waitFor(() => expect(dashboardCalls(transport)).toHaveLength(1));
     act(() => store.getState().selectStream(0x0201, 0x0201));
     await waitFor(() => expect(dashboardCalls(transport)).toHaveLength(2));
+  });
+
+  test("results made with old settings say so and offer to run the analysis again", async () => {
+    covers("VCONF.RUN.01");
+    let outdated = false;
+    const transport = engine(() => ({ ...syntheticDashboard("complete", SYNTHETIC_TS_BYTES), outdated }));
+    const { store } = renderView(transport);
+    await screen.findByTestId("tr-grid");
+    expect(screen.queryByTestId("tr-outdated")).toBeNull();
+    // Réglage changé : la vue est relue.
+    outdated = true;
+    const old = syntheticSettings();
+    act(() => store.setState({ settings: { ...old, tr101290: { ...old.tr101290, pat_interval_ms: 321 } } }));
+    expect(plain((await screen.findByTestId("tr-outdated")).textContent)).toMatch(/ont changé : ces résultats sont ceux des anciens/);
+    outdated = false;
+    fireEvent.click(screen.getByTestId("tr-rerun"));
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "start_analysis")).toBe(true));
+    act(() => transport.emit({ type: "job", job: syntheticTrJob("running", 0.1) }));
+    await waitFor(() => expect(screen.queryByTestId("tr-outdated")).toBeNull());
   });
 
   test("dashboard reloads on each transport progress event and shows partial state", async () => {

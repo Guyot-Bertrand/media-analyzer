@@ -34,10 +34,12 @@ use ma_core::{
     Codec, Family, LostWhy, Message, MessageSink, MsgDef, Param, ParamKind, RapKind, Severity,
 };
 use ma_es::StoredParam;
+use ma_io::{NetErrorKind, NotCopied};
 use ma_store::{MeasuredRow, StoreSink, Verdict};
 
 use crate::messages::{
-    PASS_AU_CUT, PASS_AU_SKIPPED, PASS_ENCRYPTED, PASS_SEGMENTS_UNREACHABLE, PASS_SEQUENCES_CUT,
+    PASS_AU_CUT, PASS_AU_SKIPPED, PASS_BEFORE_ACCESS, PASS_ENCRYPTED, PASS_SEGMENTS_UNREACHABLE,
+    PASS_SEQUENCES_CUT,
 };
 use crate::ott::error_code;
 use crate::pass_reader::LostSegment;
@@ -65,6 +67,13 @@ const START_LOST: &str = "start_lost";
 const CAPTURE_START: &str = "capture_start";
 /// le début de la première image est avant la PMT : pas lu, qu'il ait été reçu ou non.
 const BEFORE_PMT: &str = "before_pmt";
+/// de même, et la PMT arrive aussitôt après le début de la capture : aucune séquence n'en manque.
+const NEAR_PMT: &str = "near_pmt";
+/// des images d'avant le premier point d'accès citent des jeux de paramètres d'avant la capture : aucune
+/// séquence n'en manque ;
+const BEFORE_ACCESS: &str = "before_access";
+/// de même, et la vidéo n'a aucun point d'accès : rien n'y est jugé.
+const NO_ACCESS_POINT: &str = "no_access_point";
 /// la piste est chiffrée : aucune de ses images n'est lue.
 const ENCRYPTED: &str = "encrypted";
 /// profil que les règles ne connaissent pas ([`rule::PROFILE_UNJUDGED`] le dit) : jamais écrite en base,
@@ -203,6 +212,59 @@ impl Skipped {
     }
 }
 
+/// Pourquoi une image d'avant le premier point d'accès n'a pas ses jeux de paramètres, du plus normal au
+/// moins normal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Unread {
+    /// La capture commence après eux : bord normal.
+    #[default]
+    Start,
+    /// La vidéo commence avant la PMT, qui n'est pas venue aussitôt, ou que rien ne date : ils ont pu passer
+    /// avant elle, sans être lus.
+    BeforePmt,
+    /// Des paquets perdus depuis le début ont pu les emporter.
+    Lost,
+    /// Aucun point d'accès n'a été lu : rien n'est jugé.
+    NoAccess,
+}
+
+/// Images d'avant le premier point d'accès dont les jeux de paramètres manquent : non jugées.
+#[derive(Default)]
+pub(crate) struct Early {
+    images: Skipped,
+    why: Unread,
+}
+
+impl Early {
+    pub fn add(&mut self, idx: u32, place: Place, why: Unread) {
+        self.images.add(idx, place);
+        self.why = self.why.max(why);
+    }
+
+    /// La moins normale de leurs raisons ; `None` : aucune image. `found` : la vidéo a un point d'accès.
+    pub fn why(&self, found: bool) -> Option<Unread> {
+        self.images.first?;
+        Some(if found { self.why } else { Unread::NoAccess })
+    }
+
+    /// Le message qui les dit ; `None` : aucune.
+    pub fn message(&self, of: Carrier, found: bool) -> Option<Message> {
+        let (idx, place) = self.images.first?;
+        let access = match self.why(found)? {
+            Unread::Start => "later",
+            Unread::BeforePmt => "before_pmt",
+            Unread::Lost => "lost",
+            Unread::NoAccess => "none",
+        };
+        let params = [
+            ("count", Param::UInt(self.images.count)),
+            ("first", Param::UInt(idx.into())),
+            ("access", Param::Text(access.into())),
+        ];
+        Some(info(&PASS_BEFORE_ACCESS, of, (idx, place), params))
+    }
+}
+
 /// Entrées d'une piste dont le segment n'est plus joignable.
 #[derive(Default)]
 pub(crate) struct Unreachable {
@@ -233,8 +295,20 @@ impl Unreachable {
             ("number", Param::UInt(lost.number)),
             ("error", Param::Text(error.into())),
             ("status", Param::UInt(status)),
+            ("advice", Param::Text(advice(lost).into())),
         ];
         Some(info(&PASS_SEGMENTS_UNREACHABLE, of, (idx, place), params))
+    }
+}
+
+/// Ce qui peut rendre lisible un segment perdu ; `none` : rien de connu.
+fn advice(lost: &LostSegment) -> &'static str {
+    match lost.kind {
+        NetErrorKind::NotCopied(NotCopied::Pending) => "complete",
+        NetErrorKind::CopyAltered => "remake",
+        NetErrorKind::NotCopied(_) => "none",
+        _ if lost.settled => "none",
+        _ => "server",
     }
 }
 
@@ -437,6 +511,17 @@ impl Conform {
                 self.gaps.insert(Gap::of(r, PROFILE_UNJUDGED));
             }
         }
+    }
+
+    /// Des images d'avant le premier point d'accès n'ont pas été jugées, et pourquoi. Seul le bord normal est
+    /// sans effet sur le verdict.
+    pub fn before_access(&mut self, why: Unread) {
+        self.gaps.insert(Gap::whole(match why {
+            Unread::Start => BEFORE_ACCESS,
+            Unread::BeforePmt => BEFORE_PMT,
+            Unread::Lost => DAMAGED,
+            Unread::NoAccess => NO_ACCESS_POINT,
+        }));
     }
 
     /// Ce qui n'a pas été jugé, une fois la piste finie ([`Self::finish`]).
@@ -676,8 +761,8 @@ impl Conform {
         self.messages(from.place, sink)
     }
 
-    /// Entrée `idx`, au début perdu pour la raison `why` : ni lue, ni jugée. Celle que coupe le début de la
-    /// capture n'est rien pour les suivantes.
+    /// Entrée `idx`, au début perdu pour la raison `why` : ni lue, ni jugée. Un bord normal
+    /// de la capture n'est rien pour les suivantes.
     pub fn start_lost(
         &mut self,
         idx: u32,
@@ -689,8 +774,10 @@ impl Conform {
             return Ok(());
         }
         let code = match why {
-            LostWhy::CaptureStart => {
-                self.gaps.insert(Gap::whole(CAPTURE_START));
+            LostWhy::CaptureStart | LostWhy::NearPmt => {
+                let near = why == LostWhy::NearPmt;
+                let code = if near { NEAR_PMT } else { CAPTURE_START };
+                self.gaps.insert(Gap::whole(code));
                 return Ok(());
             }
             LostWhy::BeforePmt => BEFORE_PMT,
@@ -885,4 +972,41 @@ pub(crate) fn config(enabled: Option<Enabled>) -> String {
             .collect();
         format!("conformance={}", on.join(","))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ma_trace::covers;
+
+    use super::*;
+
+    /// Le conseil peut toujours marcher : rien à relancer dans une copie qui redira la même chose.
+    #[covers("COPY.OPEN.01")]
+    #[test]
+    fn advice_can_work() {
+        let of = |kind, settled| {
+            advice(&LostSegment {
+                index: 0,
+                number: 0,
+                kind,
+                settled,
+            })
+        };
+        let not_copied = |why| of(NetErrorKind::NotCopied(why), true);
+        assert_eq!(not_copied(NotCopied::Pending), "complete");
+        for why in [
+            NotCopied::Unlisted,
+            NotCopied::NotMedia,
+            NotCopied::Unreadable,
+            NotCopied::Place,
+            NotCopied::Uncopiable,
+        ] {
+            assert_eq!(not_copied(why), "none");
+        }
+        assert_eq!(of(NetErrorKind::CopyAltered, true), "remake");
+        // 404 noté par la copie, ou rendu à l'instant par un serveur.
+        assert_eq!(of(NetErrorKind::Status(404), true), "none");
+        assert_eq!(of(NetErrorKind::Status(404), false), "server");
+        assert_eq!(of(NetErrorKind::Timeout, false), "server");
+    }
 }

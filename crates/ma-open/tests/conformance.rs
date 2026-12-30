@@ -10,13 +10,13 @@ use ma_bits::{BitWriter, escape};
 use ma_core::facts::{FactId, MAX_SEQUENCES};
 use ma_core::{Family, Integrity, LostWhy, Param, Severity};
 use ma_open::{
-    CheckOptions, CheckState, Enabled, FactsQuality, FsResolver, Launch, Location, MediaFile,
+    CheckOptions, CheckState, Enabled, FactsQuality, FsResolver, Gap, Launch, Location, MediaFile,
     OpenError, OpenOptions, Registry, SubFamily, SyntaxAnalysis,
 };
 use ma_store::{
     MessageFilter, PageFrom, RunStatus, Store, StoreOptions, StoredMessage, VerdictRow, Workspace,
 };
-use ma_testkit::cut::{first_pmt_after, picture_map};
+use ma_testkit::cut::{cut_before, drop_packets, first_pmt_after, picture_map};
 use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_testkit::{all, corpus_file, corpus_file_if_present, ffmpeg_es};
 use ma_trace::covers;
@@ -706,6 +706,258 @@ fn syntax_fault_after_a_head_before_the_pmt_is_the_streams() {
     // Le vert, lui, reste empêché.
     let gaps = media.syntax_analysis().unwrap().gaps(run, video).unwrap();
     assert!(gaps.iter().any(|g| g.why == "before_pmt"), "{gaps:?}");
+}
+
+/// Ce que dit la passe, par son message `id`, d'images d'avant le 1er point d'accès : fautes de paramètres absents, avec leur image ;
+/// compte et 1re image des images non jugées, et si un point d'accès suit ; raisons de la vidéo.
+type Early = (Vec<(String, u32)>, Vec<(u64, u64, String)>, Vec<Gap>);
+
+fn early(path: &Path, id: &str) -> Early {
+    let media = open(path);
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let missing = messages(media.store(), Family::Syntax)
+        .into_iter()
+        .filter(|m| m.id.ends_with("-missing"))
+        .map(|m| (m.id.clone(), m.decode_idx.unwrap()))
+        .collect();
+    let access = |m: &StoredMessage| {
+        let found = m.params.iter().find(|p| p.0 == "access").unwrap();
+        let Param::Text(t) = &found.1 else {
+            panic!("{found:?}")
+        };
+        t.clone()
+    };
+    let said = messages(media.store(), Family::Video)
+        .into_iter()
+        .filter(|m| m.id == id)
+        .map(|m| {
+            assert_eq!(m.severity, Severity::Info);
+            (uint(&m, "count"), uint(&m, "first"), access(&m))
+        })
+        .collect();
+    let video = first_video(media.as_ref());
+    let gaps = media.syntax_analysis().unwrap().gaps(run, video).unwrap();
+    (missing, said, gaps)
+}
+
+/// Capture prise en cours de GOP : les images d'avant le premier point d'accès citent des paramètres d'avant le
+/// fichier. Elles ne sont pas jugées, et c'est dit ; le flux n'en est pas accusé.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn pictures_before_the_first_access_point_are_not_accused() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        let k = second - 5;
+        assert!(map[k].packets.len() > 2, "{name}");
+        // Coupée dans l'image, puis sur son début.
+        for (from, head) in [(map[k].packets[1], 1), (map[k].packets[0], 0)] {
+            let cut = write_temp(&dir, "cut.ts", &cut_before(&ts, from));
+            let (missing, said, gaps) = early(&cut, "vid-pass-before-access");
+            let what = format!("{name}, tête : {head}");
+            assert_eq!(missing, [], "{what}");
+            assert_eq!(said, [(5 - head, head, "later".to_owned())], "{what}");
+            assert!(
+                gaps.iter().any(|g| g.why == "before_access"),
+                "{what} : {gaps:?}"
+            );
+        }
+    }
+}
+
+/// Erreur de continuité, sur n'importe quel PID, avant le premier début de PES d'une capture prise en cours de GOP :
+/// l'image de tête n'est peut-être pas coupée par le début du fichier, mais le flux n'est pas accusé des
+/// paramètres d'avant lui.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_loss_in_the_head_accuses_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        let from = map[second - 5].packets[1];
+        let mut cut = cut_before(&ts, from);
+        // Deux paquets d'un autre PID, compteurs 0 puis 5, après la PAT et la PMT remises.
+        let at = cut.len() - (ts.len() - usize::try_from(from).unwrap() * 188);
+        let other = [0x10, 0x15].map(|cc| {
+            let mut p = [0xAA; 188];
+            p[..4].copy_from_slice(&[0x47, 0x01, 0xF0, cc]);
+            p
+        });
+        cut.splice(at..at, other.concat());
+        let path = write_temp(&dir, "head.ts", &cut);
+        let (missing, said, gaps) = early(&path, "vid-pass-before-access");
+        let media = open(&path);
+        checked(media.as_ref(), options(Enabled::default()));
+        let head = media.frame_info(first_video(media.as_ref()), 0);
+        let head = head.unwrap().unwrap().integrity;
+        assert!(
+            matches!(head, Integrity::StartLost(l) if l.why == LostWhy::PesStart),
+            "{name} : {head:?}"
+        );
+        assert_eq!(missing, [], "{name}");
+        assert_eq!(said, [(4, 1, "lost".to_owned())], "{name}");
+        let whys: Vec<_> = gaps.iter().map(|g| g.why).collect();
+        assert!(whys.contains(&"start_lost"), "{name} : {whys:?}");
+        assert!(!whys.contains(&"before_access"), "{name} : {whys:?}");
+    }
+}
+
+/// Premier point d'accès perdu : les images suivantes ne manquent pas de leurs paramètres parce que la capture
+/// est prise en cours de diffusion, mais parce que des paquets ont été perdus.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_lost_first_access_point_is_not_called_normal() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        let from = map[second - 5].packets[0];
+        let tables = cut_before(&ts, from).len() as u64 / 188 - (ts.len() as u64 / 188 - from);
+        let shifted = |p: &u64| p - from + tables;
+        let point: Vec<u64> = map[second].packets.iter().map(shifted).collect();
+        let cut = cut_before(&ts, from);
+
+        // Son début, ou tout entier : cette image n'est pas lue, et les fautes qui suivent disent la perte.
+        for lost in [&point[..1], &point] {
+            let path = write_temp(&dir, "lost.ts", &drop_packets(&cut, lost));
+            let (missing, said, gaps) = early(&path, "vid-pass-before-access");
+            let what = format!("{name}, {} paquets perdus", lost.len());
+            assert!(
+                !missing.is_empty() && missing.iter().all(|m| m.1 > 4),
+                "{what} : {missing:?}"
+            );
+            // Le point d'accès perdu peut avoir été le dernier.
+            assert!(
+                matches!(&said[..], [(5, 0, a)] if ["later", "none"].contains(&a.as_str())),
+                "{what} : {said:?}"
+            );
+            // HEVC : l'image, lue sans ses jeux de paramètres, est elle-même en faute.
+            if name == "hevc_hdr10" && lost.len() == 1 {
+                assert!(gaps.iter().any(|g| g.why == "no_facts"), "{gaps:?}");
+                continue;
+            }
+            assert!(
+                gaps.iter().any(|g| g.why == "start_lost"),
+                "{what} : {gaps:?}"
+            );
+            let media = open(&path);
+            checked(media.as_ref(), options(Enabled::default()));
+            for m in messages(media.store(), Family::Syntax) {
+                let faulty = m.id.ends_with("-missing");
+                assert!(!faulty || m.cause.is_some(), "{what} : {m:?}");
+            }
+        }
+
+        // Des paquets d'une image d'avant : les paramètres des suivantes ont pu partir avec eux.
+        let inside: Vec<u64> = map[second - 5].packets[1..3].iter().map(shifted).collect();
+        let path = write_temp(&dir, "inside.ts", &drop_packets(&cut, &inside));
+        let (missing, said, gaps) = early(&path, "vid-pass-before-access");
+        assert_eq!(missing, [], "{name}");
+        assert_eq!(said, [(5, 0, "lost".to_owned())], "{name}");
+        assert!(gaps.iter().any(|g| g.why == "damaged"), "{name} : {gaps:?}");
+        assert!(
+            gaps.iter().all(|g| g.why != "before_access"),
+            "{name} : {gaps:?}"
+        );
+    }
+}
+
+/// PMT reçue bien après le début de la capture : un point d'accès a pu passer sans être lu. Rien n'est accusé,
+/// mais ce n'est pas dit normal.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_late_pmt_is_not_called_normal() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        let late = first_pmt_after(&ts, map[second - 5].packets[1]);
+        let late = write_temp(&dir, "late.ts", &late);
+        let (missing, said, gaps) = early(&late, "vid-pass-before-access");
+        assert_eq!(missing, [], "{name}");
+        assert_eq!(said, [(4, 1, "before_pmt".to_owned())], "{name}");
+        let whys: Vec<_> = gaps.iter().map(|g| g.why).collect();
+        assert!(whys.contains(&"before_pmt"), "{name} : {whys:?}");
+        assert!(!whys.contains(&"before_access"), "{name} : {whys:?}");
+    }
+}
+
+/// La même, exactement entre deux images : aucune n'est coupée, mais celles d'avant la PMT n'ont pas été lues.
+/// Reçue aussitôt après le début de la capture, elle reste un bord normal.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_late_pmt_between_two_pictures_is_not_called_normal() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        // PMT 5 images avant le point d'accès ; puis capture prise 8 images avant lui.
+        let last = *map[second - 6].packets.last().unwrap();
+        let from = map[second - 8].packets[0];
+        let cut = cut_before(&ts, from);
+        let added = cut.len() as u64 / 188 - (ts.len() as u64 / 188 - from);
+        for (ts, access, why, not) in [
+            (
+                first_pmt_after(&ts, last),
+                "before_pmt",
+                "before_pmt",
+                "before_access",
+            ),
+            (
+                first_pmt_after(&cut, last - from + added),
+                "later",
+                "before_access",
+                "before_pmt",
+            ),
+        ] {
+            let path = write_temp(&dir, "late.ts", &ts);
+            let (missing, said, gaps) = early(&path, "vid-pass-before-access");
+            let what = format!("{name}, {access}");
+            assert_eq!(missing, [], "{what}");
+            assert_eq!(said, [(5, 0, access.to_owned())], "{what}");
+            let whys: Vec<_> = gaps.iter().map(|g| g.why).collect();
+            assert!(whys.contains(&why), "{what} : {whys:?}");
+            assert!(!whys.contains(&not), "{what} : {whys:?}");
+        }
+    }
+}
+
+/// SPS et PPS reçus trop tard : l'image du premier point d'accès, elle, est en faute, une seule fois.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_parameter_set_missing_at_the_access_point_is_a_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    let early = |path: &Path| early(path, "vid-pass-before-access");
+    // Images d'un GOP de 8 ; les jeux ne viennent que devant la dernière.
+    let pictures = |all: std::ops::Range<u64>| -> Vec<u8> {
+        let last = all.end - 1;
+        let one = |i: u64| {
+            let before = if i == last { sets(40) } else { Vec::new() };
+            [before, slice(i.is_multiple_of(8), i % 8)].concat()
+        };
+        all.flat_map(one).collect()
+    };
+    let (missing, said, _) = early(&write_temp(&dir, "none.h264", &pictures(3..30)));
+    assert_eq!(missing, [("syn-h264-slice-pps-missing".to_owned(), 5)]);
+    assert_eq!(said, [(5, 0, "later".to_owned())]);
+
+    // Sans point d'accès, rien n'est jugé, et ce n'est pas un bord sans effet.
+    let (missing, said, gaps) = early(&write_temp(&dir, "short.h264", &pictures(3..8)));
+    assert_eq!(missing, []);
+    assert_eq!(said, [(4, 0, "none".to_owned())]);
+    assert!(gaps.iter().any(|g| g.why == "no_access_point"), "{gaps:?}");
+
+    // Point d'accès en tête : comme avant.
+    let (missing, said, _) = early(&write_temp(&dir, "whole.h264", &pictures(0..20)));
+    assert_eq!(missing, [("syn-h264-slice-pps-missing".to_owned(), 0)]);
+    assert_eq!(said, []);
 }
 
 /// PQ dont chaque point d'accès a perdu le paquet de ses métadonnées : leur absence n'est pas

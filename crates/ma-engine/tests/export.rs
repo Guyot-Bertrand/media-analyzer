@@ -24,7 +24,9 @@ use ma_engine::api::{
     UnsupportedReason, ViewExport,
 };
 use ma_engine::{ExportHook, ExportPoint, TestHooks};
-use ma_testkit::corpus_file;
+use ma_testkit::dash::{DashFixture, DashSpec};
+use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
+use ma_testkit::{corpus_annex, corpus_file};
 
 /// En-tête fixe du CSV.
 const CSV_HEADER: &str = concat!(
@@ -548,6 +550,191 @@ fn relative_path_is_refused() {
             session: SessionId(99)
         })
     );
+}
+
+/// Le contenu ouvert n'est remplacé par aucun export, ici par un lien dur : rapport, vue, onglet Timing.
+#[test]
+fn no_export_replaces_the_open_file() {
+    let t = common::engine_with_ffmpeg();
+    let ts = std::fs::read(ma_testkit::corpus_file("h264_720p_closed")).unwrap();
+    let file = t.files.path().join("ouvert.ts");
+    std::fs::write(&file, &ts).unwrap();
+    let hard = t.files.path().join("dur.csv");
+    std::fs::hard_link(&file, &hard).unwrap();
+    let s = t.open(&file, None);
+    common::wait_index(&t, &t.rx);
+    let timing = ExportedView::Timing {
+        video: 0x100,
+        audio: None,
+        from: None,
+        to: None,
+    };
+    for format in [ExportFormat::Csv, ExportFormat::Text] {
+        let report = request(&hard, format, ReportFilter::default(), None);
+        let view = |v| view_request(&hard, format, v, None);
+        for end in [
+            export(&t, s, report),
+            export_view(&t, s, view(ExportedView::Structure)),
+            export_view(&t, s, view(timing.clone())),
+        ] {
+            assert_eq!(end.state, JobState::Failed, "{end:?}");
+            let refused = ApiError::Io {
+                kind: IoKind::OpenedMedia,
+                net: None,
+            };
+            assert_eq!(end.error, Some(refused));
+            let kept = std::fs::read(&hard).unwrap() == ts;
+            assert!(kept, "{end:?}");
+        }
+    }
+}
+
+/// Rapport exporté sur `path`, et ce qu'il doit donner : un refus, `path` intact.
+fn assert_refused(t: &TestEngine, s: SessionId, path: &Path) {
+    let what = path.display();
+    let before = std::fs::read(path).unwrap();
+    let end = export(
+        t,
+        s,
+        request(path, ExportFormat::Csv, ReportFilter::default(), None),
+    );
+    let refused = ApiError::Io {
+        kind: IoKind::OpenedMedia,
+        net: None,
+    };
+    assert_eq!(end.error, Some(refused), "{what} : {end:?}");
+    assert!(std::fs::read(path).unwrap() == before, "{what}");
+    let dir = std::fs::read_dir(path.parent().unwrap()).unwrap();
+    let parts = dir.filter(|e| {
+        let name = e.as_ref().unwrap().file_name();
+        Path::new(&name).extension().is_some_and(|x| x == "part")
+    });
+    assert_eq!(parts.count(), 0, "{what}");
+}
+
+/// Fichier renommé depuis l'ouverture : il reste le contenu ouvert, sous son nouveau nom.
+#[ma_trace::covers("DIAG.EXPORT.01")]
+#[test]
+fn no_export_replaces_the_open_file_once_renamed() {
+    let t = engine_with_ffmpeg();
+    let file = t.files.path().join("ouvert.ts");
+    std::fs::copy(corpus_file("h264_720p_closed"), &file).unwrap();
+    let s = t.open(&file, None);
+    wait_index(&t, &t.rx);
+    let moved = t.files.path().join("deplace.ts");
+    std::fs::rename(&file, &moved).unwrap();
+    assert_refused(&t, s, &moved);
+    // L'ancien nom ne désigne plus le contenu ouvert.
+    let old = request(&file, ExportFormat::Csv, ReportFilter::default(), None);
+    assert_eq!(export(&t, s, old).state, JobState::Done);
+}
+
+/// Le contenu ouvert vient à la destination pendant l'écriture : vu juste avant le renommage.
+#[ma_trace::covers("DIAG.EXPORT.01")]
+#[test]
+fn the_destination_is_checked_again_before_it_is_replaced() {
+    let paths: Arc<Mutex<Option<(PathBuf, PathBuf)>>> = Arc::default();
+    let moving = Arc::clone(&paths);
+    let hook: ExportHook = Arc::new(move |point| {
+        if point == ExportPoint::PageWritten
+            && let Some((from, to)) = moving.lock().unwrap().take()
+        {
+            std::fs::rename(from, to).unwrap();
+        }
+    });
+    let (t, s) = synthetic_engine_with(Some(hook));
+    synthesize(&t, s, 10);
+    let file = PathBuf::from(t.session().file.expect("fichier").path);
+    let kept = std::fs::read(&file).unwrap();
+    let dest = t.files.path().join("rapport.csv");
+    *paths.lock().unwrap() = Some((file, dest.clone()));
+    let end = export(
+        &t,
+        s,
+        request(&dest, ExportFormat::Csv, ReportFilter::default(), None),
+    );
+    let refused = ApiError::Io {
+        kind: IoKind::OpenedMedia,
+        net: None,
+    };
+    assert_eq!(end.error, Some(refused), "{end:?}");
+    let intact = std::fs::read(&dest).unwrap() == kept;
+    assert!(intact);
+}
+
+/// Manifeste local : ses playlists, segments et inits, de toutes ses variantes, sont le contenu ouvert.
+#[ma_trace::covers("DIAG.EXPORT.01")]
+#[test]
+fn no_export_replaces_a_file_of_the_open_manifest() {
+    let t = engine_with_ffmpeg();
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 2, 3);
+    spec.audio_rendition = None;
+    spec.variants[1].key = Some(HlsKeySpec {
+        method: "AES-128".into(),
+        keyformat: None,
+    });
+    let fx = HlsFixture::build(&spec);
+    std::fs::write(fx.dir().join("key.bin"), [0x5A; 16]).unwrap();
+    let s = t.open(&fx.dir().join(fx.master()), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    for name in [
+        fx.master().to_owned(),
+        fx.media(0),
+        fx.media(1),
+        fx.segment(0, 2),
+        fx.segment(1, 0),
+        fx.init(1, 0),
+        "key.bin".to_owned(),
+    ] {
+        assert_refused(&t, s, &fx.dir().join(name));
+    }
+    let free = fx.dir().join("rapport.csv");
+    std::fs::write(&free, "ancien").unwrap();
+    let end = export(
+        &t,
+        s,
+        request(&free, ExportFormat::Csv, ReportFilter::default(), None),
+    );
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+
+    let fx = DashFixture::build(&DashSpec::new("dash_template_number"));
+    let s = t.open(&fx.mpd, None);
+    while wait_state(&t.rx, SessionState::Ready, WAIT).expect("prête") != s {}
+    let mut files = Vec::new();
+    files_in(fx.dir.path(), &mut files);
+    assert!(files.len() > 4, "{files:?}");
+    for path in files {
+        assert_refused(&t, s, &path);
+    }
+}
+
+/// Fragment seul rouvert avec l'init désigné : l'un et l'autre sont le contenu ouvert, sans manifeste.
+#[ma_trace::covers("DIAG.EXPORT.01", "MP4.FRAG.01")]
+#[test]
+fn no_export_replaces_the_chosen_init() {
+    let t = engine_with_ffmpeg();
+    let [frag, init] = ["seul.m4s", "init.mp4"].map(|n| t.files.path().join(n));
+    std::fs::copy(corpus_file("frag_lone"), &frag).unwrap();
+    std::fs::copy(corpus_annex("frag_lone", "frag_lone_init.mp4"), &init).unwrap();
+    let s = t.open(&frag, None);
+    wait_index(&t, &t.rx);
+    let s = t.set_init_segment(s, init.to_str().unwrap()).expect("init");
+    while wait_state(&t.rx, SessionState::Ready, WAIT).expect("prête") != s {}
+    wait_index(&t, &t.rx);
+    for path in [&init, &frag] {
+        assert_refused(&t, s, path);
+    }
+}
+
+fn files_in(dir: &Path, files: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            files_in(&path, files);
+        } else {
+            files.push(path);
+        }
+    }
 }
 
 /// Review Focus 3 : un export en échec ou annulé ne laisse rien au chemin demandé ; réussi, il

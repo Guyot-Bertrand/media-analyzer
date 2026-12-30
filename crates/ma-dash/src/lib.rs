@@ -21,9 +21,12 @@ mod finding;
 mod live;
 pub mod messages;
 mod model;
+mod offline;
 mod parse;
+mod plain;
 mod profile;
 mod protection;
+mod reps;
 mod rules;
 mod segment_info;
 mod template;
@@ -44,9 +47,12 @@ pub use model::{
     AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
     MpdType, Period, Representation, Xlink,
 };
-pub use parse::{content_kind, parse, parse_str};
+pub use offline::{OfflineMpd, offline_mpd};
+pub use parse::{content_kind, parse, parse_str, parse_str_cancellable};
+pub use plain::plain_mpd;
 pub use profile::KNOWN_PROFILES;
 pub use protection::{drm_system_of_uuid, hex_uuid};
+pub use reps::{InfoPlace, RepPlace, mpd_reps};
 pub use rules::{
     CheckWork, IOP_RULES, MAX_TIMELINE_WORK, check, check_cancellable, closed_periods,
     duration_mismatch, mixed_profiles,

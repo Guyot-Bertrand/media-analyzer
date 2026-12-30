@@ -57,6 +57,7 @@ export const WHY_TEXTS = {
   unknown_rate: "timing-why-unknown-rate",
   encrypted: "timing-why-encrypted",
   loss: "timing-why-loss",
+  not_copied: "timing-why-not-copied",
   damaged: "timing-why-damaged",
   before_access: "timing-why-before-access",
   access_late: "timing-why-access-late",
@@ -104,6 +105,7 @@ export const WHY_TEXTS = {
   start_lost: "timing-why-start-lost",
   capture_start: "timing-why-capture-start",
   before_pmt: "timing-why-before-pmt",
+  near_pmt: "timing-why-near-pmt",
   other: "timing-why-other",
 } as const satisfies Record<TimingReason, string>;
 
@@ -307,8 +309,10 @@ export function noSlopeText(why: NoSlope | undefined, pass: PassState, t: Transl
 
 /** « 2 règles non jugées en entier : le contenu est chiffré » ; `null` : tout l'a été. */
 export function gapsText(list: readonly TimingUnjudged[], t: Translate): string | null {
-  // D'abord une règle restée sans aucun jugement, puis la raison qui touche le plus d'images.
-  const gaps = gapsOf(list).sort((a, b) => Number(a.partial) - Number(b.partial) || b.count - a.count);
+  // D'abord la copie incomplète, d'où viennent les pertes autour de ce qui manque, puis une règle restée sans aucun
+  // jugement, puis la raison qui touche le plus d'images.
+  const copy = (u: TimingUnjudged): number => Number(u.why !== "not_copied");
+  const gaps = gapsOf(list).sort((a, b) => copy(a) - copy(b) || Number(a.partial) - Number(b.partial) || b.count - a.count);
   const why = mainWhy(gaps, t);
   return why === null ? null : t("timing-gaps", { n: new Set(gaps.map((u) => u.rule)).size, why });
 }

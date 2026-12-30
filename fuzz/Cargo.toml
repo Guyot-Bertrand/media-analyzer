@@ -22,6 +22,7 @@ ma-h265 = { path = "../crates/ma-h265" }
 ma-hls = { path = "../crates/ma-hls" }
 ma-dash = { path = "../crates/ma-dash" }
 ma-mpeg2v = { path = "../crates/ma-mpeg2v" }
+ma-open = { path = "../crates/ma-open" }
 ma-io = { path = "../crates/ma-io", features = ["testing"] }
 ma-timing = { path = "../crates/ma-timing" }
 ma-store = { path = "../crates/ma-store" }
@@ -168,6 +169,20 @@ bench = false
 [[bin]]
 name = "buffers"
 path = "fuzz_targets/buffers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "copy_table"
+path = "fuzz_targets/copy_table.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "copy_rewrite"
+path = "fuzz_targets/copy_rewrite.rs"
 test = false
 doc = false
 bench = false

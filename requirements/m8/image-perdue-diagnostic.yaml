@@ -24,6 +24,7 @@
   lot: M8
   acceptance:
     - "La case apparaît avec ou sans trou de cadence, au PTS estimé seulement si le trou concorde avec les images suivantes, sinon « inconnu » et placée en tête du bandeau."
+    - "Commencée avant la PMT, elle est un bord normal si cette PMT arrive moins de 0,5 s après le début du fichier, d'après les PCR, sans changement ni recul de l'horloge et sans perte devant l'image ; sinon, ou si rien ne le dit, elle empêche « conforme » (porteur, 2026-12-30)."
     - "Elle ne prend jamais le PTS d'un trou qui appartient à une autre image."
     - "Une capture qui commence sur un début d'image et sans perte a les mêmes entrées et les mêmes numéros qu'avant."
   levels: [unit]
@@ -80,7 +81,7 @@
   lot: M8
   acceptance:
     - "Aucune analyse ne lève de défaut sur la foi d'un PTS estimé ou inconnu."
-    - "Chaque analyse concernée dit « non jugé » avec la raison et ne passe pas au vert à cause de cette entrée ; seule l'image coupée par le début de la capture est un bord normal, qui n'empêche pas le vert (porteur, 2026-12-29)."
+    - "Chaque analyse concernée dit « non jugé » avec la raison et ne passe pas au vert à cause de cette entrée ; seule l'image coupée par le début de la capture, ou commencée avant une PMT reçue en moins de 0,5 s, est un bord normal, qui n'empêche pas le vert (porteur, 2026-12-29 et 2026-12-30)."
     - "La fiche vidéo ne se dit plus « sûre » quand une image manque."
   levels: [unit]
   source: "conception M8f-bis, « Effet sur les analyses »"
@@ -108,6 +109,7 @@
     - "Le fichier contient les versions, le système, le mode de décodage, les pistes, les paquets TS (les 500 premiers et 200 de part et d'autre de l'image choisie, en-têtes seulement), les entrées d'index, les messages et le journal d'événements."
     - "Son en-tête dit ce qu'il contient et ne contient pas, dont le texte brut de FFmpeg."
     - "Sa taille est bornée."
+    - "Il n'est jamais écrit par-dessus le contenu ouvert, désigné par le même chemin, un autre, un lien symbolique ou un lien dur, ou renommé depuis l'ouverture, ni par-dessus un fichier d'un manifeste local ou d'une copie ouverts, ni l'init désigné d'un fragment : l'export est refusé avec la cause et l'action, et rien n'est écrit. Les autres exports suivent la même règle (porteur, 2026-12-30)."
   levels: [unit, ui]
   source: "conception M8f-bis, « Export de diagnostic »"
   status: implemented

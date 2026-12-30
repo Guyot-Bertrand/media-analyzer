@@ -526,7 +526,7 @@ impl Placed {
     /// La perte a pu emporter ce qui vaut pour les images suivantes : l'image coupée par le début de la
     /// capture n'en est pas une.
     fn torn(&self) -> bool {
-        self.damaged() && self.start_lost() != Some(LostWhy::CaptureStart)
+        self.damaged() && self.start_lost().is_none_or(|w| !w.is_edge())
     }
 
     /// Des octets de l'entrée ont été perdus (TS seulement).
@@ -1568,13 +1568,13 @@ impl SyntaxAccess {
         }))
     }
 
-    /// Pourquoi l'entrée `i` n'a pas son début ; `None` si elle l'a, ou s'il est avant la capture.
+    /// Pourquoi l'entrée `i` n'a pas son début ; `None` si elle l'a, ou si c'est un bord normal de la capture.
     fn lost_since(&self, i: u32) -> Result<Option<LostWhy>, SyntaxError> {
         if !self.entry(i).is_some_and(|e| e.start_lost) {
             return Ok(None);
         }
         let why = self.place(&mut Place::new(i))?.start_lost();
-        Ok(why.filter(|&w| w != LostWhy::CaptureStart))
+        Ok(why.filter(|w| !w.is_edge()))
     }
 
     /// Faits de la séquence `s`, et ce qu'ils valent ([`SequenceFacts`]).

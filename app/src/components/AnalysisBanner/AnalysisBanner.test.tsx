@@ -287,6 +287,20 @@ describe("reason given by the engine", () => {
     expect(plain((await screen.findByTestId("analysis-banner")).textContent)).toContain("Contenu distant");
   });
 
+  test("a TS read over HTTP: no analysis starts alone, the cause is said once and one button launches them all", async () => {
+    covers("VCONF.RUN.01", "BUF.PASS.01");
+    const kinds = ["tr101290", "bitrate", "syntax", "buffers"] as const;
+    const r = setupWith(kinds.map((k) => ({ ...status(k, null, false), wait: "remote_media" as const })));
+    // `syntheticSettings` : analyses toujours lancées.
+    act(() => r.store.setState({ settings: syntheticSettings() }));
+    r.transport.on("start_analysis", (q) => ({ session: q.session, value: { jobs: [3] } }));
+    const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+    expect(text.match(/Contenu distant : ces analyses doivent relire tout le média/g)).toHaveLength(1);
+    expect(text).not.toContain("réglages");
+    fireEvent.click(screen.getByTestId("analysis-launch"));
+    await waitFor(() => expect(startCalls(r.transport)).toEqual([{ session: 1, kinds: [...kinds] }]));
+  });
+
   describe("buffers, checked when the Timing tab is opened", () => {
     const waiting = (kind: AnalysisKind, wait: AnalysisWait): AnalysisStatus => ({ ...status(kind, null, false), wait });
     const done = (["tr101290", "bitrate", "syntax", "timing"] as const).map((k) => status(k, "complete", true));

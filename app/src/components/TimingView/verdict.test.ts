@@ -43,3 +43,18 @@ test("a fault comes first, then the state of both passes", () => {
   expect(led({ timing: { type: "cancelled", percent: 3 }, verdict: "pending" })).toBe("off");
   expect(led({ timing: { type: "failed", percent: 3 }, verdict: "pending" })).toBe("off");
 });
+
+test("an incomplete copy says so first, whatever it makes the rules lose", () => {
+  covers("COPY.OPEN.01");
+  const why = (unjudged: TimingUnjudged[]): string => {
+    let said = "";
+    summary(syntheticTimingView({ ...clean, verdict: "not_applicable", unjudged }), "fr", (id, args) => {
+      if (id.startsWith("timing-why-")) said = id;
+      return typeof args?.["why"] === "string" ? args["why"] : id;
+    });
+    return said;
+  };
+  const lost = { ...gap, count: 33 };
+  expect(why([lost])).toBe("timing-why-loss");
+  expect(why([lost, { ...gap, why: "not_copied", count: 0 }])).toBe("timing-why-not-copied");
+});

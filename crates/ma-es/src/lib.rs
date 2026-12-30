@@ -56,7 +56,7 @@ pub use decl::{
     stream_decl, timing_decl,
 };
 pub use detect::{detect_es, rap_kind};
-pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
+pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, is_missing_set, sub_family};
 pub use facts::{ActiveIds, ContainerHdr, active_ids, sps_vps_id, video_facts};
 pub use ma_core::{AudioCodec, BufferingPeriod, Codec, InitialDelay, ParamKind, PictureType};
 pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
@@ -366,6 +366,10 @@ pub trait AuFramer: Send {
     fn events(&mut self, out: &mut Vec<EsEvent>);
     /// Événements perdus depuis le début, file pleine (voir [`AuFramer::events`]).
     fn dropped_events(&self) -> u64;
+    /// Le premier point d'accès du flux commence à l'offset d'ES `at` (`u64::MAX` : pas encore atteint). Avant
+    /// lui, un jeu absent ([`is_missing_set`]) est signalé à chaque AU, sans épuiser le signalement unique de
+    /// (D4 c). Sans appel, tout le flux est tenu pour lisible.
+    fn access_from(&mut self, at: u64);
 }
 
 /// Découpeur pour `codec`, niveau par défaut ([`SyntaxLevel::IndexOnly`]).

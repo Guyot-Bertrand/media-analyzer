@@ -28,7 +28,7 @@ use crate::api::{
     StructureNode,
 };
 use crate::manifest_state::ManifestState;
-use crate::ott::{node, rendition_kind, text_param, uint_param};
+use crate::ott::{node, partial, rendition_kind, text_param, uint_param};
 
 /// Références de `sidx` comparées au plus pour compter les segments par Representation, dans toute
 /// la session ; au-delà, les comptes suivants restent inconnus (`None`).
@@ -465,6 +465,11 @@ impl Tree<'_> {
         node(id, kind, errors, warnings, children, ready)
     }
 
+    /// `r` n'est pas jugée en entier si la copie locale n'en a qu'une partie.
+    fn judged(&self, r: RepRef, n: StructureNode) -> StructureNode {
+        partial(n, self.state.lacking().reps.contains(&r))
+    }
+
     fn set(&mut self, period: u32, aset: u32, a: &AdaptationSet) -> StructureNode {
         let s = self.dash.set_summary(period, aset, a);
         let children = reps_of(period, aset, a).map(|r| self.rep(r)).collect();
@@ -527,7 +532,7 @@ impl Tree<'_> {
                     codecs: rep.codecs.clone(),
                 };
                 let id = format!("rep:{}:{}:{}", r.period, r.set, r.rep);
-                return self.parent(id, kind, &rep.pos, Vec::new());
+                return self.judged(r, self.parent(id, kind, &rep.pos, Vec::new()));
             }
         };
         let (errors, warnings) = role.map_or((0, 0), |w| self.tally.which(w));
@@ -536,7 +541,7 @@ impl Tree<'_> {
         } else {
             Vec::new()
         };
-        node(id, kind, errors, warnings, children, ready)
+        self.judged(r, node(id, kind, errors, warnings, children, ready))
     }
 }
 

@@ -16,7 +16,7 @@ use ma_decode::{
     PixelLayout,
 };
 use ma_es::ParamSet;
-use ma_io::{IoError, NetErrorKind};
+use ma_io::{IoError, NetErrorKind, NotCopied};
 use ma_open::{AlignError, CheckError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::{
     OccurrencePos, PcrInfoRow, PidRate, RunKind, RunStatus, SeriesPoint, StoreError, TrStateRow,
@@ -217,6 +217,18 @@ pub(crate) fn net_name(kind: &NetErrorKind) -> (NetErrorName, Option<u16>) {
         NetErrorKind::TooLarge => (NetErrorName::TooLarge, None),
         NetErrorKind::Cancelled => (NetErrorName::Cancelled, None),
         NetErrorKind::Refused => (NetErrorName::Refused, None),
+        NetErrorKind::NotCopied(why) => (
+            match why {
+                NotCopied::Unlisted => NetErrorName::NotCopied,
+                NotCopied::Pending => NetErrorName::NotCopiedPending,
+                NotCopied::NotMedia => NetErrorName::NotCopiedNotMedia,
+                NotCopied::Unreadable => NetErrorName::NotCopiedUnreadable,
+                NotCopied::Place => NetErrorName::NotCopiedPlace,
+                NotCopied::Uncopiable => NetErrorName::NotCopiedUncopiable,
+            },
+            None,
+        ),
+        NetErrorKind::CopyAltered => (NetErrorName::CopyAltered, None),
     }
 }
 
@@ -241,6 +253,16 @@ pub(crate) fn net_short(kind: &NetErrorKind) -> String {
         NetErrorKind::TooLarge => "too_large".into(),
         NetErrorKind::Cancelled => "cancelled".into(),
         NetErrorKind::Refused => "refused".into(),
+        NetErrorKind::NotCopied(why) => match why {
+            NotCopied::Unlisted => "not_copied",
+            NotCopied::Pending => "not_copied_pending",
+            NotCopied::NotMedia => "not_copied_not_media",
+            NotCopied::Unreadable => "not_copied_unreadable",
+            NotCopied::Place => "not_copied_place",
+            NotCopied::Uncopiable => "not_copied_uncopiable",
+        }
+        .into(),
+        NetErrorKind::CopyAltered => "copy_altered".into(),
     }
 }
 
@@ -625,7 +647,7 @@ pub(crate) fn lost_why(why: LostWhy) -> LostWhyName {
         LostWhy::PesStart => LostWhyName::PesStart,
         LostWhy::Nothing => LostWhyName::Nothing,
         LostWhy::CaptureStart => LostWhyName::CaptureStart,
-        LostWhy::BeforePmt => LostWhyName::BeforePmt,
+        LostWhy::BeforePmt | LostWhy::NearPmt => LostWhyName::BeforePmt,
     }
 }
 
@@ -1007,6 +1029,29 @@ fn mpd_error(e: &ma_open::ott::DashError) -> ApiError {
     }
 }
 
+/// Copie locale refusée par sa table : son défaut, et la ligne (0 : aucune).
+fn copy_table_error(f: ma_open::ott::copy::table::TableFault) -> ApiError {
+    use ma_open::ott::copy::table::TableFault;
+    let (fault, line) = match f {
+        TableFault::Version => ("version", 0),
+        TableFault::TooLarge => ("too_large", 0),
+        TableFault::Line { line } => ("line", line),
+        TableFault::Name { line } => ("name", line),
+        TableFault::Duplicate { line } => ("duplicate", line),
+        TableFault::Fingerprint => ("fingerprint", 0),
+        TableFault::Link => ("link", 0),
+        TableFault::Io(std::io::ErrorKind::PermissionDenied) => ("denied", 0),
+        TableFault::Io(_) => ("disk", 0),
+    };
+    let params = vec![
+        ("fault", ParamValue::Text(fault.to_owned())),
+        ("line", ParamValue::UInt(u64::from(line))),
+    ];
+    ApiError::Manifest {
+        message: MsgRef::with(ma_open::ott::OPEN_COPY_TABLE, params),
+    }
+}
+
 /// Échec d'une ouverture.
 pub(crate) fn open_error(e: &OpenError) -> ApiError {
     match e {
@@ -1022,6 +1067,7 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
         OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
         OpenError::Dash(e) => mpd_error(e),
+        OpenError::CopyTable(f) => copy_table_error(*f),
         // Segment d'initialisation désigné refusé (`Engine::set_init_segment`, M8b).
         OpenError::InitIncompatible(m) => init_incompatible(m),
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),
@@ -1083,6 +1129,74 @@ mod tests {
         }
         assert_eq!(lost_picture(Integrity::Whole), None);
         assert_eq!(lost_picture(Integrity::Damaged), None);
+    }
+
+    /// Table refusée : le défaut et sa ligne, pour un texte écrit par l'interface.
+    #[test]
+    #[ma_trace::covers("COPY.TABLE.01")]
+    fn a_refused_copy_table_says_its_fault() {
+        use ma_open::ott::copy::table::TableFault;
+        for (fault, name, line) in [
+            (TableFault::Version, "version", 0),
+            (TableFault::TooLarge, "too_large", 0),
+            (TableFault::Line { line: 7 }, "line", 7),
+            (TableFault::Name { line: 8 }, "name", 8),
+            (TableFault::Duplicate { line: 9 }, "duplicate", 9),
+            (TableFault::Fingerprint, "fingerprint", 0),
+            (TableFault::Link, "link", 0),
+            (
+                TableFault::Io(std::io::ErrorKind::PermissionDenied),
+                "denied",
+                0,
+            ),
+            (TableFault::Io(std::io::ErrorKind::Other), "disk", 0),
+        ] {
+            let ApiError::Manifest { message } = open_error(&OpenError::CopyTable(fault)) else {
+                panic!("{name}");
+            };
+            let params = vec![
+                ("fault", ParamValue::Text(name.to_owned())),
+                ("line", ParamValue::UInt(line)),
+            ];
+            let expected = MsgRef::with(ma_open::ott::OPEN_COPY_TABLE, params);
+            assert_eq!(message, expected, "{name}");
+        }
+    }
+
+    /// Chaque défaut d'une table a son propre texte, dans les deux langues ; la ligne y est si elle sert.
+    #[ma_trace::covers("COPY.TABLE.01")]
+    #[test]
+    fn every_table_fault_has_its_text() {
+        use crate::api::Locale;
+        use crate::fluent::Renderer;
+        use ma_open::ott::copy::table::TableFault;
+        let line = 4217;
+        let mut all = std::collections::HashSet::new();
+        for lang in [Locale::Fr, Locale::En] {
+            for fault in [
+                TableFault::Version,
+                TableFault::TooLarge,
+                TableFault::Line { line },
+                TableFault::Name { line },
+                TableFault::Duplicate { line },
+                TableFault::Fingerprint,
+                TableFault::Link,
+                TableFault::Io(std::io::ErrorKind::PermissionDenied),
+                TableFault::Io(std::io::ErrorKind::Other),
+            ] {
+                let e = open_error(&OpenError::CopyTable(fault));
+                let text = Renderer::new(lang).render(&e.message());
+                let numbered = matches!(
+                    fault,
+                    TableFault::Line { .. }
+                        | TableFault::Name { .. }
+                        | TableFault::Duplicate { .. }
+                );
+                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                assert_eq!(digits == "4217", numbered, "{text}");
+                assert!(all.insert(text.clone()), "{text}");
+            }
+        }
     }
 
     #[test]

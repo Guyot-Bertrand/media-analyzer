@@ -7,8 +7,9 @@
 // l'estimation (`useCopyEstimate`).
 //
 // La fenêtre dit avant de lancer ce que la copie ne sera pas : Representations non choisies (non
-// copiées), Representations lues en ligne (`online` : copie pas entièrement hors ligne), instantané d'un direct, MPD réécrit, éléments xlink ni résolus ni copiés. Un emplacement
-// refusé (dossier choisi, adresse du serveur) est l'échec du plan, dit ici, avant tout lancement.
+// copiées), bases ajoutées parce qu'une couche choisie en dépend, Representations lues en ligne (`online` : copie pas entièrement hors ligne), instantané d'un direct, éléments xlink ni résolus ni copiés.
+// Elle montre le dossier où la copie s'écrira et les risques de son chemin (M8g, `CopyFolderNote`) ; un
+// dossier choisi refusé est l'échec du plan, dit ici, avant tout lancement.
 // Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
 import type { DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
@@ -17,7 +18,8 @@ import { formatBytes, formatInt, formatRate } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useClient } from "../../store/context";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
-import { useCopyEstimate, useCopyList } from "../HlsCopyDialog/useCopyEstimate";
+import { CopyFolderNote } from "../HlsCopyDialog/CopyFolderNote";
+import { announcedFolder, localDate, useCopyEstimate, useCopyList } from "../HlsCopyDialog/useCopyEstimate";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "../ErrorDialog/ErrorDialog.css";
@@ -65,8 +67,8 @@ export function DashCopyDialog({
 }: {
   url: string;
   dest: DownloadDest;
-  /** « Télécharger » : choix fait ; `live` : le MPD est en direct. */
-  onStart: (choice: DashCopyChoiceView, live: boolean) => void;
+  /** « Télécharger » : choix fait ; `live` : le MPD est en direct ; `folder` : nom de dossier annoncé. */
+  onStart: (choice: DashCopyChoiceView, live: boolean, folder: string | null) => void;
   onClose: () => void;
 }): JSX.Element {
   useModal();
@@ -85,7 +87,7 @@ export function DashCopyDialog({
     return () => restoreFocus(before);
   }, []);
 
-  const planOf = (choice: DashCopyChoiceView): Promise<DashCopyPlanView> => client.call("download_plan_dash", { url, choice, dest });
+  const planOf = (choice: DashCopyChoiceView): Promise<DashCopyPlanView> => client.call("download_plan_dash", { url, choice, dest, date: localDate() });
   const list = useCopyList(
     `${dest} ${url}`,
     () => planOf({ reps: [], audio: false, text: false, images: false }),
@@ -100,19 +102,27 @@ export function DashCopyDialog({
   const listed = reps.filter(isListed);
   const choice = choiceOf(listed, checked, options);
   const none = list.status === "ready" && checked.size === 0 && !options.audio && !options.text && !options.images;
-  const estimate = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
+  const { estimate, last } = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
 
   const plan = estimate.status === "ready" ? estimate.view : null;
   const unknown = plan !== null && plan.estimate_bytes === 0;
-  const tooLarge = plan !== null && !unknown && plan.estimate_bytes > plan.free_bytes;
+  // Dossier annoncé avec la liste, puis pour le choix courant : dit avant que « Télécharger » soit actif.
+  const folder = announcedFolder(list, last);
+  // L'estimation vaut pour tout le choix : une copie complétée n'écrit que ce qui lui manque, et le moteur
+  // juge de la place au lancement.
+  const over = plan !== null && !unknown && plan.estimate_bytes > plan.free_bytes;
+  const resumed = plan?.folder?.resumed === true;
+  const tooLarge = over && !resumed;
   const ready = plan !== null && !none && !tooLarge;
   const left = plan === null ? 0 : plan.reps.filter((r) => !r.chosen).length;
+  // Bases ajoutées par le moteur : une couche cochée en dépend.
+  const added = plan === null || estimate.status !== "ready" ? 0 : plan.reps.filter((r) => r.chosen && isListed(r) && !checked.has(keyOf(r.key))).length;
   const live = plan?.live === true || (list.status === "ready" && list.view.live);
   const xlinks = list.status === "ready" ? list.view.xlinks : 0;
   const bytes = (n: number): string => formatBytes(n, l);
 
   const start = (): void => {
-    if (ready && plan !== null) onStart(choice, plan.live);
+    if (ready && plan !== null) onStart(choice, plan.live, plan.folder?.name ?? null);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -287,11 +297,17 @@ export function DashCopyDialog({
                 t("hls-copy-estimate", { estimate: bytes(plan.estimate_bytes), free: bytes(plan.free_bytes) })
               )}
             </div>
+            {folder !== null && (
+              <CopyFolderNote
+                folder={folder}
+                over={over && resumed ? { estimate: bytes(plan.estimate_bytes), free: bytes(plan.free_bytes) } : null}
+              />
+            )}
             {live && note("dash-copy-live", "warn", t("dash-copy-live"))}
             {plan !== null && !none && plan.online > 0 && note("dash-copy-online", "warn", t("dash-copy-online", { n: plan.online, count: formatInt(plan.online, l) }))}
+            {!none && added > 0 && note("dash-copy-added", "info", t("dash-copy-added", { n: added, count: formatInt(added, l) }))}
             {!none && left > 0 && note("dash-copy-partial", "info", t("dash-copy-partial", { n: left, count: formatInt(left, l) }))}
             {xlinks > 0 && note("dash-copy-xlinks", "info", t("dash-copy-xlinks", { n: xlinks, count: formatInt(xlinks, l) }))}
-            {plan !== null && !none && plan.mpd_rewritten && note("dash-copy-rewritten", "info", t("dash-copy-rewritten"))}
             {reason !== null && (
               <div className="open-url-msg is-error" role="alert" data-testid="dash-copy-reason">
                 <Led state="err" size={12} label={t(LED_LABEL_IDS.err)} />

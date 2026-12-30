@@ -83,6 +83,8 @@ pub enum TimingReason {
     Encrypted,
     /// Paquets perdus à côté de l'image, ou dans l'intervalle de PCR qui la date.
     Loss,
+    /// Copie locale : l'image n'y est pas. Aucun paquet n'est perdu pour autant.
+    NotCopied,
     /// Des octets de l'image sont perdus.
     Damaged,
     /// Avant le premier point d'accès : bord normal d'une capture. Pour une seule image
@@ -180,6 +182,8 @@ pub enum TimingReason {
     CaptureStart,
     /// Le début de l'image est avant la PMT qui déclare la vidéo : pas lu, qu'il ait été reçu ou non.
     BeforePmt,
+    /// Ajout v1 (M8g) : de même, et cette PMT arrive moins de 0,5 s après le début de la capture : bord normal.
+    NearPmt,
     /// Raison que cette version du contrat ne nomme pas.
     Other,
 }
@@ -328,7 +332,8 @@ pub struct TimingUnjudged {
     pub edge: bool,
     /// La règle est sans objet pour ces images : ce n'est ni une lacune, ni « conforme ».
     pub exempt: bool,
-    /// 0 : nombre inconnu (contenu tout chiffré : aucune image n'y a été trouvée).
+    /// 0 : nombre inconnu (contenu tout chiffré : aucune image n'y a été trouvée ; `not_copied` : celles que la
+    /// copie locale n'a pas).
     #[ts(type = "number")]
     pub count: u64,
 }

@@ -351,7 +351,7 @@ describe("cursor", () => {
       }
     }
     // Toute image perdue est passée, quelle qu'en soit la raison.
-    for (const why of ["start_lost", "capture_start", "before_pmt"] as const) {
+    for (const why of ["start_lost", "capture_start", "before_pmt", "near_pmt"] as const) {
       const { store, unmount } = show(burst(1000, 20, 0, why));
       const p = await drift();
       act(() => p.click((timingInstant(1014) / TIMING_DURATION) * 1000));

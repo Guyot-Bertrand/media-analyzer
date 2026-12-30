@@ -319,6 +319,8 @@ causes! {
     CaptureStart => "capture-start",
     /// Le début de l'image est avant la PMT qui déclare la vidéo : pas lu, qu'il ait été reçu ou non.
     BeforePmt => "before-pmt",
+    /// De même, et la PMT arrive moins de 0,5 s après le début de la capture ([`crate::LostWhy::NearPmt`]).
+    NearPmt => "near-pmt",
 }
 
 impl UnjudgedWhy {
@@ -328,6 +330,7 @@ impl UnjudgedWhy {
         match why {
             LostWhy::CaptureStart => UnjudgedWhy::CaptureStart,
             LostWhy::BeforePmt => UnjudgedWhy::BeforePmt,
+            LostWhy::NearPmt => UnjudgedWhy::NearPmt,
             LostWhy::SliceStart | LostWhy::PesStart | LostWhy::Nothing => UnjudgedWhy::StartLost,
         }
     }
@@ -339,7 +342,7 @@ impl UnjudgedWhy {
         matches!(self, UnjudgedWhy::LowDelay | UnjudgedWhy::TrickMode)
     }
 
-    /// Bord normal d'une capture : image coupée par son début, images d'avant le premier PCR, le premier point d'accès ou la première mise en
+    /// Bord normal d'une capture : image coupée par son début ou par une PMT reçue aussitôt, images d'avant le premier PCR, le premier point d'accès ou la première mise en
     /// buffer du HRD, après le dernier PCR, ou première et dernière images du flux dans le VBV. Seul, il n'empêche pas
     /// « conforme » si la règle a jugé d'autres images ; il est dit quand même.
     #[must_use]
@@ -352,6 +355,7 @@ impl UnjudgedWhy {
                 | UnjudgedWhy::BeforeBuffering
                 | UnjudgedWhy::StreamEdge
                 | UnjudgedWhy::CaptureStart
+                | UnjudgedWhy::NearPmt
         )
     }
 }
@@ -367,23 +371,27 @@ mod tests {
         }
     }
 
-    /// Seule l'image coupée par le début de la capture est un bord normal ; aucune perte n'est sans objet.
+    /// Seule l'image coupée par le début de la capture, ou par une PMT reçue aussitôt, est un bord normal ;
+    /// aucune perte n'est sans objet.
     #[test]
-    fn only_the_capture_start_is_an_edge() {
+    fn only_the_start_of_the_capture_is_an_edge() {
         for why in [
             LostWhy::SliceStart,
             LostWhy::PesStart,
             LostWhy::Nothing,
             LostWhy::CaptureStart,
             LostWhy::BeforePmt,
+            LostWhy::NearPmt,
         ] {
             let cause = UnjudgedWhy::of_lost(why);
-            let edge = why == LostWhy::CaptureStart;
+            let edge = matches!(why, LostWhy::CaptureStart | LostWhy::NearPmt);
+            assert_eq!(why.is_edge(), edge);
             assert_eq!((cause.is_edge(), cause.is_exempt()), (edge, false));
             let code = match why {
                 LostWhy::CaptureStart => "capture-start",
                 // Pas lu, sans que rien dise une perte.
                 LostWhy::BeforePmt => "before-pmt",
+                LostWhy::NearPmt => "near-pmt",
                 _ => "start-lost",
             };
             assert_eq!(cause.code(), code);

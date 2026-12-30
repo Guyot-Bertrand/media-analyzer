@@ -56,9 +56,9 @@ pub use boxes::{
     MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
 };
 pub use download::{
-    DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
-    DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice,
-    MissingCause, MissingResource,
+    CopyFolder, CopyPathRisk, DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey,
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
+    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,

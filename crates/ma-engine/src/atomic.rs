@@ -6,7 +6,9 @@
 //!
 //! - **Destination** : un dossier est refusé d'emblée (`Io { IsDirectory }`). Un lien
 //!   symbolique est remplacé par le fichier (sa cible n'est pas touchée), un fichier en lecture
-//!   seule aussi (le `rename` ne demande que le droit d'écrire dans le dossier).
+//!   seule aussi (le `rename` ne demande que le droit d'écrire dans le dossier). Un export refuse le
+//!   contenu ouvert ([`Opened`]), par quelque chemin ou lien qu'il soit désigné, renommé depuis
+//!   l'ouverture ou non : vérifié avant d'écrire, puis juste avant le `rename` ([`AtomicFile::export`]).
 //! - **Vie du temporaire** : un verrou exclusif `flock` est tenu sur le temporaire de sa
 //!   création jusqu'à la publication ou l'abandon (fermeture du fichier). Il est pris sur la
 //!   description de fichier ouverte : deux exports du même processus s'excluent aussi.
@@ -25,8 +27,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
+
+use ma_open::ott::{OttMedia, SegmentTable};
 
 use crate::api::{ApiError, IoKind};
 use crate::convert;
@@ -51,6 +56,50 @@ pub(crate) struct AtomicFile {
     temp: PathBuf,
     /// `None` une fois publié.
     out: Option<BufWriter<File>>,
+    /// Ce que la publication ne remplace pas.
+    opened: Option<Opened>,
+}
+
+/// Périphérique et inœud d'un fichier.
+pub(crate) type FileId = (u64, u64);
+
+/// Fichier que `path` désigne, liens suivis ; `None` : aucun (une URL, un chemin disparu).
+pub(crate) fn file_id(path: &Path) -> Option<FileId> {
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Contenu ouvert, qu'aucun export ne remplace.
+pub(crate) struct Opened {
+    /// Chemin (ou URL) de la session.
+    pub path: PathBuf,
+    /// Fichier que `path` désignait à l'ouverture : il a pu être renommé depuis.
+    pub id: Option<FileId>,
+    /// Manifeste de la session, et ses fichiers locaux.
+    pub ott: Option<OttMedia>,
+    /// Fragment seul et son init désigné, sans manifeste.
+    pub table: Option<Arc<SegmentTable>>,
+}
+
+impl Opened {
+    /// `Io { OpenedMedia }` si `dest` désigne un fichier du contenu ouvert.
+    fn check(&self, dest: &Path) -> Result<(), ApiError> {
+        // Rien à cet endroit : rien n'est remplacé, et le contenu n'est pas parcouru.
+        let Some(dest) = file_id(dest) else {
+            return Ok(());
+        };
+        let mut same = |p: &Path| file_id(p) == Some(dest);
+        if self.id == Some(dest)
+            || same(&self.path)
+            || (self.ott.as_ref()).is_some_and(|o| o.any_local_file(&mut same))
+            || (self.table.as_ref()).is_some_and(|t| t.any_local_file(&mut same))
+        {
+            return Err(ApiError::Io {
+                kind: IoKind::OpenedMedia,
+                net: None,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Compteur des noms de temporaires du processus.
@@ -184,6 +233,18 @@ impl AtomicFile {
         Self::create_with(path, &COUNTER, &|_| None)
     }
 
+    /// [`AtomicFile::create`], sauf si `path` désigne un fichier de `opened`, le contenu ouvert : rien n'est alors
+    /// créé. [`AtomicFile::commit`] le revérifie.
+    ///
+    /// # Errors
+    /// `Io { OpenedMedia }`, et celles de [`AtomicFile::create`].
+    pub fn export(path: &Path, opened: Opened) -> Result<AtomicFile, ApiError> {
+        opened.check(path)?;
+        let mut file = Self::create(path)?;
+        file.opened = Some(opened);
+        Ok(file)
+    }
+
     /// [`AtomicFile::create`], qui balaie en plus, dans le même parcours du dossier, les fichiers
     /// que `also` désigne (avec leur âge minimal ; voir `sweep`) : les temporaires d'un ancien
     /// format, par exemple.
@@ -233,6 +294,7 @@ impl AtomicFile {
             path: path.to_owned(),
             temp,
             out: Some(BufWriter::with_capacity(BUFFER, file)),
+            opened: None,
         })
     }
 
@@ -246,15 +308,16 @@ impl AtomicFile {
     /// défait pas l'écriture.
     ///
     /// # Errors
-    /// Celles de l'écriture, du `fsync` ou du `rename` (`Io`) ; le temporaire est alors
-    /// supprimé.
+    /// Celles de l'écriture, du `fsync` ou du `rename` (`Io`) ; `Io { OpenedMedia }` si le contenu ouvert est
+    /// venu à cet endroit depuis [`AtomicFile::export`]. Le temporaire est alors supprimé.
     pub fn commit(mut self) -> Result<(), ApiError> {
         let mut out = self.out.take().expect("fichier pas encore publié");
         let published = out
             .flush()
             .and_then(|()| out.get_ref().sync_all())
-            .and_then(|()| fs::rename(&self.temp, &self.path))
-            .map_err(|e| io(&e));
+            .map_err(|e| io(&e))
+            .and_then(|()| self.opened.as_ref().map_or(Ok(()), |o| o.check(&self.path)))
+            .and_then(|()| fs::rename(&self.temp, &self.path).map_err(|e| io(&e)));
         if published.is_err() {
             let _ = fs::remove_file(&self.temp);
         }

@@ -87,7 +87,18 @@ store-workspace-busy = L'espace de travail ne peut pas être vidé tant qu'un co
 open-empty = Le fichier est vide : aucun contenu à analyser.
 open-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
 open-not-found = Fichier introuvable : il a peut-être été déplacé ou supprimé.
-open-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
+open-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, impossible à copier, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
+open-copy-table = Copie locale refusée : sa table « correspondance.txt » { $fault ->
+    [version] vient d'une autre version de media-analyzer
+    [too_large] dépasse la taille admise
+    [name] contient, ligne { $line }, un nom de fichier que l'application n'a pas pu écrire
+    [duplicate] cite deux fois le même fichier, ligne { $line }
+    [fingerprint] ne correspond pas aux manifestes d'origine ; l'un d'eux manque ou a été modifié
+    [link] est un lien symbolique, ou mène à un lien
+    [denied] ne peut pas être lue : accès refusé
+    [disk] ne peut pas être lue : erreur du disque
+   *[line] est illisible, ligne { $line }
+}. Aucun fichier de la copie n'est lu. Refaites la copie.
 open-unrecognized = Format non reconnu ou non pris en charge.
 open-no-video = Aucun flux vidéo dans ce fichier.
 open-io = Le fichier n'a pas pu être lu (erreur de lecture, fichier tronqué ou modifié pendant la lecture).
@@ -107,6 +118,13 @@ ott-segment-lost = Segment { $number } absent : { $error ->
         [too-large] segment trop grand
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }. L'indexation reprend au segment suivant, marqué discontinu.
 ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des segments est lue, mais le contenu n'est pas indexé (aucun octet n'est déchiffré).
@@ -115,6 +133,7 @@ ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la tabl
 ott-manifest-budget = Manifeste trop volumineux : { $skipped } playlists médias ne sont pas lues (au plus { $max } playlists, 64 Mio de texte et 1 000 000 de segments par manifeste).
 ott-local-copy = Copie locale de « { $url } ».
 ott-local-copy-live = Copie locale d'un contenu en direct (« { $url } ») : instantané des segments listés au moment du téléchargement ; la suite du direct n'est pas copiée.
+ott-local-copy-partial = Copie locale interrompue avant la fin : ce qui n'a pas été reçu n'est ni analysé, ni contrôlé. Relancez la même copie pour la compléter.
 hls-reconstructed = Segments non listés reconstitués : { $before } avant la fenêtre de la playlist et { $after } après, trouvés { $mode ->
         [listing] par listage du dossier
        *[probe] par sondage du serveur
@@ -132,9 +151,22 @@ hls-playlist-unreachable = Playlist média injoignable : { $error ->
         [too-large] playlist trop grande
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
-hls-playlist-not-copied = Non copié : cette playlist média n'est pas dans la copie locale. Elle n'est ni lue sur le serveur, ni contrôlée.
+hls-playlist-not-copied = Non copié : cette playlist média n'est pas dans la copie locale{ $reason ->
+        [not-copied-not-media] {""}, le serveur ayant donné autre chose
+        [not-copied-unreadable] {""}, car celle qui a été reçue est illisible
+        [not-copied-place] {""}, car son fichier n'a pas pu être écrit
+        [not-copied-pending] {""}, interrompue avant de la recevoir
+       *[not-copied] {""}
+    }. Elle n'est ni lue sur le serveur, ni contrôlée.
 hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }
         [timeout] délai dépassé
@@ -143,6 +175,13 @@ hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [too-large] segment trop grand
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $error ->
@@ -153,6 +192,13 @@ hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $er
         [too-large] ressource trop grande
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-init-unreadable = Section d'initialisation (EXT-X-MAP) illisible : le serveur répond, mais ces octets ne sont pas l'en-tête d'un MP4 (boîte moov absente ou abîmée).
@@ -168,6 +214,10 @@ hls-resolution-mismatch = RESOLUTION déclarée { $declared }, mais la tête du 
 hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (groupe de segments à partir du segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
 hls-average-bandwidth-off = Débit moyen mesuré de { $measured } b/s, à plus de 10 % de AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Débit du rendu audio { $rendition } inconnu : AVERAGE-BANDWIDTH, qui couvre vidéo et audio, non contrôlé.
+hls-average-bandwidth-partial = AVERAGE-BANDWIDTH non contrôlé : { $count ->
+        [one] un segment manque
+       *[other] { $count } segments manquent
+    } dans la copie locale, et le débit moyen les compte tous.
 hls-events-capped = Plus de { $max } balises d'événements dans la playlist de la variante : les suivantes ne sont pas relevées.
 hls-cue-without-scte35 = Coupure déclarée sur le segment { $number } sans section SCTE-35 dans ce segment ni le précédent, alors que la variante porte un PID SCTE-35.
 hls-scte35-not-declared = Section SCTE-35 dans le segment { $number } sans balise d'événement du manifeste dans ce segment ni le précédent.
@@ -392,6 +442,7 @@ api-io-not-found = Fichier ou dossier introuvable.
 api-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
 api-io-other = Erreur d'entrée/sortie sur le fichier.
 api-io-is-directory = Le chemin désigne un dossier : choisissez un nom de fichier.
+api-io-opened-media = Ce fichier fait partie du contenu ouvert : l'export l'aurait remplacé. Rien n'a été écrit ; choisissez un autre nom.
 api-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.
 api-unsupported-unrecognized = Format non reconnu ou non pris en charge.
 api-unsupported-no-video = Aucun flux vidéo dans ce fichier.
@@ -405,7 +456,7 @@ api-unsupported-encrypted = Variante chiffrée : ses images sont indexées et n
 api-unsupported-not-ott = Requête réservée aux manifestes : le contenu ouvert n’en est pas un, ou aucune variante n’est ouverte.
 api-unsupported-not-mp4 = Requête réservée aux fichiers MP4 (ISO BMFF) : le contenu ouvert n’en est pas un.
 api-unsupported-not-fragment = Un segment d’initialisation ne se désigne que pour un fragment ouvert seul.
-api-unsupported-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
+api-unsupported-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, impossible à copier, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
 api-settings-changed = Les réglages ont changé depuis leur lecture : rien n'a été écrit, relire puis réessayer.
 api-internal = Erreur interne du moteur.
 api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
@@ -616,6 +667,7 @@ export-view-node-error = Erreur
 export-view-node-warning = Avertissement
 export-view-node-ok = Correct
 export-view-node-pending = En attente
+export-view-node-partial = Copie incomplète
 export-view-tree-active = Jeux en vigueur
 export-view-tree-picture = Image
 export-view-scope-sequence = Séquence
@@ -652,6 +704,15 @@ net-protocol = Réponse du serveur invalide ou interrompue ({ $url }, { $detail 
 net-too-large = Ressource trop grande pour être lue d'un bloc : plus de { $limit } octets (serveur sans lecture partielle, ou réponse au-delà du plafond) ({ $url }).
 net-cancelled = Requête annulée ({ $url }).
 net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu'une ressource HTTP ou HTTPS, pas un fichier local ({ $url }).
+net-not-copied = { $why ->
+    [pending] Pas encore reçu, la copie locale a été interrompue : { $url }
+    [not_media] Pas dans la copie locale, le serveur a donné un manifeste à la place d'un média : { $url }
+    [unreadable] Pas dans la copie locale, la playlist reçue est illisible : { $url }
+    [place] Pas dans la copie locale, son fichier n'a pas pu être écrit : { $url }
+    [uncopiable] Pas dans la copie locale, sa Representation ne peut pas être copiée : { $url }
+   *[unlisted] Pas dans la copie locale : { $url }
+}. Rien n'a été demandé au serveur.
+net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Relancez la même copie pour la réparer.
 net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
 
 # Téléchargement d'une ressource (ma-engine, NET.DL.01)
@@ -670,9 +731,20 @@ download-link = Copie impossible : rien n’est écrit, car « { $path } » e
        *[no] que la copie ne suit pas
     }. Remplacez ce lien par un vrai dossier, ou choisissez une autre destination.
 download-occupied = Copie impossible : « { $path } » { $folder ->
-        [yes] est un dossier, là où la copie doit écrire un fichier du même nom ; il n’a pas été déplacé. Si le serveur donne ce nom à la fois à une playlist et au dossier de ses segments, la copie n’est pas possible : ouvrez l’adresse directement. Sinon, déplacez ce dossier ou choisissez une autre destination.
-       *[no] existe déjà et n’a pas été remplacé, car il peut venir d’ailleurs que d’une copie précédente. Supprimez-le ou déplacez-le, ou choisissez une autre destination.
+        [yes] est un dossier que la copie ne peut pas remplacer ; il n’a pas été déplacé. Déplacez-le, ou choisissez une autre destination.
+       *[no] existe déjà et n’a pas été remplacé : rien ne prouve que la copie l’a écrit tel quel (fichier modifié, venu d’ailleurs, ou copie déplacée sans ses dates). Supprimez-le ou déplacez-le, puis relancez la copie, ou choisissez une autre destination.
     }
+download-copy-busy = Copie impossible : une autre copie s’écrit déjà dans « { $path } ». Attendez sa fin, ou annulez-la.
+download-mount = Copie impossible : un autre disque est monté sur « { $path } », dans la copie. Démontez-le, ou choisissez une autre destination.
+download-lost-playlist = Copie impossible : la copie déjà présente dans « { $path } » a besoin de la playlist { $url }, que le serveur ne rend plus ({ $cause ->
+        [status] statut HTTP { $status }
+        [unreachable] serveur injoignable
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [refused] adresse refusée : trop longue, ou ni HTTP ni HTTPS
+        [page] il envoie autre chose à sa place
+       *[other] réponse illisible
+    }). Réessayez plus tard, déplacez cette copie, ou choisissez une autre destination.
 download-manifest-budget = Copie impossible : { $cause ->
         [rewrite] { $kind ->
             [dash] le MPD réécrit dépasse le budget d'écriture d'un manifeste.
@@ -694,20 +766,13 @@ download-manifest-budget = Copie impossible : { $cause ->
         }
        *[no] {""}
     }
-download-location-refused = Copie impossible : { $place ->
-        [folder] le dossier choisi
-       *[address] l'adresse du serveur
-    } { $cause ->
-        [character] contient le caractère « { $character } », que d'autres lecteurs prennent pour la fin ou une partie d'une adresse
-        [identifier] contient un identifiant de modèle DASH (un nom entre deux signes dollar), que d'autres lecteurs remplacent
-       *[dots] contient un dossier qui se lit « . » ou « .. »
-    }. { $kind ->
-        [dash] Le MPD « { $url } » y serait mal lu.
-       *[hls] La playlist « { $url } » y serait mal lue.
-    }{ $place ->
-        [folder] {" "}Choisissez une autre destination.
-       *[address] {""}
-    }
+download-location-refused = Copie impossible : le chemin du dossier choisi { $cause ->
+        [cut] contient « { $character } ». FFmpeg coupe le chemin à ce caractère : la copie serait illisible
+        [ampersand] contient un « & » que FFmpeg lit autrement que le disque : la copie serait illisible
+        [character] contient le caractère « { $character } », que FFmpeg lit autrement que le disque : la copie serait illisible
+        [identifier] contient un identifiant de modèle DASH (un nom entre deux signes dollar), que FFmpeg remplace : la copie serait illisible
+       *[dots] contient un dossier qui se lit « . » ou « .. » : la copie serait illisible
+    }. Choisissez une autre destination.
 download-done = Téléchargement terminé : { $path } ({ $bytes } octets).
 
 # Lecture des playlists HLS (ma-hls)
@@ -1017,6 +1082,13 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [too-large] fichier trop grand
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-rep-not-copied = Representation { $online ->
@@ -1033,6 +1105,13 @@ dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [too-large] ressource trop grande
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
@@ -1043,6 +1122,13 @@ dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
         [too-large] ressource trop grande
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-bandwidth-exceeded = Débit déclaré trop faible (@bandwidth : { $declared } b/s) : le segment { $segment } arriverait trop tard avec un @minBufferTime de { $buffer_ms } ms ; il faudrait au moins { $needed } b/s.
@@ -1125,6 +1211,15 @@ vid-pass-au-skipped = Contrôle vidéo : { $count ->
     [one] { $count } image n'a pas été contrôlée en entier, car elle est illisible ou trop grande (image { $first }, ordre de décodage, à partir de 0)
    *[other] { $count } images n'ont pas été contrôlées en entier, car elles sont illisibles ou trop grandes (la première : image { $first }, ordre de décodage, à partir de 0)
 }.
+vid-pass-before-access = Contrôle vidéo : { $count ->
+    [one] { $count } image n'a pas été jugée (image { $first }, ordre de décodage, à partir de 0)
+   *[other] { $count } images n'ont pas été jugées (la première : image { $first }, ordre de décodage, à partir de 0)
+}. { $access ->
+    [none] Des paramètres (SPS, PPS) manquent, et aucun point d'accès n'a été lu dans le fichier : la vidéo ne peut pas être jugée. Si le flux en contient, une capture plus longue permettra de la juger
+    [before_pmt] Des paramètres (SPS, PPS) manquent avant le premier point d'accès lu : la vidéo commence avant la table (PMT) qui la déclare, et ce qui précède cette table n'a pas été lu
+    [lost] Des paramètres (SPS, PPS) manquent avant le premier point d'accès lu : des paquets ont été perdus depuis le début du fichier, et ont pu les emporter
+   *[later] Avant le premier point d'accès, des paramètres (SPS, PPS) manquent : c'est normal pour une capture prise en cours de diffusion
+}.
 vid-pass-au-cut = Contrôle vidéo : { $count ->
     [one] { $count } image contient plus de { $limit } unités (image { $first }, ordre de décodage, à partir de 0). Seules les { $limit } premières ont été contrôlées
    *[other] { $count } images contiennent plus de { $limit } unités (la première : image { $first }, ordre de décodage, à partir de 0). Seules les { $limit } premières de chacune ont été contrôlées
@@ -1135,15 +1230,27 @@ vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
     [one] { $count } image (image { $first }, ordre de décodage, à partir de 0) n'a pas été contrôlée
    *[other] { $count } images (la première : image { $first }, ordre de décodage, à partir de 0) n'ont pas été contrôlées
 }, car { $segments ->
-    [one] le segment { $number } ne peut plus être téléchargé
-   *[other] { $segments } segments ne peuvent plus être téléchargés (le premier : segment { $number })
+    [one] le segment { $number } ne peut plus être lu
+   *[other] { $segments } segments ne peuvent plus être lus (le premier : segment { $number })
 } : { $error ->
     [status] le serveur a répondu par le statut HTTP { $status }
     [timeout] délai dépassé
     [protocol] réponse invalide ou incomplète
     [too-large] segment trop grand
+    [not-copied] pas dans la copie locale
+    [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+    [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+    [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+    [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+    [not-copied-uncopiable] pas dans la copie locale : sa Representation ne peut pas être copiée
+    [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
    *[unreachable] serveur injoignable
-}. Relancez le contrôle quand le serveur répond de nouveau.
+}.{ $advice ->
+    [server] {" "}Relancez le contrôle quand le serveur répond de nouveau.
+    [complete] {" "}Complétez la copie, puis relancez le contrôle.
+    [remake] {" "}Relancez la même copie pour la réparer, puis relancez le contrôle.
+   *[none] {""}
+}
 vid-order-aud = { $reason ->
     [repeat] Deuxième AUD dans la même access unit (unité n° { $rank })
     [inside] AUD (unité n° { $rank }) suivie d'une slice qui n'est pas la 1re de son image : soit l'AUD coupe cette image en deux, soit le début de l'image manque
@@ -1679,6 +1786,7 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
     [start-lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
     [capture-start] première image, coupée par le début de la capture : rien ne manque au flux
     [before-pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
+    [near-pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, reçue moins de 0,5 s après le début de la capture : c'est normal, et rien ne manque au flux
     [before-access] le flux commence avant le premier point d'accès : ces images ne peuvent pas être décodées seules
     [access-late] le premier point d'accès vient plus de 10 s après le début du flux
     [before-pcr] le premier PCR n'est pas encore arrivé : l'heure d'arrivée des paquets est inconnue
@@ -1757,6 +1865,7 @@ export-timing-unjudged = { $part ->
     [none] Pas jugé
    *[some] Jugé en partie
 }{ $video } : { $rules }, { $count ->
+    [0] nombre d'images inconnu
     [one] { $count } image non jugée
    *[other] { $count } images non jugées
 } ({ $why })
@@ -1812,6 +1921,7 @@ export-timing-why = { $reason ->
     [unknown_rate] la cadence n'est ni déclarée ni reconnue
     [encrypted] le contenu est chiffré
     [loss] des paquets sont peut-être perdus, ou un raccord n'est pas signalé
+    [not_copied] une partie n'est pas dans la copie locale
     [damaged] des octets de l'image sont perdus
     [before_access] avant le premier point d'accès, comme au début de toute capture
     [access_late] aucun point d'accès dans les 10 premières secondes
@@ -1859,6 +1969,7 @@ export-timing-why = { $reason ->
     [start_lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
     [capture_start] première image, coupée par le début de la capture : rien ne manque au flux
     [before_pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
+    [near_pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, reçue moins de 0,5 s après le début de la capture : c'est normal, et rien ne manque au flux
    *[other] raison que cette version ne sait pas nommer
 }
 export-diag-title = Diagnostic de Media Analyzer

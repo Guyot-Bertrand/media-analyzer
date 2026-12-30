@@ -3,14 +3,18 @@
 //! [`crate::ott::open_dash_manifest`]). Une variante s'ouvre ensuite depuis ce modèle, sans relire
 //! sa playlist ni son MPD (décision 3).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use ma_core::{Family, Message};
+use ma_dash::RepRef;
 use ma_hls::{Finding, MediaPlaylist, RenditionKind};
 use ma_io::NetErrorKind;
+use url::Url;
 
-use super::dash::DashModel;
+use super::dash::{DashModel, DashSegments};
+use super::table::local_path;
 use super::{KeyInfo, SegmentTable, VariantRef};
 use crate::registry::Location;
 
@@ -81,19 +85,25 @@ pub struct OttManifest {
     /// Texte de chaque playlist lue (`"master"`, `"variant:<n>"`, `"rendition:<n>"`), tel que
     /// reçu (`manifest_text` du moteur) ; borné par le budget de lecture du manifeste.
     pub(crate) texts: HashMap<String, Arc<str>>,
-    /// Origine d'une copie locale (`NET.DL.02`) : lue à côté d'un manifeste ouvert en fichier
-    /// ([`super::copy::read_origin`]) ; `None` pour un manifeste distant ou sans origine.
+    /// Origine d'une copie locale (`NET.DL.02`), tirée de sa table ; `None` pour tout autre
+    /// manifeste.
     pub local_copy: Option<super::copy::CopyOrigin>,
-    /// Playlists d'une copie locale qui ont un texte d'origine (`<nom>.orig`, `NET.DL.02`), par
-    /// clé de [`Self::texts`] : chemin de la playlist locale. Seule l'existence est relevée à
-    /// l'ouverture ; le texte est lu à la demande ([`Self::original_text`], revue I1/S17).
-    pub(crate) originals: HashMap<String, std::path::PathBuf>,
-    /// Dossier de la copie locale ouverte (celui du manifeste) : un original n'est lu que
-    /// dedans.
-    pub(crate) copy_root: Option<std::path::PathBuf>,
+    /// Copie locale ouverte par sa table (`COPY.OPEN.01`) : les textes lus sont ceux d'origine.
+    pub(crate) copy: Option<Arc<super::copy::open::LocalCopy>>,
     /// Copie locale d'un MPD sans aucun fichier de la variante qui s'ouvrirait d'office, relevé à
     /// l'ouverture.
     pub(crate) first_absent: bool,
+}
+
+/// Voir [`OttManifest::lacking`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Lacking {
+    /// HLS.
+    pub variants: HashSet<u32>,
+    /// HLS.
+    pub renditions: HashSet<u32>,
+    /// DASH : toute Representation, texte et images compris.
+    pub reps: HashSet<RepRef>,
 }
 
 impl OttManifest {
@@ -151,6 +161,59 @@ impl OttManifest {
                 );
             }
         }
+        if self.copy.as_ref().is_some_and(|c| !c.head.done) {
+            out.push(ma_core::Message::new(
+                &crate::messages::OTT_LOCAL_COPY_PARTIAL,
+                ma_core::Severity::Info,
+                family,
+                super::VARIANT_SUB_FAMILY,
+            ));
+        }
+        out
+    }
+
+    /// Copie locale ouverte par sa table ; `None` pour tout autre manifeste.
+    #[must_use]
+    pub fn copy(&self) -> Option<&Arc<super::copy::open::LocalCopy>> {
+        self.copy.as_ref()
+    }
+
+    /// Ce dont une partie du contenu n'est pas dans la copie locale : jamais jugé en entier. Vide
+    /// pour un manifeste qui n'est pas une copie ouverte par sa table.
+    #[must_use]
+    pub fn lacking(&self) -> Lacking {
+        let mut out = Lacking::default();
+        let Some(copy) = &self.copy else {
+            return out;
+        };
+        if let Some(m) = &self.dash {
+            out.reps = super::dash::lacking(m, copy);
+            return out;
+        }
+        let lacks = |p: Option<&Arc<MediaPlaylist>>, uri: Option<&str>, unread: bool| match p {
+            Some(p) => {
+                let mut map = None;
+                // Un segment déclaré absent (`EXT-X-GAP`) n'est jamais demandé.
+                p.segments.iter().filter(|s| !s.gap).any(|s| {
+                    let new = s.map.as_ref().filter(|m| map != Some(Arc::as_ptr(m)));
+                    map = s.map.as_ref().map(Arc::as_ptr);
+                    let init = new.and_then(|m| m.uri.url().ok());
+                    let own = s.uri.url().ok();
+                    own.into_iter().chain(init).any(|u| copy.is_without(&u))
+                })
+            }
+            None => uri.is_some() && !unread,
+        };
+        for (v, p) in self.variants.iter().zip(&self.variant_playlists) {
+            if lacks(p.as_ref(), Some(&v.uri), v.error.is_some()) {
+                out.variants.insert(v.id);
+            }
+        }
+        for (r, p) in self.renditions.iter().zip(&self.rendition_playlists) {
+            if lacks(p.as_ref(), r.uri.as_deref(), r.error.is_some()) {
+                out.renditions.insert(r.id);
+            }
+        }
         out
     }
 
@@ -166,21 +229,6 @@ impl OttManifest {
     #[must_use]
     pub fn text(&self, playlist: &str) -> Option<&Arc<str>> {
         self.texts.get(playlist)
-    }
-
-    /// La playlist `playlist` d'une copie locale a un texte d'origine (relevé à l'ouverture).
-    #[must_use]
-    pub fn has_original(&self, playlist: &str) -> bool {
-        self.originals.contains_key(playlist)
-    }
-
-    /// Texte d'origine (`<nom>.orig`) de la playlist `playlist` d'une copie locale, lu
-    /// maintenant (un fichier, au plus `MAX_TEXT_BYTES`, dans le dossier de la copie) ; `None`
-    /// s'il n'existe pas, plus, ou sort de la copie (vue Manifeste, « Voir l'original »).
-    #[must_use]
-    pub fn original_text(&self, playlist: &str) -> Option<String> {
-        let root = self.copy_root.as_deref()?;
-        super::copy::read_original(self.originals.get(playlist)?, root)
     }
 
     /// Variante ouverte d'office : HLS, celle d'une playlist média ouverte directement, ou la
@@ -210,6 +258,24 @@ impl OttManifest {
     #[must_use]
     pub fn dash(&self) -> Option<&Arc<DashModel>> {
         self.dash.as_ref()
+    }
+
+    /// Adresses des playlists médias, des segments, des sections d'initialisation et des clés (HLS).
+    fn hls_urls(&self) -> impl Iterator<Item = Url> + '_ {
+        let written = self.variants.iter().map(|v| Some(&v.uri));
+        let written = written.chain(self.renditions.iter().map(|r| r.uri.as_ref()));
+        let lists = written.flatten().filter_map(|u| Url::parse(u).ok());
+        let read = self
+            .variant_playlists
+            .iter()
+            .chain(&self.rendition_playlists);
+        let segments = read.flatten().flat_map(|p| &p.segments);
+        let media = segments.flat_map(|s| {
+            let init = s.map.as_ref().and_then(|m| m.uri.url().ok());
+            let key = s.key.as_ref().and_then(|k| k.uri.as_ref()?.url().ok());
+            s.uri.url().ok().into_iter().chain(init).chain(key)
+        });
+        lists.chain(media)
     }
 
     /// Playlist média (modèle lu) de la variante ou du rendu `which` ; `None` si elle n'a pas
@@ -286,4 +352,54 @@ pub struct OttMedia {
     pub manifest: Arc<OttManifest>,
     pub variant: Option<VariantRef>,
     pub table: Option<Arc<SegmentTable>>,
+}
+
+/// Segments d'un MPD regardés au plus par [`OttMedia::any_local_file`].
+const MAX_LOCAL_FILES: u64 = super::MAX_SEGMENTS as u64;
+
+impl OttMedia {
+    /// `is` vrai d'un des fichiers locaux du contenu : manifeste, playlists médias, segments, clés et sections
+    /// d'initialisation de toutes les variantes et de tous les rendus ; d'une copie, tout ce que sa table
+    /// cite, et elle-même. Un MPD de plus de `MAX_LOCAL_FILES` segments n'est regardé que jusque-là, la
+    /// variante ouverte d'abord. Rien n'est lu.
+    pub fn any_local_file(&self, is: &mut dyn FnMut(&Path) -> bool) -> bool {
+        let m = &self.manifest;
+        if let Some(copy) = &m.copy {
+            return copy.files().any(|p| is(&p));
+        }
+        let own = match &m.location {
+            Location::File(p) => is(p),
+            Location::Url(u) => local_path(u).is_some_and(|p| is(&p)),
+            Location::Variant { .. } => false,
+        };
+        if own || (self.table.as_ref()).is_some_and(|t| t.any_local_file(is)) {
+            return true;
+        }
+        let mut at = |u: &Url| local_path(u).is_some_and(|p| is(&p));
+        match &m.dash {
+            Some(dash) => dash_urls(dash).any(|u| at(&u)),
+            None => m.hls_urls().any(|u| at(&u)),
+        }
+    }
+}
+
+/// Adresses des inits et des segments de toutes les Representations.
+fn dash_urls(m: &DashModel) -> impl Iterator<Item = Url> + '_ {
+    // Un MPD distant ne désigne rien de local ([`DashModel::confine`]).
+    let reps = [&m.variant_reps, &m.rendition_reps, &m.other_reps];
+    let reps = reps
+        .into_iter()
+        .flatten()
+        .filter(|_| m.location.scheme() == "file");
+    let mut left = MAX_LOCAL_FILES;
+    let mut segmenter = m.segmenter();
+    reps.flat_map(move |r| {
+        let segs = m.segments_in(&mut segmenter, *r).ok();
+        let n = segs.as_ref().map_or(0, |s| s.len().min(left));
+        left -= n;
+        let whole = segs.as_ref().and_then(DashSegments::file);
+        let init = segs.as_ref().and_then(DashSegments::init).map(|i| i.0);
+        let each = (0..n).filter_map(move |k| Some(segs.as_ref()?.get(k)?.uri));
+        whole.into_iter().chain(init).chain(each)
+    })
 }

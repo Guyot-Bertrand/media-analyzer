@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
+import { expectCopyFolder, expectWindowFits } from "./copy-window";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
 import { expectActiveRowWhole, expectSegmentsLayout } from "./segments-layout";
 import { startTestHttpServer, type TestHttpServer } from "./http-server";
@@ -169,7 +170,7 @@ async function downloadTyped(page: Page, url: string): Promise<Locator> {
 }
 
 test("an MPD served without extension, download box checked, is copied then opened", async ({ app }) => {
-  covers("NET.DL.01", "NET.DL.03");
+  covers("NET.DL.01", "NET.DL.03", "COPY.PATH.01", "COPY.OPEN.01");
   test.setTimeout(180_000);
   const { page } = app;
   const root = copyOf("dash_template_number");
@@ -182,6 +183,7 @@ test("an MPD served without extension, download box checked, is copied then open
   await expect(dialog.getByTestId("dash-copy-rep")).toHaveCount(videos.length);
   await expect(dialog.getByTestId("dash-copy-partial")).toHaveCount(0);
   await expect(dialog.getByTestId("dash-copy-online")).toHaveCount(0);
+  await expectCopyFolder(dialog, server.origin, "Un dossier sera créé pour cette copie");
   const start = dialog.getByTestId("dash-copy-start");
   await expect(start).not.toHaveAttribute("aria-disabled", "true", { timeout: DASH_TIMEOUT_MS });
   await start.click();
@@ -190,10 +192,14 @@ test("an MPD served without extension, download box checked, is copied then open
   // Copie locale : le serveur n'est plus lu.
   await server.stop();
   await expect(page.getByTestId("status-host")).toHaveCount(0);
-  await expect(label(page, "manifest")).toHaveText("DASH · live");
+  // La copie a ses propres noms (M8g).
+  await expect(label(page, "manifest")).toHaveText("DASH · manifest.mpd");
   const copied = page.getByTestId("report-row").filter({ hasText: "Copie locale de" });
   await expect(copied).toHaveCount(1, { timeout: DASH_TIMEOUT_MS });
   await expect(copied).toContainText(url);
+  // Vue Manifeste : le MPD reçu, ses noms de segments et non ceux de la copie.
+  await page.locator("#tab-manifest").click();
+  await expect(page.getByTestId("manifest-view")).toContainText("$RepresentationID$", { timeout: DASH_TIMEOUT_MS });
 });
 
 test("the DASH copy window says what the copy will not be, and fits 1366×768", async ({ app }) => {
@@ -221,16 +227,12 @@ test("the DASH copy window says what the copy will not be, and fits 1366×768", 
   const dialog = await downloadTyped(page, server.url(dashLayout("dash_template_number").mpd));
   await expect(dialog.getByTestId("dash-copy-rep")).toHaveCount(10);
   await dialog.getByTestId("dash-copy-rep").nth(9).getByRole("checkbox").uncheck();
-  for (const note of ["live", "online", "partial", "xlinks", "rewritten"]) {
+  for (const note of ["live", "partial", "xlinks"]) {
     await expect(dialog.getByTestId(`dash-copy-${note}`)).toHaveCount(1, { timeout: DASH_TIMEOUT_MS });
   }
-  const box = await dialog.boundingBox();
-  expect(box).not.toBeNull();
-  if (box !== null) {
-    expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.y + box.height).toBeLessThanOrEqual(768);
-  }
-  await expect(dialog.getByTestId("dash-copy-start")).toBeInViewport();
+  // Une requête qui change à chaque segment est copiée comme une autre (M8g) : rien n'est lu en ligne.
+  await expect(dialog.getByTestId("dash-copy-online")).toHaveCount(0);
+  await expectWindowFits(page, dialog, "dash-copy-start");
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("open-url-download")).toBeChecked();
 });
