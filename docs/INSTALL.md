@@ -150,7 +150,8 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   montre les variantes et les rendus du manifeste, et « Analyser » (ou un double-clic) analyse une
   variante. Un fichier (`https://exemple.invalid/media/essai.ts`) est lu par plages (`Range`) ; un
   serveur qui ne lit pas les plages ne sert qu'un fichier de 64 Mio au plus (lu d'un bloc, en
-  mémoire) : au-delà, télécharger le fichier et l'ouvrir en local.
+  mémoire) : au-delà, télécharger le fichier et l'ouvrir en local. Ses analyses doivent le relire en
+  entier, donc le télécharger : elles attendent « Lancer », même avec le réglage « Toujours ».
   Les segments téléchargés sont gardés dans le cache du dossier de travail (taille maximale :
   Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
   sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués

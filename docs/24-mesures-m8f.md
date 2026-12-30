@@ -120,7 +120,7 @@ La Tâche 18 rejoue la campagne sur un commit propre et garde ses sorties.
 
 ## 2. PERF.TIMING.01
 
-Passe ciblée `cargo xtask measure --only PERF.TIMING.01` sur le commit b9d16c36 (tour de correction), sorties brutes conservées. Elle est marquée `dirty` elle aussi, donc sans valeur de preuve pour la version (§1). Les deux campagnes (§1) donnent la même chose pour les trois derniers critères. Les seuils des buffers et du redessin sont **proposés, à confirmer par le porteur**.
+Passe ciblée `cargo xtask measure --only PERF.TIMING.01` sur le commit b9d16c36 (tour de correction), sorties brutes conservées. Elle est marquée `dirty` elle aussi, donc sans valeur de preuve pour la version (§1). Les deux campagnes (§1) donnent la même chose pour les trois derniers critères. Les seuils des buffers et du redessin sont confirmés par le porteur (2026-12-30).
 
 | Critère | Seuil | Résultat | Verdict |
 |---|---|---|---|

@@ -811,7 +811,7 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - DPB : perte entière d'une image dont il ne reste que la copie redondante ou une autre couche, tue par le modèle (le transport la signale) ; saut d'horloge en avant non vu ; la clause de `buf-dpb-overflow` dans une liste de règles reste celle du HRD (T12).
 - **Dette des essais et de l'outillage** : `cargo xtask fuzz` : un échec de construction laisse le témoin de CI « en cours » (T0b 1), le journal d'une faute est effacé par la passe suivante (T0b 2), le terminal ne montre pas la fin du journal fautif (T0b 3), l'essai d'arrêt ne vérifie pas la raison (T0b 4), `--time 0` ne lance que les premières cibles (T0b 5) ; `Gate::wait` sans délai dans `crates/ma-engine/tests/timing.rs`, commentaires mal placés vers `mask_sql` (T7). `timing_clean` ajoute environ 4 min en debug, surtout `uhd_big` et `mpts_long`.
 
-- **Question au porteur : TS en HTTP simple.** Un TS distant est retéléchargé en entier par chaque passe (indexation, TR 101 290, syntaxe, buffers), sans demande ni annonce, alors qu'un MP4 distant attend « Lancer ». Faut-il lui appliquer la même règle (`RemoteMedia`) ? Rien n'est changé en attendant (relecture finale, transversal m2).
+- **TS en HTTP simple** : décidé par le porteur (2026-12-30), fait dans M8g. Chaque passe le retéléchargeant en entier, aucune ne part seule, réglage « Toujours » compris : même règle (`RemoteMedia`) et mêmes boutons « Lancer » que pour un MP4 distant. Une variante HLS en TS, dont les segments restent en cache, part toujours seule ; un ES brut en HTTP aussi (non tranché).
 
 ## Étape M8f-bis, entre M8f et M8g
 
@@ -819,10 +819,11 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
 
 ## Reports de M8f-bis
 
-- **Questions au porteur** :
-  - Une capture brute dont un début d'image précède la première PMT n'est jamais verte : cette image est dite `before-pmt`, avec sa raison, et bloque le vert. C'est très courant sur une capture prise au vol. Faut-il en faire un bord normal, comme l'image coupée par le début de la capture, ou seulement quand la PMT arrive vite (moins de 0,5 s) ? Rien n'est changé en attendant.
-  - Après une tête coupée (`before-pmt` ou début de capture), des images P reçues avant la prochaine IDR peuvent lever `syn-h264-slice-pps-missing`, en erreur et sans cause, sur un flux conforme (antérieur à cette étape). Faut-il les dire non jugées jusqu'au premier point d'accès ?
-  - Le chemin du média ouvert est accepté comme destination d'un export, qui le remplace (tous les exports, antérieur). À refuser dans `export_path` ?
+- **Décidé par le porteur (2026-12-30), fait dans M8g** :
+  - Image commencée avant la première PMT : bord normal (`near-pmt`), comme l'image coupée par le début de la capture, si cette PMT arrive moins de 0,5 s après le début du fichier ; au-delà, elle garde `before-pmt` et bloque le vert. Le délai se compte par les PCR du programme, au débit moyen entre le premier et celui qui suit la PMT. Sans horloge sûre, ou après une perte, elle garde aussi `before-pmt`.
+  - Images d'avant le premier point d'accès dont le SPS ou le PPS manque : non jugées (`vid-pass-before-access`), sans faute. Sans aucun point d'accès dans le fichier, la vidéo n'est pas dite conforme. L'arbre syntaxique d'une telle image dit toujours que ses paramètres manquent.
+  - Aucun export (rapport, vues, diagnostic) ne remplace le contenu ouvert, quel que soit le chemin ou le lien. Limites : un fichier renommé depuis son ouverture n'est plus reconnu, ni les segments d'un manifeste local.
+- **Question au porteur** :
   - Choix faits, à confirmer : le PTS de l'image coupée par le début de la capture est toujours inconnu (rien ne le distingue de celui d'une voisine) ; deux fichiers mis bout à bout sans annonce donnent une case « nombre inconnu », dont le texte cite les deux causes possibles.
 - **Pertes que le moteur ne voit pas, ou pas toutes** :
   - Perte d'un multiple exact de 16 paquets : invisible au compteur, donc sans case. Si une autre perte est proche, tout l'écart lui est attribué. De même, une resynchronisation dans la tête qui a mangé 16 n paquets de la vidéo ne donne que `ts-resync`.

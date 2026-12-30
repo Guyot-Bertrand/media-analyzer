@@ -1,5 +1,5 @@
 # Timing et buffers vidéo (lot M8, étape M8f)
-# Validées par le porteur le 2026-12-25 ; PERF.TIMING.01 validée avec son banc le 2026-12-29, seuils à confirmer. Conception validée le 2026-12-25 :
+# Validées par le porteur le 2026-12-25 ; PERF.TIMING.01 validée avec son banc le 2026-12-29, seuils confirmés par le porteur le 2026-12-30. Conception validée le 2026-12-25 :
 # docs/superpowers/specs/2026-12-25-m8f-timing-buffers-design.md ; maquettes : docs/design/HANDOFF.md, section M8f.
 #
 # Règles communes :
@@ -251,7 +251,7 @@
     - "Ouvrir un fichier sans ouvrir l'onglet ne lance pas la passe, avec le réglage par défaut."
     - "L'annulation prend effet en moins de 500 ms ; le calculé reste affiché et marqué partiel."
     - "Rouvrir l'onglet ne relance pas une passe terminée."
-    - "MP4 ou fMP4 distant (HLS et DASH en fMP4 compris) : ni l'ouverture de l'onglet ni le réglage ne lancent la passe ; la raison est dite, avec un bouton pour la lancer (décision du porteur, 2026-12-27)."
+    - "MP4 ou fMP4 distant (HLS et DASH en fMP4 compris), ou TS en HTTP simple : ni l'ouverture de l'onglet ni le réglage ne lancent la passe ; la raison est dite, avec un bouton pour la lancer (décisions du porteur, 2026-12-27 et 2026-12-30)."
   levels: [unit, e2e]
   source: "conception M8f §5.5"
   status: implemented
@@ -430,8 +430,8 @@
   lot: M8
   acceptance:
     - "L'indexation du TS long du corpus dure au plus 1,02 fois sa durée d'avant M8f."
-    - "La passe des buffers lit le TS long au moins à la moitié du débit de l'analyse TR 101 290 (seuil proposé, à confirmer par la mesure)."
-    - "Un changement de fenêtre redessine les graphes en moins de 100 ms (seuil proposé)."
+    - "La passe des buffers lit le TS long au moins à la moitié du débit de l'analyse TR 101 290 (seuil confirmé par le porteur, 2026-12-30)."
+    - "Un changement de fenêtre redessine les graphes en moins de 100 ms (seuil confirmé par le porteur, 2026-12-30)."
   levels: [measure]
   source: "conception M8f §5.5"
   status: implemented
