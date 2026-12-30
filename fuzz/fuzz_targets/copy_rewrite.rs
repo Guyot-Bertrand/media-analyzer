@@ -1,6 +1,6 @@
 //! Réécriture d'une playlist ou d'un MPD quelconque pour une copie locale (`ma_open::ott::copy`) : jamais de
 //! panique, autant de lignes, et toute URI de la sortie est un nom fabriqué, une adresse absolue en
-//! `http(s)` ou le refus ; en HLS, aussi une adresse déclarée en ligne (clé `skd:`…). Le MPD rendu se relit.
+//! `http(s)` ou le refus, ou une adresse déclarée en ligne (clé `skd:`, `urn:`…). Le MPD rendu se relit.
 //!
 //! 1er octet : bit 0, MPD ; les autres, le sort des ressources. Le reste : le manifeste.
 #![no_main]
@@ -96,18 +96,23 @@ fuzz_target!(|data: &[u8]| {
     let lines = |t: &str| t.matches('\n').count();
     assert_eq!(lines(&out.text), lines(text), "{}", out.text);
     let web = |v: &str| v.starts_with("https://") || v.starts_with("http://");
+    // Dite une fois, sans son fragment.
+    let declared = |v: &str| {
+        let address = |v: &str| v.split('#').next().map(str::to_owned);
+        out.kept.iter().any(|k| address(k) == address(v))
+    };
     if dash {
         parse_str(&out.text, &base).expect("MPD réécrit, donc lisible");
         for u in mpd_uris(&out.text).expect("MPD réécrit, donc lisible") {
             let raw = &out.text[u.range.clone()];
             let v = uri_value(raw, u.attr.is_some()).expect("URI lisible");
-            let known = web(&v) || v.starts_with(REFUSED_URI) || fabricated(&v);
+            let known = web(&v) || v.starts_with(REFUSED_URI) || fabricated(&v) || declared(&v);
             assert!(known, "{v:?}\n{}", out.text);
         }
         return;
     }
     for v in playlist_uris(&out.text) {
-        let known = web(v) || v == REFUSED_URI || out.names.contains(v) || out.kept.contains(v);
+        let known = web(v) || v == REFUSED_URI || out.names.contains(v) || declared(v);
         assert!(known, "{v:?}\n{}", out.text);
     }
 });

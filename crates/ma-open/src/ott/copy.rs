@@ -595,7 +595,8 @@ pub struct AnyRewrite {
     /// Noms donnés aux ressources copiées, tels qu'une playlist les écrit ; pas pour un MPD, dont les
     /// modèles désignent plusieurs fichiers.
     pub names: HashSet<String>,
-    /// Adresses laissées en ligne, telles qu'écrites dans une playlist.
+    /// Adresses laissées en ligne, telles qu'écrites dans le manifeste, chacune une fois,
+    /// fragment à part.
     pub kept: HashSet<String>,
 }
 

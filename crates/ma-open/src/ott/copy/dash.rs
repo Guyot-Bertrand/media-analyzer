@@ -364,7 +364,7 @@ pub(super) fn rewrite_any(text: &str, base: &Url, draw: u8) -> Option<super::Any
     Some(super::AnyRewrite {
         text: offline(&out.text, base, &fates, served.now, &limits, cancel).ok()?,
         names: HashSet::new(),
-        kept: HashSet::new(),
+        kept: out.kept.iter().map(Url::to_string).collect(),
     })
 }
 
