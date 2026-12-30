@@ -1,0 +1,654 @@
+# Médias sans vidéo et navigation par trame audio (étape M9-0b)
+# Validées par le porteur le 2026-12-30. Conception approuvée le 2026-12-30 :
+# docs/superpowers/specs/2026-12-30-m9-0-media-sans-video-design.md, lue à travers sa note de tête (découpage, maquettes) ;
+# maquettes : docs/design/HANDOFF.md, section M9 ; écrans M9* et Nav*, planche EtatsM9.
+#
+# Lot V1, comme navigation.yaml : les deux fichiers passeront ensemble au lot M9 quand xtask l'aura (plan M9-0a, Tâche 0).
+#
+# Règles communes :
+#   - S'ajoute à M9-0a (navigation.yaml), faite avant : sélection, niveaux, filtre du rapport et débits par piste n'y sont
+#     pas répétés.
+#   - Rien de l'audio n'est jugé : ni vert ni « conforme ». Seuls les pertes, les trames abîmées et les octets sans
+#     en-tête lisible sont signalés.
+#   - Les trames sont numérotées à partir de 0, comme les images (porteur, 2026-12-30). Le total est un nombre de trames,
+#     affiché à part comme celui des images : la dernière de N trames a le rang N − 1. Les maquettes montrent des rangs à
+#     partir de 1 et la forme « n / N » : sur ce point, elles sont remplacées par cette règle.
+#   - « Défaut » : perte, trame abîmée ou octets sans en-tête.
+#   - Un temps est lu (PTS, tables MP4), « déduit » (durée des trames depuis un temps lu), « calculé » (durée des trames
+#     depuis le début, ou début déclaré d'un segment) ou inconnu ; il est toujours dit lequel.
+#   - Hors de M9-0b : syntaxe, CRC vérifié et conformité (M9a) ; décodage, forme d'onde, synchronisation et buffers
+#     audio (M9b) ; loudness (M9c) ; écoute et extrait (M9d) ; AC-4, DTS, Atmos, MPEG-H (M13) ; flux continu (M14).
+#
+# Fichiers de corpus à construire (noms proposés) :
+#   ts_radio     : TS sans vidéo, 3 programmes, chacun MPEG couche II (0x0101, 0x0201, 0x0301) et AAC LATM (0x0102…)
+#   ts_radio_cc  : ts_radio, des paquets retirés de 0x0101 et de 0x0301, trames touchées inscrites au manifeste (rangs à partir de 0)
+#   raw_adts, raw_latm, raw_ac3, raw_eac3, raw_mp2, raw_mp3 : fichiers audio bruts
+#   hls_audio, hls_audio_ts, dash_audio : manifestes sans vidéo, 2 rendus ; packed audio (ID3 PRIV), TS, fMP4
+#   hls_av       : HLS à 2 variantes vidéo et un rendu audio séparé
+#   ts_uncut     : TS dont la seule piste est de l'AC-4
+#   ts_radio_2h  : 2 h, 6 programmes de 2 pistes ; généré pour la mesure seulement
+#
+# Exigences dont un critère change avec cette étape (à réécrire pendant l'étape, pas ici) :
+#   m9/navigation.yaml : NAV.SEL.02 (sans vidéo, racine sélectionnée) → AUD.OPEN.05 ; NAV.SEL.05 (raccourcis inactifs sur
+#                        une piste audio) → AUD.NAV.03 ; NAV.LEVEL.06 (onglet Piste) → AUD.TAB.01 ; NAV.LEVEL.08 (rendu
+#                        audio) → AUD.OTT.02 ; NAV.BAND.01 (programme sans vidéo) → AUD.STRIP.02
+#   m8/interface.yaml  : UI.OTT.TREE.01 (« analyse audio avec M9 ») → AUD.OTT.02
+#   m8/dash.yaml       : DASH.VAR.03 (Representation audio sans trames) → AUD.OTT.02 ; DASH.VAR.04 → AUD.OTT.01
+
+# ── Ouvrir ────────────────────────────────────────────────────────────────────
+
+- id: AUD.OPEN.01
+  title: "TS sans vidéo"
+  description: "Un TS sans vidéo, à un ou plusieurs programmes, s'ouvre avec son arbre, son transport, ses débits et son rapport, au lieu d'être refusé."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "`ts_radio` s'ouvre : 3 programmes, 6 pistes audio, services nommés ; le message « Aucun flux vidéo dans ce fichier » n'est plus donné."
+    - "L'analyse TR 101 290 va au bout ; ses messages sur `ts_radio_cc` sont ceux du manifeste du corpus."
+    - "Aucun niveau de l'arbre ne propose Vidéo ni Timing, et les commandes propres à l'image sont inactives, avec la raison."
+  levels: [unit, ui, e2e]
+  source: "conception M9-0, « Buts », « Analyses » ; HANDOFF, M9 (exemple 1) ; maquettes NavRadio_ts, NavRadio_a11"
+  status: validated
+
+- id: AUD.OPEN.02
+  title: "Fichier audio brut reconnu par son contenu"
+  description: "Un fichier AAC (ADTS, LATM), AC-3, E-AC-3 ou MPEG audio (couches II et III) sans conteneur s'ouvre, quelle que soit son extension, sur plusieurs en-têtes consécutifs valides et cohérents."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Les six fichiers `raw_*` s'ouvrent avec le bon codec, et de même renommés en `.bin`."
+    - "Un fichier coupé au milieu d'une trame s'ouvre ; les octets d'avant le premier en-tête sont annoncés, avec leur nombre."
+    - "Chaque fichier déjà présent dans le corpus s'ouvre toujours avec le format qu'il avait avant l'étape."
+  levels: [unit, ui]
+  source: "conception M9-0, « Buts », « Fichiers bruts » ; HANDOFF, M9 (exemple 2) ; lien STRUCT.OPEN.03"
+  status: validated
+
+- id: AUD.OPEN.03
+  title: "Fichier refusé avec la vraie raison"
+  description: "Dans le doute, le fichier n'est pas ouvert comme de l'audio. Le refus dit ce qui a été trouvé et ce qui manque, et propose de choisir un autre fichier ou de copier le diagnostic."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Aucun fichier d'un corpus de faux positifs (octets aléatoires, texte, images, archives, ES vidéo, quelques en-têtes audio isolés) n'est ouvert comme de l'audio."
+    - "Le refus d'un fichier à trois en-têtes AC-3 incohérents donne leur nombre et l'incohérence."
+    - "Un fichier valide mais non lu (WAV, DTS, AC-4, Opus, MPEG audio à débit libre) est dit non pris en charge, sans être dit fautif."
+    - "Choisir le format à la main (STRUCT.OPEN.05) ne contourne pas ce contrôle."
+  levels: [unit, ui]
+  source: "conception M9-0, « Fichiers bruts », « Ce qui ferait échouer l'étape » ; maquette EtatsM9 (Fichier refusé) ; lien STRUCT.OPEN.04"
+  status: validated
+
+- id: AUD.OPEN.04
+  title: "Balises d'un fichier audio brut"
+  description: "Les balises ID3 placées avant, entre ou après les trames sont sautées et listées avec leur version, leur position et leur taille ; elles ne sont ni une trame ni un défaut."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "`raw_mp3` précédé d'une balise ID3v2 et suivi d'une ID3v1 a les mêmes trames que sans elles, positions décalées d'autant, et les deux balises sont listées."
+    - "Une balise ID3v2 de plusieurs Mio (pochette) n'empêche pas la reconnaissance du fichier."
+    - "Une balise dont la taille annoncée dépasse le fichier est signalée, et les trames lisibles sont quand même trouvées."
+  levels: [unit, ui]
+  source: "conception M9-0, « Fichiers bruts »"
+  status: validated
+
+- id: AUD.OPEN.05
+  title: "Sélection à l'ouverture d'un média sans vidéo"
+  description: "Sans vidéo analysée, la première piste audio navigable du premier programme qui en a une est sélectionnée, sur sa première trame. Avec une vidéo, l'écran d'arrivée ne change pas."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "`ts_radio` s'ouvre sur 0x0101, `raw_ac3` et un MP4 audio seul sur leur piste, tous sur l'onglet Trames."
+    - "Un TS dont la première piste audio est de l'AC-4 et la seconde de l'AAC s'ouvre sur l'AAC."
+    - "`ts_ref` et `mp4_h264_aac` s'ouvrent sur leur vidéo, image 0."
+  levels: [ui, e2e]
+  source: "conception M9-0, « Interface » (MPTS de radios) ; HANDOFF, Navigation ; lien NAV.SEL.02"
+  status: validated
+
+- id: AUD.OPEN.06
+  title: "TS sans piste audio navigable"
+  description: "Un TS qui n'a que des pistes non découpées s'ouvre sur sa racine, pour Transport et Débits, et le dit."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "`ts_uncut` s'ouvre sur sa racine, onglet Transport ; un message dit qu'aucune piste n'est navigable et pourquoi."
+    - "Ses débits sont mesurés, et ses pistes restent sélectionnables, avec leur raison (NAV.LEVEL.07)."
+  levels: [unit, ui]
+  source: "conception M9-0, « Choix faits à la relecture » (Audio non découpé) ; maquette EtatsM9 (Aucune piste navigable)"
+  status: validated
+
+- id: AUD.UNCUT.01
+  title: "Raison exacte d'une piste audio non découpée"
+  description: "Une piste AC-4, DTS, LPCM, Opus ou chiffrée est listée avec le nom de son codec, la raison et l'étape prévue s'il y en a une ; elle n'a pas de trames."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Dans des TS construits, chacun de ces cinq cas est nommé d'après la signalisation du flux ; un codec non identifié est dit tel, avec son stream_type et ses descripteurs."
+    - "Une piste chiffrée est dite chiffrée, pas « non prise en charge », et ne produit aucun défaut de trame."
+    - "Une piste chiffrée sur une partie du fichier garde les trames de ses parties en clair ; la partie chiffrée est désignée comme telle, pas comme une perte."
+    - "Une piste reconnue dont aucune trame ne se lit le dit, avec le nombre d'octets examinés."
+  levels: [unit, ui]
+  source: "décision du porteur (2026-12-30) ; conception M9-0, « Choix faits à la relecture » (Audio non découpé) ; HANDOFF, M9 (Pistes non découpées) ; lien NAV.LEVEL.07"
+  status: validated
+
+# ── Trames ────────────────────────────────────────────────────────────────────
+
+- id: AUD.FRAME.01
+  title: "Trames découpées exactement"
+  description: "Chaque piste AAC, AC-3, E-AC-3 ou MPEG audio est découpée en trames par ses en-têtes, sans décodage : position, taille et durée de chacune."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Sur `ts_tracks`, `ts_radio` et les fichiers `raw_*`, le nombre, la taille et la durée des trames égalent ceux de ffprobe ; un écart de règle connu (trame d'information d'un MP3, par exemple) est écrit au manifeste du corpus."
+    - "Un fichier à débit variable donne la taille propre de chaque trame."
+    - "Des trames à cheval sur plusieurs PES, et plusieurs trames dans un PES, donnent le même découpage que le flux élémentaire extrait."
+    - "Les sous-flux d'une trame E-AC-3 appartiennent à cette trame : une piste 7.1 construite a une trame par instant, sa taille les couvre et le panneau Données en donne le nombre."
+  levels: [unit, ui]
+  source: "conception M9-0, « Index », « Choix faits à la relecture » (Champs par trame) ; lien DATA.ALIGN.01"
+  status: validated
+
+- id: AUD.FRAME.02
+  title: "Rang d'une trame"
+  description: "Une trame est désignée par son rang dans la piste, à partir de 0 comme les images, dans l'ordre du flux. Une trame abîmée garde son rang ; des trames perdues n'en ont pas."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "La première trame de `raw_ac3` a le rang 0 et la dernière le nombre de trames moins un ; ce nombre, affiché à part, est celui de ffprobe."
+    - "Sur `ts_radio_cc`, les rangs se suivent sans trou, de part et d'autre d'une perte."
+    - "Le rang d'une trame lue ne change plus quand l'indexation avance."
+    - "Le même rang est montré dans la bande, la liste, le panneau Données, le rapport et les exports."
+  levels: [unit, ui]
+  source: "conception M9-0, « Repère courant » ; HANDOFF, Comportements (Rang)"
+  status: validated
+
+- id: AUD.FRAME.03
+  title: "Trames d'une piste audio MP4"
+  description: "Dans un MP4, un MOV ou un fMP4, chaque échantillon audio est une trame ; ce que l'AAC n'écrit pas dans la trame vient de la configuration de la piste, et cela est dit."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Les pistes audio de `mp4_aac_ac3` et de `fmp4_ref` ont autant de trames que d'échantillons, avec les tailles et les temps des tables."
+    - "Pour l'AAC, fréquence, canaux et profil portent la mention « configuration de la piste » et le CRC est dit sans objet."
+  levels: [unit, ui]
+  source: "conception M9-0, « Buts » (MP4 audio seul), « Temps » ; HANDOFF, Navigation (niveau piste audio d'un MP4) ; lien MP4.DEMUX.02"
+  status: validated
+
+- id: AUD.FRAME.04
+  title: "Liste des trames pendant l'indexation"
+  description: "La partie indexée se parcourt pendant que l'indexation continue ; la partie non indexée est hachurée et le total est donné comme provisoire."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Indexation retenue (`MA_TEST_HOLD_INDEX`) : les trames lues se choisissent, la barre hachure le reste et le nombre de trames est dit provisoire ; relâchée, le total devient définitif."
+    - "Aller à un rang au-delà de la partie lue attend l'indexation et le dit, sans échouer ni changer la trame courante avant l'arrivée."
+    - "L'arrivée de nouvelles trames ne déplace ni la trame courante ni la liste affichée."
+    - "Une indexation annulée garde les trames lues, et la partie non lue est dite non lue."
+  levels: [unit, ui]
+  source: "conception M9-0, « Index », « Échelle » ; HANDOFF, Comportements (Indexation) ; maquette EtatsM9 ; liens NAV.BAR.02, PERF.OPEN.01"
+  status: validated
+
+# ── Pertes et trames abîmées ──────────────────────────────────────────────────
+
+- id: AUD.LOSS.01
+  title: "Perte montrée entre deux trames"
+  description: "Une perte est montrée à sa place, entre deux trames, avec sa cause. Le nombre de trames perdues est dit inconnu, jamais estimé."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio_cc`, chaque perte du manifeste est entre les deux bons rangs, dans la bande et dans la liste, avec le PID et les compteurs de continuité attendu et reçu."
+    - "Un paquet dupliqué permis par la norme, ou un saut de compteur annoncé, n'est pas une perte de trames."
+    - "Un segment HLS ou DASH absent est montré comme un trou, avec le numéro du segment."
+  levels: [unit, ui]
+  source: "conception M9-0, « Repère courant » ; HANDOFF, FrameStrip (perte en nombre inconnu) ; maquette EtatsM9 ; liens TS.TR1.CC.01, SEG.MISSING.01"
+  status: validated
+
+- id: AUD.LOSS.02
+  title: "Trame abîmée"
+  description: "Une trame à laquelle il manque des octets est marquée abîmée, avec la cause ; une trame reçue entière ne l'est jamais."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Un paquet retiré au milieu d'une trame la marque abîmée ; retiré entre deux trames, il ne marque ni l'une ni l'autre."
+    - "Un fichier brut coupé marque sa dernière trame abîmée, « fin de fichier »."
+    - "Une piste E-AC-3 qui cesse de porter des sous-flux dépendants n'a plus de trame marquée pour un sous-flux supposé perdu."
+    - "Une trame dont l'en-tête annonce un CRC n'est pas dite bonne ou mauvaise d'après lui : sa vérification est annoncée pour M9a."
+  levels: [unit, ui]
+  source: "conception M9-0, « Repère courant », « Hors périmètre » ; docs/05, Reports (sous-flux E-AC-3) ; maquettes FrameStrip, AudioView (colonne CRC)"
+  status: validated
+
+- id: AUD.LOSS.03
+  title: "Octets sans en-tête lisible"
+  description: "Des octets où aucun en-tête valide n'est trouvé sont montrés entre deux trames, avec leur position et leur nombre ; ils ne reçoivent aucun rang et ne sont pas comptés comme des trames."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "`raw_ac3` dont un en-tête est écrasé montre l'intervalle entre deux trames, avec sa taille exacte, et la navigation reprend à l'en-tête valide suivant."
+    - "Le message du rapport dit « aucun en-tête reconnu » et la position ; il n'affirme pas la cause."
+    - "Des octets de bourrage connus, comme une balise, ne sont pas donnés comme un défaut."
+  levels: [unit, ui]
+  source: "conception M9-0, « Intention » ; HANDOFF, M9 (en-têtes illisibles) ; maquette EtatsM9"
+  status: validated
+
+# ── Temps ─────────────────────────────────────────────────────────────────────
+
+- id: AUD.TIME.01
+  title: "Temps lu ou déduit"
+  description: "Dans un TS, la trame à laquelle le PTS se rapporte a ce PTS ; les suivantes du même PES sont placées par leur durée et leur temps est dit « déduit »."
+  domain: F7
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio`, à plusieurs trames par PES, les temps égalent ceux de ffprobe et seules les trames sans PTS propre portent « déduit », infobulle comprise."
+    - "Les durées qui ne tombent pas juste (1 024 échantillons à 44,1 kHz) ne s'écartent pas du PTS suivant de plus d'un tick de 90 kHz sur un flux régulier."
+    - "Sur `ts_tracks_wrap`, le temps continue de croître au passage de 2^33."
+  levels: [unit, ui]
+  source: "conception M9-0, « Temps » ; HANDOFF, Comportements (Temps)"
+  status: validated
+
+- id: AUD.TIME.02
+  title: "Temps calculé d'un fichier brut"
+  description: "Sans horodatage, le temps d'une trame est la somme des durées des trames qui la précèdent. Le mot « calculé » l'accompagne partout."
+  domain: F7
+  lot: V1
+  acceptance:
+    - "Sur `raw_ac3`, la trame 0 est à 00:00:00.000 et la trame 2 000 (32 ms par trame) à 00:01:04.000, « calculé »."
+    - "« Calculé » est écrit dans la bande, la liste, le panneau Données, la durée du fichier, le rapport et les exports, et pas seulement montré par le style."
+    - "Après des octets sans en-tête, le temps est dit ne pas compter ce qui manque."
+  levels: [unit, ui]
+  source: "conception M9-0, « Temps », « Ce qui ferait échouer l'étape » ; HANDOFF, M9 (règles propres à l'audio) ; maquettes M9Brut, EtatsM9"
+  status: validated
+
+- id: AUD.TIME.03
+  title: "Nouvelle base de temps"
+  description: "Une discontinuité du PCR, des PTS ou des segments ouvre une nouvelle base de temps, montrée entre deux trames par un repère neutre avec sa cause ; ce n'est pas une erreur."
+  domain: F7
+  lot: V1
+  acceptance:
+    - "Sur un TS construit à discontinuité annoncée, le repère est entre les deux bonnes trames, sans couleur d'erreur, et les temps repartent du nouveau PTS."
+    - "Aucune durée ni aucun écart n'est calculé d'un côté à l'autre du repère."
+    - "Un temps qui existe dans deux bases est toujours montré avec le rang, qui reste unique."
+  levels: [unit, ui]
+  source: "conception M9-0, « Temps » ; HANDOFF, FrameStrip (nouvelle base de temps) ; maquette EtatsM9"
+  status: validated
+
+- id: AUD.TIME.04
+  title: "Temps inconnu dit inconnu"
+  description: "Une trame qu'aucun horodatage ne permet de placer n'a pas de temps, et la raison en est donnée."
+  domain: F7
+  lot: V1
+  acceptance:
+    - "Après une perte, les trames qui précèdent le PTS suivant sont « temps inconnu », avec la perte pour raison ; aucune valeur n'est affichée."
+    - "Une piste LATM dont la configuration n'est pas lue a une durée de trame inconnue, dite telle, et non nulle."
+    - "Une trame sans temps se choisit et se parcourt comme les autres."
+  levels: [unit, ui]
+  source: "conception M9-0, « Ce qui ferait échouer l'étape » (temps inventé)"
+  status: validated
+
+# ── Naviguer ──────────────────────────────────────────────────────────────────
+
+- id: AUD.NAV.01
+  title: "Repère courant : une image ou une trame"
+  description: "Sélectionner une piste audio fait de sa trame le repère courant ; sélectionner une vidéo rend le repère image. Sur un autre niveau, le repère de la dernière piste examinée est gardé."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Sur `ts_tracks`, de la vidéo à 0x0101 : panneau Données, bande, barre et « Aller à » passent à la trame ; retour à la vidéo : ils reviennent à l'image."
+    - "Du programme ou de la racine, le repère reste celui de la dernière piste examinée, et y revenir retrouve la même trame."
+    - "Il n'y a jamais deux repères courants : ce que montrent bande, panneau Données et rapport désigne la même trame."
+  levels: [unit, ui, e2e]
+  source: "conception M9-0, « Repère courant » ; HANDOFF, Comportements (Repère courant) ; lien NAV.SEL.05"
+  status: validated
+
+- id: AUD.NAV.02
+  title: "Instant gardé d'une piste à l'autre"
+  description: "Passer d'une piste à une autre du même programme va au plus près du même instant, quand les deux temps sont comparables ; sinon, l'application le dit."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Sur `ts_tracks`, de l'image 40 à 0x0101, la trame choisie est celle dont l'intervalle contient le PTS de l'image."
+    - "Un aller-retour sans déplacement rend la trame ou l'image de départ."
+    - "Sans temps comparable (temps inconnu ou bases différentes), la trame la plus proche en position dans le fichier est choisie, et la bande dit que l'instant n'a pas pu être gardé."
+  levels: [unit, ui]
+  source: "conception M9-0, « Repère courant » ; HANDOFF, Comportements (Repère courant)"
+  status: validated
+
+- id: AUD.NAV.03
+  title: "Trame par trame au clavier et aux boutons"
+  description: "Sur une piste audio, ← et → vont à la trame précédente et suivante, Début et Fin à la première et à la dernière, avec un bouton pour chacun."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Chaque raccourci a l'effet de son bouton, rappelé dans l'infobulle, et reste inactif dans un champ de saisie."
+    - "Une perte, une balise ou une nouvelle base de temps ne demande pas de pas de plus : → va de la trame d'avant à celle d'après."
+    - "Précédente est inactive sur la première trame, suivante sur la dernière."
+  levels: [ui, e2e]
+  source: "HANDOFF, Comportements (Clavier) ; maquette FrameStrip ; liens NAV.KEY.01, NAV.BTN.01"
+  status: validated
+
+- id: AUD.NAV.04
+  title: "Aller à un rang, un temps ou un segment"
+  description: "Sur une piste audio, « Aller à » (Ctrl+G) accepte un rang, un temps hh:mm:ss.ms ou « s12 » pour la première trame d'un segment."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio`, un rang mène à cette trame, un temps à celle dont l'intervalle le contient ; sur `hls_audio`, « s3 » mène à la première trame qui commence dans le segment que la table montre avec ce numéro."
+    - "Une valeur hors limites, illisible, ou « s3 » sur un contenu sans segments est refusée avec la raison, sans changer la trame."
+    - "Un temps présent dans deux bases de temps mène à la première, et le message dit qu'il en existe une autre."
+  levels: [unit, ui]
+  source: "HANDOFF, Comportements (Clavier) ; maquette FrameStrip (Aller à) ; lien NAV.GOTO.01"
+  status: validated
+
+- id: AUD.NAV.05
+  title: "Défaut suivant et précédent"
+  description: "Ctrl+→ et Ctrl+← vont à la trame suivante ou précédente abîmée ou qui suit une perte ou des octets sans en-tête. Le mode « Défauts » ne parcourt que ces trames."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Sur 0x0101 de `ts_radio_cc`, Ctrl+→ depuis la trame 0 parcourt les trames touchées du manifeste, dans l'ordre, sans en oublier."
+    - "En mode Défauts, la bande et ← → ne montrent que ces trames, avec leur rang d'origine ; revenir à « Toutes » garde la trame courante."
+    - "Sans défaut dans la piste, boutons et mode sont inactifs, et l'infobulle dit qu'aucun n'a été trouvé, « jusqu'ici » pendant l'indexation."
+  levels: [unit, ui]
+  source: "HANDOFF, FrameStrip, Comportements (Clavier) ; maquette FrameStrip"
+  status: validated
+
+- id: AUD.NAV.06
+  title: "Même piste du programme voisin"
+  description: "Ctrl+Page↑ et Ctrl+Page↓ sélectionnent, depuis une piste audio, la piste audio de même rang dans le programme précédent ou suivant."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio`, Ctrl+Page↓ depuis 0x0102 mène à 0x0202 ; arbre, fil d'Ariane, onglet et filtre du rapport suivent, comme après un clic dans l'arbre."
+    - "Un programme sans piste de ce rang, ou dont cette piste n'est pas navigable, donne sa première piste navigable ; sans aucune, il est sauté."
+    - "Au premier et au dernier programme, ou dans un fichier à un seul programme, la commande est inactive."
+  levels: [ui]
+  source: "HANDOFF, Décisions M9 (Q4), Comportements (Clavier) ; plan M9-0a, N5"
+  status: validated
+
+- id: AUD.NAV.07
+  title: "D'un message du rapport à sa trame"
+  description: "Aller à un message situé sur une trame audio, depuis le rapport, F8 ou un repère de la barre, sélectionne sa piste et cette trame."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio_cc`, un clic sur l'erreur 1.4 de 0x0301 montre la trame qui suit la perte, sur 0x0301 ; le filtre du rapport suit RPT.SCOPE.05."
+    - "F8 depuis la racine parcourt les messages situés, transport compris, de trame en trame et d'image en image, dans l'ordre du fichier."
+    - "Un message de la piste qui n'a pas de trame suit la règle des messages sans image (NAV.ISSUE.02)."
+  levels: [ui, e2e]
+  source: "conception M9-0, « Choix faits à la relecture » (Messages du rapport) ; liens NAV.ISSUE.01, NAV.ISSUE.02, RPT.SCOPE.05"
+  status: validated
+
+# ── Vues ──────────────────────────────────────────────────────────────────────
+
+- id: AUD.TAB.01
+  title: "Onglets d'une piste audio"
+  description: "Une piste audio découpée a les onglets Trames, ouvert par défaut, et Débits, quel que soit le conteneur. Trames remplace l'onglet Piste provisoire de M9-0a."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Les pistes audio de `ts_ref`, `ts_radio`, `mp4_h264_aac`, `raw_ac3` et `hls_audio` ont ces deux onglets ; ni Vidéo, ni Timing, ni image à l'écran."
+    - "Ce que l'onglet Piste donnait (PID, descripteurs, langue) reste lisible sur la piste."
+    - "Aucun onglet vide n'annonce les vues de M9a à M9c ; les boutons Écouter et Extrait sont inactifs, et leur infobulle dit l'étape prévue."
+  levels: [ui]
+  source: "décision du porteur (2026-12-30, onglet « Trames » jusqu'à M9b) ; HANDOFF, Navigation (tableau, Piste audio), Comportements (Places réservées) ; lien NAV.LEVEL.06"
+  status: validated
+
+- id: AUD.STRIP.01
+  title: "Bande de trames"
+  description: "Sur une piste audio, la bande du bas montre les trames autour de la trame courante, à la place des vignettes : hauteur selon la taille, rang, pertes et trames abîmées, avec la barre de position de la piste."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "La trame courante est au centre ; un clic sur une autre la choisit, un clic dans la barre va à cet endroit de la piste."
+    - "Le texte au-dessus donne le rang, le nombre de trames de la piste, le temps et sa nature, taille, fréquence, canaux et débit, et le segment s'il y en a ; il est annoncé aux lecteurs d'écran."
+    - "Perte, trame abîmée, nouvelle base de temps et trame courante se distinguent sans la couleur."
+    - "À 1366 × 768, 13 trames au moins sont visibles, et la fenêtre ne défile pas horizontalement."
+  levels: [ui]
+  source: "conception M9-0, « Interface » ; HANDOFF, FrameStrip ; maquettes M9FrameStrip, M9FrameStripCompact, M9RadioPortable"
+  status: validated
+
+- id: AUD.STRIP.02
+  title: "Piste de référence d'un programme sans vidéo"
+  description: "Sur un programme ou une variante sans vidéo, la bande montre sa première piste audio navigable, avec la mention « piste de référence »."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Sur le programme 2 de `ts_radio`, la bande montre 0x0201 et invite à choisir une piste dans l'arbre pour l'examiner."
+    - "Sur le programme 1 de `ts_tracks`, qui a une vidéo, ce sont toujours ses vignettes."
+    - "Un programme sans piste navigable a la barre de position seule."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Programme ; mode ref) ; maquettes EtatsM9, NavRadio_p1 ; lien NAV.BAND.01"
+  status: validated
+
+- id: AUD.LIST.01
+  title: "Liste des trames"
+  description: "L'onglet Trames liste toutes les trames de la piste : rang, temps, taille, durée, débit, canaux ou mode, CRC présent, position et défaut ; pertes et bases de temps ont leur ligne à leur place."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Choisir une ligne change la trame courante partout ; changer la trame ailleurs rend sa ligne visible."
+    - "« Défauts seulement » ne garde que les défauts, avec leur nombre ; la trame courante reste celle qui était choisie."
+    - "La liste se parcourt au clavier et atteint la dernière trame d'une piste de 340 000 trames."
+  levels: [ui]
+  source: "HANDOFF, AudioView (sous-vue Trames) ; maquettes AudioView, M9TableAudio"
+  status: validated
+
+- id: AUD.DATA.01
+  title: "Panneau Données d'une trame"
+  description: "Le panneau Données montre la trame courante en trois groupes : Trame (rang, temps, durée, taille, défaut), En-tête (ce que l'en-tête porte) et Position (où elle est)."
+  domain: F4
+  lot: V1
+  acceptance:
+    - "Sur une trame de chaque codec, les champs d'en-tête (codec, profil ou version, fréquence, canaux ou mode, débit, CRC présent) égalent ceux d'une référence indépendante."
+    - "Le débit d'un AAC, que l'en-tête ne porte pas, est dit calculé de la taille et de la durée, pas « annoncé »."
+    - "Position donne le PID, le PES et les paquets TS ; l'octet dans un fichier brut ; le segment et l'octet dans le segment en HLS et DASH."
+    - "Un champ que le codec n'a pas est absent ou « sans objet », jamais à zéro."
+  levels: [unit, ui]
+  source: "conception M9-0, « Buts », « Choix faits à la relecture » (Champs par trame) ; HANDOFF, DataPanel ; maquettes M9DataBrut, M9DataRadio"
+  status: validated
+
+- id: AUD.DATA.02
+  title: "Image la plus proche citée"
+  description: "Quand le programme a une vidéo, le panneau Données donne le numéro de l'image la plus proche de la trame et leur écart ; l'image n'est pas affichée."
+  domain: F4
+  lot: V1
+  acceptance:
+    - "Sur `ts_tracks`, le numéro et l'écart égalent ceux calculés à partir des PTS lus par ffprobe."
+    - "Un clic sur le numéro sélectionne la vidéo, sur cette image."
+    - "Sans vidéo dans le programme, la ligne n'existe pas ; sans temps comparable, elle dit pourquoi l'image manque."
+    - "L'écart n'est pas présenté comme une mesure de synchronisation audio/vidéo."
+  levels: [unit, ui]
+  source: "conception M9-0, note de tête (seul son numéro est cité) ; HANDOFF, DataPanel (image la plus proche) ; maquette M9TV"
+  status: validated
+
+- id: AUD.JUDGE.01
+  title: "Jamais de vert pour l'audio"
+  description: "Aucune piste audio n'a de LED verte ni de mention « conforme » : elle n'a pas de LED sans message, et celle du message le plus grave sinon."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio`, sans défaut, les pistes audio et les programmes qui n'ont que de l'audio n'ont aucune LED ; Transport garde le verdict de TR 101 290."
+    - "Sur `ts_radio_cc`, 0x0101 et son programme ont la LED d'erreur, 0x0102 n'en a pas."
+    - "L'onglet Trames dit que rien de l'audio n'est encore jugé, et l'absence de défaut est dite « aucun défaut relevé », avec ce qui a été cherché."
+    - "La barre d'état d'un média sans vidéo ne donne aucun résumé de conformité."
+  levels: [unit, ui]
+  source: "HANDOFF, M9 (règles propres à l'audio), Led ; conception M9-0, « Ce qui ferait échouer l'étape » ; maquette AudioView (non jugé)"
+  status: validated
+
+- id: AUD.RAW.01
+  title: "Racine et débit d'un fichier audio brut"
+  description: "L'arbre d'un fichier brut a une racine, le fichier, et sa piste. La racine a l'onglet Pistes, sans Transport ; le débit de la piste est calculé des tailles et des durées des trames."
+  domain: F6
+  lot: V1
+  acceptance:
+    - "La racine de `raw_ac3` donne nom, format, taille, durée « calculée », piste et balises ; aucune vue de TS n'est proposée."
+    - "Le débit moyen égale la somme des tailles divisée par la durée ; à débit variable, minimum, moyenne et maximum sont ceux de la courbe."
+    - "Les défauts de la piste sont marqués à leur place sur la courbe et dans la vue Pistes."
+  levels: [unit, ui]
+  source: "HANDOFF, Navigation (tableau, Racine ; Débits sur une piste) ; maquettes M9Brut, Main (racine d'un fichier brut) ; liens TS.BR.03, TS.BR.04, NAV.TRACKS.01"
+  status: validated
+
+# ── HLS et DASH ───────────────────────────────────────────────────────────────
+
+- id: AUD.OTT.01
+  title: "Manifeste sans vidéo : un rendu ouvert"
+  description: "Un HLS ou un DASH sans vidéo ouvre un rendu audio au lieu de s'arrêter à la table des segments : celui que le manifeste désigne par défaut, sinon le premier. Le choix est dit au rapport."
+  domain: F14
+  lot: V1
+  acceptance:
+    - "`hls_audio`, `hls_audio_ts` et `dash_audio` s'ouvrent sur les trames d'un rendu ; sur `hls_audio`, celui de DEFAULT=YES, même s'il n'est pas le premier."
+    - "Une playlist média audio ouverte sans maître donne ses trames."
+    - "Le rendu ouvert est marqué « analysé » ; l'autre propose de s'ouvrir, et l'ouvrir ferme le premier."
+    - "Un manifeste qui a une vidéo garde son ouverture d'avant l'étape."
+  levels: [unit, ui, e2e]
+  source: "conception M9-0, « HLS et DASH », « Choix faits à la relecture » ; HANDOFF, M9 (exemple 4) ; maquettes M9HLS, StructureTree"
+  status: validated
+
+- id: AUD.OTT.02
+  title: "Rendu audio séparé navigable"
+  description: "Le rendu audio séparé d'un HLS ou d'un DASH avec vidéo s'ouvre comme une variante : ses trames se parcourent, et sa table des segments, ses événements et son manifeste restent accessibles."
+  domain: F14
+  lot: V1
+  acceptance:
+    - "Sur `hls_av` et `dash_template_number`, ouvrir le rendu audio donne autant de trames que ffprobe sur le même rendu ; aucune mention « analyse audio avec M9 » ne subsiste."
+    - "Le rendu ouvert a les onglets d'une variante (NAV.LEVEL.04), et sous lui sa piste audio a ceux de AUD.TAB.01."
+    - "La carte dit, avant l'ouverture, que la variante vidéo analysée sera fermée ; la rouvrir ensuite la retrouve."
+    - "Un rendu chiffré garde sa table et dit pourquoi il n'a pas de trames ; un rendu injoignable donne la cause et propose de réessayer."
+  levels: [unit, ui, e2e]
+  source: "conception M9-0, « HLS et DASH », « Choix faits à la relecture » (Rendu audio séparé) ; HANDOFF, Navigation (niveau closed) ; liens NAV.LEVEL.08, DASH.VAR.03, HLS.ENC.01"
+  status: validated
+
+- id: AUD.OTT.03
+  title: "Base de temps d'un segment « packed audio »"
+  description: "Dans un segment audio sans conteneur, le temps part de l'horodatage de la balise ID3 PRIV du segment, puis de la durée des trames. Sans elle, il part du début déclaré par la playlist et il est dit « calculé »."
+  domain: F14
+  lot: V1
+  acceptance:
+    - "Sur `hls_audio`, la première trame de chaque segment a l'horodatage de sa balise, les suivantes un temps « déduit » ; la base employée est nommée dans le panneau Données."
+    - "Une balise absente d'un segment est dite par une information, et les temps de ce segment sont « calculés »."
+    - "Une balise ID3 n'est comptée ni comme trame ni comme octets sans en-tête."
+    - "Les quatre formats permis (AAC ADTS, MP3, AC-3, E-AC-3) sont lus."
+  levels: [unit, ui]
+  source: "conception M9-0, « Buts » (packed audio) ; RFC 8216 §3.4 ; HANDOFF, M9 (exemple 4), DataPanel (base ID3)"
+  status: validated
+
+- id: AUD.OTT.04
+  title: "Trames et limites de segment"
+  description: "Les trames d'un rendu se suivent d'un segment à l'autre ; chacune dit le segment où elle commence. Une limite de segment n'est pas un défaut."
+  domain: F14
+  lot: V1
+  acceptance:
+    - "Sur les trois manifestes audio, aucun défaut ni aucune base de temps nouvelle n'apparaît aux limites des segments sains."
+    - "Choisir un segment dans la table mène à sa première trame ; le segment de la trame courante est marqué dans la table."
+    - "EXT-X-DISCONTINUITY et un changement de Period ouvrent une nouvelle base de temps."
+  levels: [unit, ui]
+  source: "conception M9-0, « Buts » (position), « Temps » ; HANDOFF, Comportements ; liens SEG.TABLE.02, SEG.MISSING.01"
+  status: validated
+
+# ── Rapport et exports ────────────────────────────────────────────────────────
+
+- id: RPT.POS.03
+  title: "Message situé sur une trame audio"
+  description: "Un message qui porte sur une piste audio découpée donne sa trame dans la colonne « Trame / image » ; s'il y a une vidéo, il garde l'image qu'il avait."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Sur `tr_cc`, chaque erreur 1.4 de 0x0101 donne la trame où tombe le paquet en cause, et la même image qu'avant l'étape."
+    - "Sur `ts_radio_cc`, la colonne ne donne que la trame ; le message dit « perte avant la trame n »."
+    - "Un message sur la piste entière, une table ou une piste non découpée n'a pas de trame, et la colonne le montre vide."
+    - "Pendant l'indexation, un message dont la trame n'est pas encore connue la reçoit ensuite, sans doublon."
+  levels: [unit, ui]
+  source: "conception M9-0, « Analyses », « Choix faits à la relecture » (Messages du rapport) ; HANDOFF, Report ; liens RPT.POS.01, RPT.TABLE.01"
+  status: validated
+
+- id: EXP.AUDIO.01
+  title: "Liste des trames en CSV"
+  description: "« Liste CSV » exporte toutes les trames de la piste : rang, temps et sa nature, taille, durée, champs d'en-tête, position et défauts, au format stable des autres exports."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "L'export de 0x0101 de `ts_radio_cc` a une ligne par trame et une par perte, dans l'ordre du flux ; une colonne dit si le temps est lu, déduit, calculé ou inconnu."
+    - "Un temps inconnu est une case vide, pas un zéro."
+    - "« Défauts seulement » actif, le dialogue demande la liste entière ou les défauts seuls, avec le nombre de lignes de chaque choix."
+    - "Lancé pendant l'indexation, l'export dit qu'il est partiel, dans le dialogue et dans le fichier."
+  levels: [unit, ui]
+  source: "conception M9-0, « Choix faits à la relecture » (Exports) ; HANDOFF, FrameStrip (Liste CSV) ; lien RPT.EXPORT.01"
+  status: validated
+
+- id: EXP.AUDIO.02
+  title: "Trame courante dans les exports existants"
+  description: "L'export des données et le diagnostic suivent la trame courante comme ils suivent l'image."
+  domain: F7
+  lot: V1
+  acceptance:
+    - "L'export des données d'une trame contient les trois groupes du panneau, avec la nature du temps."
+    - "Le diagnostic d'un média sans vidéo contient les pistes, les trames autour de la trame courante, les paquets TS qui l'entourent et les messages ; il ne parle d'aucune image."
+    - "Le diagnostic d'un fichier refusé dit les en-têtes trouvés et la raison du refus, sans contenu audio."
+  levels: [unit, ui]
+  source: "conception M9-0, « Buts » (exports), « Choix faits à la relecture » (Exports) ; maquette EtatsM9 (Copier le diagnostic) ; lien DIAG.EXPORT.01"
+  status: validated
+
+# ── Accueil, non-régression, robustesse et performances ───────────────────────
+
+- id: UI.WELCOME.02
+  title: "Formats audio annoncés"
+  description: "La page d'accueil, la fenêtre d'ouverture et le fichier `.desktop` disent les formats audio ouverts ; l'accueil dit aussi ce qui n'est pas pris en charge."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "L'accueil cite TS sans vidéo, HLS et DASH audio, AAC (ADTS, LATM), AC-3, E-AC-3, MPEG couches II et III, et dit AC-4, DTS, LPCM et Opus non pris en charge ; il n'annonce comme disponible rien qui vienne avec M9a ou après."
+    - "L'accueil tient sur un écran de 1366 × 768, sans défilement."
+    - "La fenêtre d'ouverture liste par défaut `.aac`, `.ac3`, `.ec3`, `.mp2` et `.mp3`."
+    - "Le `.desktop` déclare les types MIME de ces fichiers ; ouvrir un `.ac3` depuis le gestionnaire de fichiers l'ouvre."
+  levels: [unit, ui]
+  source: "conception M9-0, « Interface » ; HANDOFF, Accueil ; maquette M9Accueil ; liens UI.WELCOME.01, UI.OPEN.01"
+  status: validated
+
+- id: AUD.KEEP.01
+  title: "Vidéo inchangée"
+  description: "Tant qu'une piste vidéo est sélectionnée, rien ne change : navigation, raccourcis, vues, messages et exports sont ceux d'avant l'étape."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Les tests de navigation vidéo d'avant l'étape passent sans être modifiés."
+    - "Sur le corpus d'avant l'étape, les messages du rapport et leurs images sont identiques ; seule la trame s'y ajoute."
+    - "Les pistes alignées sur une image (DATA.ALIGN.01) restent dans son panneau Données, avec les mêmes valeurs."
+  levels: [unit, ui, e2e]
+  source: "conception M9-0, « Ce qui ferait échouer l'étape » ; HANDOFF, M9 (règles propres à l'audio)"
+  status: validated
+
+- id: AUD.ROBUST.01
+  title: "Flux audio corrompu"
+  description: "Un flux audio tronqué, incohérent ou hostile s'ouvre ou se refuse sans plantage, sans boucle sans fin et à mémoire bornée."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Les cibles de fuzz de la détection des fichiers bruts, des balises et du découpage ne trouvent ni plantage ni dépassement de temps ou de mémoire."
+    - "Un codec, une fréquence ou un nombre de canaux qui change en cours de piste est dit à la trame où il change ; les trames suivantes sont lues avec leurs valeurs propres."
+    - "Un fichier modifié ou tronqué pendant la lecture donne une erreur ; les trames déjà lues restent consultables."
+  levels: [unit]
+  source: "conception M9-0, « Échelle » (rien ne doit casser), « Laissé au réalisateur » ; liens SYN.ROBUST.01, PERF.NET.01"
+  status: validated
+
+- id: PERF.AUD.01
+  title: "Navigation fluide sur une piste de 2 h"
+  description: "Sur une piste d'environ 340 000 trames, chaque déplacement répond tout de suite, pendant et après l'indexation."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio_2h`, 200 pas consécutifs : trame, panneau Données et bande affichés en moins de 100 ms au p95 (seuil de PERF.STEP.01)."
+    - "Aller à un rang ou à un temps, défaut suivant et changement de station sont affichés en moins de 200 ms au p95."
+    - "Atteindre la fin de la liste des trames prend moins de 1 s."
+    - "Pendant l'indexation, les mêmes pas dans la partie lue restent sous 200 ms au p95."
+  levels: [measure]
+  source: "conception M9-0, « Échelle » (jusqu'à 2 h) ; liens PERF.STEP.01, PERF.NAV.01"
+  status: validated
+
+- id: PERF.AUD.02
+  title: "Ouverture et indexation d'un média sans vidéo"
+  description: "Les premières trames s'affichent vite, toutes les pistes sont indexées à mémoire bornée, et l'ouverture des flux avec vidéo n'est pas ralentie."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Sur `ts_radio_2h`, la première trame est affichée en moins de 2 s, comme la première image (PERF.OPEN.01)."
+    - "Son indexation, 12 pistes comprises, augmente la mémoire de moins de 200 Mo ; un fichier de 6 h garde la même borne, sans objectif de durée."
+    - "L'indexation de `mpts_long` dure au plus 1,02 fois sa durée d'avant l'étape."
+  levels: [measure]
+  source: "conception M9-0, « Échelle » ; liens PERF.OPEN.01, PERF.INDEX.02, PERF.NAV.01"
+  status: validated
