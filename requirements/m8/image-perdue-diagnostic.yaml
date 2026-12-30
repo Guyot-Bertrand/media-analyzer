@@ -109,7 +109,7 @@
     - "Le fichier contient les versions, le système, le mode de décodage, les pistes, les paquets TS (les 500 premiers et 200 de part et d'autre de l'image choisie, en-têtes seulement), les entrées d'index, les messages et le journal d'événements."
     - "Son en-tête dit ce qu'il contient et ne contient pas, dont le texte brut de FFmpeg."
     - "Sa taille est bornée."
-    - "Il n'est jamais écrit par-dessus le contenu ouvert, désigné par le même chemin, un autre, un lien symbolique ou un lien dur, ou renommé depuis l'ouverture, ni par-dessus un fichier d'un manifeste local ou d'une copie ouverts : l'export est refusé avec la cause et l'action, et rien n'est écrit. Les autres exports suivent la même règle (porteur, 2026-12-30)."
+    - "Il n'est jamais écrit par-dessus le contenu ouvert, désigné par le même chemin, un autre, un lien symbolique ou un lien dur, ou renommé depuis l'ouverture, ni par-dessus un fichier d'un manifeste local ou d'une copie ouverts, ni l'init désigné d'un fragment : l'export est refusé avec la cause et l'action, et rien n'est écrit. Les autres exports suivent la même règle (porteur, 2026-12-30)."
   levels: [unit, ui]
   source: "conception M8f-bis, « Export de diagnostic »"
   status: implemented
