@@ -1147,6 +1147,12 @@ impl SegmentIter {
         })
     }
 
+    /// Vrai si l'URL d'un segment dépend de `$Number$`.
+    #[must_use]
+    pub fn uses_number(&self) -> bool {
+        matches!(&self.source, Source::Template(t) if t.uses_number())
+    }
+
     /// Vrai si l'URL d'un segment dépend de `$Time$`.
     #[must_use]
     pub fn uses_time(&self) -> bool {

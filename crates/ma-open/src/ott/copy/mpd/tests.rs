@@ -2,6 +2,8 @@
 
 use super::super::*;
 
+mod localize;
+
 fn u(s: &str) -> Url {
     Url::parse(s).unwrap()
 }

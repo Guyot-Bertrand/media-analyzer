@@ -368,6 +368,12 @@ impl Names {
         names
     }
 
+    /// Premier nom de `url`, s'il en a un.
+    #[must_use]
+    pub fn get(&self, url: &Url) -> Option<&LocalName> {
+        self.first.get(&key(url))
+    }
+
     /// Dossier du groupe au rang `rank` (« v1 ») ; déjà donné : le rang libre suivant. Les dossiers
     /// d'une table ne sont pas « donnés » : élargir un choix retrouve les mêmes.
     ///

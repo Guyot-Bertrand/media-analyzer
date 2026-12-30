@@ -46,7 +46,7 @@ pub use model::{
     AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
     MpdType, Period, Representation, Xlink,
 };
-pub use parse::{content_kind, parse, parse_str};
+pub use parse::{content_kind, parse, parse_str, parse_str_cancellable};
 pub use plain::plain_mpd;
 pub use profile::KNOWN_PROFILES;
 pub use protection::{drm_system_of_uuid, hex_uuid};

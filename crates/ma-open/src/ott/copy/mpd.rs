@@ -1428,5 +1428,8 @@ pub(super) fn confine(
     })
 }
 
+#[cfg_attr(not(test), expect(dead_code))] // employé avec le nouveau plan de copie
+mod localize;
+
 #[cfg(test)]
 mod tests;
