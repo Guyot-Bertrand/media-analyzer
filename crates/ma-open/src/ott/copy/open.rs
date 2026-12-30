@@ -238,7 +238,8 @@ impl LocalCopy {
         }
     }
 
-    /// Chemins de tout ce que la copie a pu écrire : table, manifestes réécrits et reçus, ressources.
+    /// Chemins de tout ce que la copie a pu écrire : table, verrou, manifestes réécrits et reçus, ressources.
+    /// Un fichier étranger n'en est pas.
     pub(crate) fn files(&self) -> impl Iterator<Item = PathBuf> + '_ {
         let manifests = self.head.manifests.iter();
         let manifests = manifests.flat_map(|m| [&m.local, &m.original]);
@@ -251,7 +252,8 @@ impl LocalCopy {
         });
         let names = manifests.chain(resources).map(LocalName::as_str);
         let names = std::iter::once(TABLE).chain(names);
-        names.map(|n| self.dir.shown().join(n))
+        let names = names.map(|n| self.dir.shown().join(n));
+        std::iter::once(self.dir.lock_path()).chain(names)
     }
 
     fn row(&self, u: &Url) -> Option<Row> {

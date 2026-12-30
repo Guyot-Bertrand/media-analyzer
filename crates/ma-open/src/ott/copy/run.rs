@@ -134,6 +134,17 @@ enum Present {
     Gone,
 }
 
+/// Ce que le serveur annonce d'une ressource ([`Shared::told`]).
+enum Told {
+    /// Sa taille.
+    Len(u64),
+    /// Rien qui se compare : pas de taille, une taille nulle, ou pas de réponse.
+    Nothing,
+    /// Elle n'existe plus (404, 410).
+    Gone,
+    Stop,
+}
+
 /// Ce que dit la table d'une copie à compléter.
 #[derive(Default)]
 struct Old {
@@ -244,7 +255,7 @@ fn misplaced(e: DirError) -> MissingReason {
 /// Pourquoi le corps reçu dans `file` n'est pas gardé : un manifeste à la place d'un segment ou
 /// d'un init, un corps illisible, donc impossible à juger, ou une page d'erreur servie à la place de
 /// `old`, le fichier qu'il remplacerait ; `None` : gardé. `damaged` : nom de `old`, qui, abîmé, ne dit
-/// plus toujours ce qu'il était.
+/// plus toujours ce qu'il était ; intact, il peut être chiffré, et ne le dire jamais.
 fn refused_body(
     file: &File,
     old: Option<&File>,
@@ -255,10 +266,10 @@ fn refused_body(
     };
     // Abîmé, sa tête peut être intacte.
     let worse = || {
+        let before = old.and_then(|f| head_of(f).ok());
         damaged.is_some_and(|name| unexpected(name, &head))
-            || old
-                .and_then(|f| head_of(f).ok())
-                .is_some_and(|old| degraded(&old, &head))
+            || before.as_ref().is_some_and(|old| degraded(old, &head))
+            || (old.is_some() && error_page(&head) && !before.is_some_and(|old| error_page(&old)))
     };
     (is_manifest(&head) || worse()).then_some(MissingReason::NotMedia)
 }
@@ -269,15 +280,20 @@ fn degraded(old: &[u8], new: &[u8]) -> bool {
     Media::of_head(new).is_none() && (Media::of_head(old).is_some() || (text(new) && !text(old)))
 }
 
-/// `head`, tête du corps reçu pour `name`, n'est pas ce que son type demande : un corps vide, une page
-/// HTML quel que soit son encodage, du gzip, ou du texte qui n'est pas celui d'un sous-titre. Des octets
-/// non reconnus peuvent être chiffrés ; un sous-titre, commencer par un long commentaire.
-fn unexpected(name: &LocalName, head: &[u8]) -> bool {
+/// `head` commence une page HTML, quel que soit son encodage, ou du gzip : jamais un média.
+fn error_page(head: &[u8]) -> bool {
     // UTF-16 : un octet sur deux est nul.
     let plain = head.iter().filter(|b| **b != 0);
     let plain: Vec<u8> = plain.map(u8::to_ascii_lowercase).collect();
     let has = |mark: &[u8]| plain.windows(mark.len()).any(|w| w == mark);
-    if has(b"<html") || has(b"<!doctype html") || head.starts_with(&[0x1f, 0x8b, 8]) {
+    has(b"<html") || has(b"<!doctype html") || head.starts_with(&[0x1f, 0x8b, 8])
+}
+
+/// `head`, tête du corps reçu pour `name`, n'est pas ce que son type demande : un corps vide, une page
+/// d'erreur ([`error_page`]), ou du texte qui n'est pas celui d'un sous-titre. Des octets
+/// non reconnus peuvent être chiffrés ; un sous-titre, commencer par un long commentaire.
+fn unexpected(name: &LocalName, head: &[u8]) -> bool {
+    if error_page(head) {
         return true;
     }
     let subtitle = match (Media::of_name(name), Media::of_head(head)) {
@@ -494,33 +510,56 @@ impl<'a> Shared<'a> {
     }
 
     /// Juge le fichier de `len` octets déjà présent pour `item` d'après la taille qu'annonce le
-    /// serveur (`HEAD`). Une taille que le serveur ne donne pas, ou nulle, fait garder le fichier, compté
-    /// non vérifié. Un serveur dont [`MAX_HEAD_FAILURES`] `HEAD` d'affilée échouent n'est plus
-    /// interrogé : muet, il coûterait un délai par fichier.
+    /// serveur ([`Shared::told`]). Sans taille à comparer, il est gardé, compté non vérifié.
     fn present(&self, item: &CopyItem, len: u64) -> Present {
-        let origin = item.url.origin();
-        let silent = locked(&self.head_failures).get(&origin).copied();
-        if silent.unwrap_or(0) < MAX_HEAD_FAILURES {
-            match self.client.head(&item.url, &self.halt) {
-                Ok(m) => {
-                    locked(&self.head_failures).remove(&origin);
-                    match m.len {
-                        Some(n) if n == len => return Present::Keep,
-                        None | Some(0) => {}
-                        Some(_) => return Present::Stale,
-                    }
-                }
-                Err(e) if e.kind == NetErrorKind::Cancelled => return Present::Stop,
-                // Réponse du serveur sur cette ressource : il répond aux `HEAD`.
-                Err(e) if matches!(e.kind, NetErrorKind::Status(404 | 410)) => {
-                    locked(&self.head_failures).remove(&origin);
-                    return Present::Gone;
-                }
-                Err(_) => *locked(&self.head_failures).entry(origin).or_default() += 1,
+        match self.told(item) {
+            Told::Len(n) if n == len => Present::Keep,
+            Told::Len(_) => Present::Stale,
+            Told::Gone => Present::Gone,
+            Told::Stop => Present::Stop,
+            Told::Nothing => {
+                self.unverified.fetch_add(1, Ordering::SeqCst);
+                Present::Keep
             }
         }
-        self.unverified.fetch_add(1, Ordering::SeqCst);
-        Present::Keep
+    }
+
+    /// Ce que le serveur annonce de `item` (`HEAD`). Celui dont [`MAX_HEAD_FAILURES`] `HEAD` d'affilée
+    /// échouent n'est plus interrogé : muet, il coûterait un délai par fichier.
+    fn told(&self, item: &CopyItem) -> Told {
+        let origin = item.url.origin();
+        let silent = locked(&self.head_failures).get(&origin).copied();
+        if silent.unwrap_or(0) >= MAX_HEAD_FAILURES {
+            return Told::Nothing;
+        }
+        match self.client.head(&item.url, &self.halt) {
+            Ok(m) => {
+                locked(&self.head_failures).remove(&origin);
+                m.len.filter(|n| *n > 0).map_or(Told::Nothing, Told::Len)
+            }
+            Err(e) if e.kind == NetErrorKind::Cancelled => Told::Stop,
+            // Réponse du serveur sur cette ressource : il répond aux `HEAD`.
+            Err(e) if matches!(e.kind, NetErrorKind::Status(404 | 410)) => {
+                locked(&self.head_failures).remove(&origin);
+                Told::Gone
+            }
+            Err(_) => {
+                *locked(&self.head_failures).entry(origin).or_default() += 1;
+                Told::Nothing
+            }
+        }
+    }
+
+    /// Le corps de `item`, de `len` octets, fini par la fermeture de la connexion, est plus court qu'attendu,
+    /// donc coupé : moins que ce qu'annonce `HEAD`, à défaut que ce que note la table. Sans rien à quoi le
+    /// comparer, il passe pour entier. `None` : copie arrêtée.
+    fn cut_short(&self, item: &CopyItem, len: u64) -> Option<bool> {
+        let want = match self.told(item) {
+            Told::Len(n) => Some(n),
+            Told::Stop => return None,
+            Told::Nothing | Told::Gone => self.old.get(&item.name).map(|(n, ..)| *n),
+        };
+        Some(want.is_some_and(|n| len < n))
     }
 
     /// `n` octets reçus en plus (ou en moins, reprise depuis le début) pour le fichier en
@@ -890,13 +929,24 @@ impl<'a> Shared<'a> {
                 true
             },
         );
+        let cut = match &got {
+            Ok(meta) if meta.until_close => self.cut_short(item, len),
+            _ => Some(false),
+        };
         let refused = got
             .is_ok()
-            .then(|| refused_body(part.file(), old, damaged.then_some(&item.name)))
+            .then(|| match cut {
+                Some(true) => Some(MissingReason::Unreachable(NetErrorKind::Protocol)),
+                _ => refused_body(part.file(), old, damaged.then_some(&item.name)),
+            })
             .flatten();
         // Le fichier reste ouvert, donc verrouillé, jusqu'à son nom final ; supprimé, sa place est
         // rendue.
         let end = match got {
+            Ok(_) if cut.is_none() => {
+                drop(part);
+                Fetch::Stop
+            }
             Ok(meta) => match refused {
                 Some(reason) => {
                     drop(part);
@@ -1417,8 +1467,10 @@ fn in_folder(
         more: plan.missing_more,
     };
     for (item, end) in plan.items.iter().zip(ends) {
-        if let Fetch::Missing(reason) | Fetch::Damaged(reason) = end {
-            missing.push(item.url.clone(), reason);
+        match end {
+            Fetch::Missing(reason) => missing.push(item.url.clone(), reason),
+            Fetch::Damaged(reason) => missing.kept(item.url.clone(), reason),
+            Fetch::Done { .. } | Fetch::Stop => {}
         }
     }
     let (foreign, foreign_more) = unknown_files(&sh);

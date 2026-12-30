@@ -254,8 +254,8 @@ pub struct DownloadInfo {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub replaced: Option<u32>,
-    /// Copie finie, relancée sur une précédente : fichiers gardés sans que le serveur ait donné
-    /// leur taille (rien ne dit qu'ils sont encore ceux du serveur) ; `null` pour une ressource
+    /// Copie finie, relancée sur une précédente : fichiers que les réponses du serveur n'ont pas permis de
+    /// juger (rien ne dit qu'ils sont encore les siens) ; `null` pour une ressource
     /// seule. Ajout de M8d (Tâche 19).
     #[serde(default)]
     #[ts(optional = nullable)]
@@ -289,6 +289,11 @@ pub struct MissingResource {
     /// URL entière (identifiants compris, décision du porteur du 2026-12-22).
     pub url: String,
     pub cause: MissingCause,
+    /// Vrai : pas reçue, mais son fichier, abîmé ou illisible pour l'instant, est gardé dans la copie. Ajout
+    /// de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub kept: Option<bool>,
 }
 
 /// Raison d'une ressource absente d'une copie.
@@ -304,7 +309,8 @@ pub enum MissingCause {
         #[ts(type = "number")]
         limit: u64,
     },
-    /// Corps d'un segment ou d'un init qui est une playlist ou un MPD : jamais rangé.
+    /// Corps d'un segment ou d'un init qui est une playlist, un MPD ou, à la place d'un fichier abîmé, une
+    /// page d'erreur, un corps vide ou du texte : jamais rangé.
     NotMedia,
     /// Même nom local qu'une autre ressource : gardée distante dans la copie.
     NameCollision,

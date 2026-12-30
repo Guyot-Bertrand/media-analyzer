@@ -712,7 +712,7 @@ net-not-copied = { $why ->
     [uncopiable] Not in the local copy, its Representation cannot be copied: { $url }
    *[unlisted] Not in the local copy: { $url }
 }. Nothing was requested from the server.
-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
+net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Start the same copy again to repair it.
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
 
 # Resource download (ma-engine, NET.DL.01)
@@ -1248,7 +1248,7 @@ vid-pass-segments-unreachable = Video check incomplete: { $count ->
 }.{ $advice ->
     [server] {" "}Run the check again when the server responds.
     [complete] {" "}Complete the copy, then run the check again.
-    [remake] {" "}Make the copy again, then run the check again.
+    [remake] {" "}Start the same copy again to repair it, then run the check again.
    *[none] {""}
 }
 vid-order-aud = { $reason ->

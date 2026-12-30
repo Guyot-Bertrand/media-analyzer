@@ -44,7 +44,7 @@ function causeText(cause: MissingCause, t: (id: string, args?: Record<string, st
     case "unreachable":
       return cause.net.status !== null && cause.net.status !== undefined
         ? t("download-cause-status", { status: cause.net.status })
-        : t("download-cause-unreachable");
+        : t(cause.net.kind === "protocol" ? "download-cause-protocol" : "download-cause-unreachable");
     case "too_large":
       return t("download-cause-too-large", { limit: bytes(cause.limit) });
     case "not_media":
@@ -135,10 +135,11 @@ export function DownloadPanel({
   else progress = t("download-progress", { received: bytes(received), total: bytes(total) });
 
   // Raisons absentes (moteur antérieur à la ronde 1 de la Tâche 9c) : l'URL seule.
-  const missing: { url: string; cause: MissingCause | null }[] =
+  const missing: { url: string; cause: MissingCause | null; kept?: boolean | null }[] =
     info?.missing_detail ?? (info?.missing ?? []).map((u) => ({ url: u, cause: null }));
   const more = info?.missing_more ?? 0;
   const missingCount = missing.length + more;
+  const anyKept = missing.some((m) => m.kept === true);
   const online = info?.online ?? 0;
   const replaced = info?.replaced ?? 0;
   const unverified = info?.unverified ?? 0;
@@ -233,7 +234,7 @@ export function DownloadPanel({
         )}
         {done && missingCount > 0 && (
           <section className="download-missing" aria-label={t("download-missing-list")}>
-            <span>{t("download-missing", { count: missingCount })}</span>
+            <span>{t(anyKept ? "download-missing-or-damaged" : "download-missing", { count: missingCount })}</span>
             <ul className="download-missing-list" data-testid="download-missing">
               {missing.map((m, i) => {
                 const refused = refusedUri(m.url);
@@ -242,7 +243,11 @@ export function DownloadPanel({
                     <span className="mono" translate="no">
                       {refused === null ? m.url : t("download-missing-refused", { uri: refused })}
                     </span>
-                    {refused === null && m.cause !== null && <span className="download-missing-cause">{causeText(m.cause, t, bytes)}</span>}
+                    {refused === null && m.cause !== null && (
+                      <span className="download-missing-cause">
+                        {m.kept === true ? t("download-missing-kept", { cause: causeText(m.cause, t, bytes) }) : causeText(m.cause, t, bytes)}
+                      </span>
+                    )}
                   </li>
                 );
               })}

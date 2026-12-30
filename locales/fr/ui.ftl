@@ -1842,7 +1842,7 @@ err-net-not-copied-not-media = Pas dans la copie locale, le serveur a donné un 
 err-net-not-copied-unreadable = Pas dans la copie locale, la playlist reçue est illisible : { $url }.
 err-net-not-copied-place = Pas dans la copie locale, son fichier n’a pas pu être écrit : { $url }.
 err-net-not-copied-uncopiable = Pas dans la copie locale, sa Representation ne peut pas être copiée : { $url }.
-err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
+err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Relancez la même copie pour la réparer.
 
 ## Onglets Segments et Variantes (UI.SEG.TAB.01)
 
@@ -2768,13 +2768,18 @@ download-repaired = { $n ->
    *[other] { $count } fichiers abîmés de la copie remplacés : ils avaient changé depuis la copie.
 }
 download-unverified = { $n ->
-    [one] { $count } fichier d’une copie précédente gardé sans vérification : le serveur n’a pas donné sa taille.
-   *[other] { $count } fichiers d’une copie précédente gardés sans vérification : le serveur n’a pas donné leur taille.
+    [one] { $count } fichier d’une copie précédente gardé sans vérification : les réponses du serveur ne permettent pas de savoir s’il est à jour.
+   *[other] { $count } fichiers d’une copie précédente gardés sans vérification : les réponses du serveur ne permettent pas de savoir s’ils sont à jour.
 }
 download-missing = { $count ->
     [one] { $count } ressource absente, que la copie garde absente :
    *[other] { $count } ressources absentes, que la copie garde absentes :
 }
+download-missing-or-damaged = { $count ->
+    [one] { $count } ressource absente ou abîmée, non reçue :
+   *[other] { $count } ressources absentes ou abîmées, non reçues :
+}
+download-missing-kept = { $cause } ; le fichier déjà dans la copie est gardé, relancez la même copie pour réessayer
 download-missing-more = { $n ->
     [one] et { $count } autre
    *[other] et { $count } autres
@@ -2783,9 +2788,10 @@ download-missing-list = Ressources absentes de la copie
 download-missing-refused = URI refusée ou non résoluble : { $uri }
 download-cause-refused = refusée (fichier local, hors du serveur, trop longue ou non résoluble)
 download-cause-unreachable = injoignable
+download-cause-protocol = réponse du serveur invalide ou incomplète
 download-cause-status = statut HTTP { $status }
 download-cause-too-large = trop grande (plus de { $limit })
-download-cause-not-media = pas un média (playlist ou MPD)
+download-cause-not-media = pas un média (playlist, MPD ou page d’erreur)
 download-cause-name-collision = nom local déjà pris par une autre ressource
 download-cause-unwritable = écriture impossible
 download-cause-link = non écrit : « { $path } » est un lien symbolique { $outside ->
@@ -3325,8 +3331,8 @@ sheet-why-start-lost = début d'image perdu
 sheet-why-start-lost-long = Des images de la séquence ont perdu leur début : elles ne sont ni lues, ni jugées, et des paramètres ont pu être perdus avec elles.
 sheet-why-capture-start = première image coupée par le début de la capture
 sheet-why-capture-start-long = La capture commence au milieu de la première image : elle n'est pas jugée. C'est normal, et sans effet sur le verdict.
-sheet-why-before-pmt = début d'image avant la PMT
-sheet-why-before-pmt-long = Le début de la première image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : cette image n'est pas jugée, et des paramètres placés avant cette table peuvent manquer.
+sheet-why-before-pmt = début de la vidéo avant la PMT
+sheet-why-before-pmt-long = La vidéo commence avant la table (PMT) qui la déclare, et ce qui précède cette table n'a pas été lu : une image qu'elle coupe n'est pas jugée, et des paramètres placés avant elle peuvent manquer.
 sheet-why-near-pmt = première image commencée avant la PMT
 sheet-why-near-pmt-long = Le début de la première image est avant la table (PMT) qui déclare la vidéo : elle n'est pas jugée. Cette table arrive moins de 0,5 s après le début de la capture : c'est normal, et sans effet sur le verdict.
 sheet-why-before-access = images avant le premier point d'accès

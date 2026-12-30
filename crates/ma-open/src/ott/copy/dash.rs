@@ -44,6 +44,9 @@ use url::Url;
 /// Têtes demandées au plus par un plan, pour des Representations sans type ni extension connus.
 const MAX_PROBES: u32 = 16;
 
+/// Réécritures d'un MPD au plus, pour des couches dont la base se révèle non copiable en l'écrivant.
+const MAX_LAYER_ROUNDS: u32 = 8;
+
 /// Choix de l'utilisateur pour un MPD.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DashCopyChoice {
@@ -228,20 +231,32 @@ pub fn plan_dash_sized(
     let mut room = limits.rewrite_bytes;
     let mut pages = Vec::new();
     for page in std::mem::take(&mut b.pending) {
-        let out = uris::localize(
-            &page.text, &model, &base, &fates, &b.names, &mut room, cancel,
-        )?;
-        for (rep, _) in out.uncopiable {
-            fates.insert(rep, uris::RepFate::Refused);
-            let at = served.witness(&mut sg, rep);
-            // Pas « refusée » : l'adresse montrée est valide, c'est la Representation qui ne va pas.
-            b.missing.push(at, MissingReason::Uncopiable);
-        }
-        for rep in orphans(&model, &fates) {
-            fates.insert(rep, uris::RepFate::Refused);
-            let at = served.witness(&mut sg, rep);
-            b.missing.push(at, MissingReason::Uncopiable);
-        }
+        let mut rounds = 0..MAX_LAYER_ROUNDS;
+        // Une couche refusée après coup est déjà écrite sous ses noms locaux : la page est refaite sans elle.
+        let out = loop {
+            for rep in orphans(&model, &fates) {
+                fates.insert(rep, uris::RepFate::Refused);
+                let at = served.witness(&mut sg, rep);
+                b.missing.push(at, MissingReason::Uncopiable);
+            }
+            let mut left = room;
+            let mut out = uris::localize(
+                &page.text, &model, &base, &fates, &b.names, &mut left, cancel,
+            )?;
+            for (rep, _) in std::mem::take(&mut out.uncopiable) {
+                fates.insert(rep, uris::RepFate::Refused);
+                let at = served.witness(&mut sg, rep);
+                // Pas « refusée » : l'adresse montrée est valide, c'est la Representation qui ne va pas.
+                b.missing.push(at, MissingReason::Uncopiable);
+            }
+            if orphans(&model, &fates).is_empty() {
+                room = left;
+                break out;
+            }
+            if rounds.next().is_none() {
+                return Err(over(BudgetCause::Rewrite, false));
+            }
+        };
         for u in out.refused {
             b.missing.push(u, MissingReason::Refused);
         }

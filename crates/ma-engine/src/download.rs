@@ -1727,7 +1727,11 @@ fn missing_resource(m: &Missing) -> MissingResource {
         },
         MissingReason::Unreadable => MissingCause::Unreadable,
     };
-    MissingResource { url, cause }
+    MissingResource {
+        url,
+        cause,
+        kept: Some(m.kept),
+    }
 }
 
 /// Échec d'un `get_to` (hors annulation), en message.
@@ -1869,7 +1873,12 @@ mod tests {
         let url = Url::parse("http://exemple.invalid/a.ts").unwrap();
         let cause = |reason| {
             let url = url.clone();
-            missing_resource(&Missing { url, reason }).cause
+            let of = |kept| {
+                let (url, reason): (Url, MissingReason) = (url.clone(), Clone::clone(&reason));
+                missing_resource(&Missing { url, reason, kept })
+            };
+            assert_eq!([of(true).kept, of(false).kept], [Some(true), Some(false)]);
+            of(false).cause
         };
         let link = MissingReason::Link {
             path: path.clone(),

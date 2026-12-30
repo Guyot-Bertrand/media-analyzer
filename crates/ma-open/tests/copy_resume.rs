@@ -688,6 +688,7 @@ fn a_failed_repair_keeps_the_file() {
         match (&why, &out) {
             (Some(why), Ok(out)) => {
                 assert_eq!(reasons(out), [why]);
+                assert!(out.missing[0].kept);
                 assert_eq!((out.repaired, out.replaced), (0, 0));
             }
             (None, Err(CopyError::NoSpace { .. })) if !halted => {}
@@ -746,6 +747,101 @@ fn an_error_page_repairs_nothing() {
         }
         assert_eq!(h.run(&CopyChoice::default()).repaired, 3, "{page:?}");
         assert_eq!(contents(&folder), whole);
+    }
+}
+
+/// La même page, servie avec une autre taille à la place d'un segment **intact** dont rien ne dit le type
+/// (chiffré) : il est gardé, et rien n'est compté remplacé.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn an_error_page_does_not_replace_an_intact_segment() {
+    let html = "<!DOCTYPE html><html><body>Accès refusé</body></html>";
+    let latin: Vec<u8> = html.chars().map(|c| u8::try_from(c).unwrap()).collect();
+    let wide: Vec<u8> = html.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let zipped = [&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3][..], &[0xb3; 40]].concat();
+    for page in [html.as_bytes(), &latin, &wide, &zipped] {
+        let h = hls(1, 2);
+        let opaque: Vec<u8> = (0..=255u8)
+            .cycle()
+            .take(4000)
+            .map(|i| i.wrapping_mul(167).wrapping_add(129))
+            .collect();
+        for k in 0..2 {
+            h.serve(k, &opaque);
+        }
+        let folder = h.run(&CopyChoice::default()).folder;
+        let whole = contents(&folder);
+        assert_eq!(whole["v1/seg-00001.ts"], opaque);
+        for k in 0..2 {
+            h.serve(k, page);
+        }
+        let out = h.run(&CopyChoice::default());
+        assert_eq!((out.repaired, out.replaced), (0, 0), "{page:?}");
+        assert_eq!(out.unverified, 2, "{page:?}");
+        assert_eq!(reasons(&out), [&MissingReason::Refused; 0], "{page:?}");
+        assert_eq!(contents(&folder), whole, "{page:?}");
+    }
+}
+
+/// Réponse sans longueur, coupée par la fermeture de la connexion : la taille que donne `HEAD`, à défaut
+/// celle que la table note, dit qu'elle est incomplète. Elle ne répare rien, ne remplace rien et ne passe pas
+/// pour un segment copié. Entière, ou sans rien à quoi la comparer, elle est admise.
+#[covers("COPY.RESUME.01", "NET.DL.02")]
+#[test]
+fn a_body_cut_without_a_length_is_not_complete() {
+    let no_length = || Fault::OnGet(Box::new(Fault::NoLength));
+    let cut = MissingReason::Unreachable(NetErrorKind::Protocol);
+    for head in [true, false] {
+        let h = hls(1, 2);
+        let folder = h.run(&CopyChoice::default()).folder;
+        let whole = contents(&folder);
+        let seg = folder.join("v1/seg-00002.ts");
+        let good = h.served(1);
+        // Abîmé, puis reçu coupé.
+        std::fs::write(&seg, b"").unwrap();
+        let path = h.fx.segment(0, 1);
+        h.server.fault(&path, no_length());
+        h.server
+            .fault(&path, Fault::OnGet(Box::new(Fault::CutAfter(1880))));
+        if !head {
+            h.server.fault(&path, Fault::NoHead);
+        }
+        let out = h.run(&CopyChoice::default());
+        assert_eq!(reasons(&out), [&cut], "HEAD : {head}");
+        assert_eq!((out.repaired, out.replaced), (0, 0), "HEAD : {head}");
+        assert_eq!(std::fs::read(&seg).unwrap(), b"", "HEAD : {head}");
+        // Entier.
+        h.server.clear_faults(&path);
+        h.server.fault(&path, no_length());
+        if !head {
+            h.server.fault(&path, Fault::NoHead);
+        }
+        assert_eq!(h.run(&CopyChoice::default()).repaired, 1, "HEAD : {head}");
+        assert_eq!(contents(&folder), whole, "HEAD : {head}");
+
+        // Intact, d'une autre taille sur le serveur : gardé.
+        if head {
+            h.serve(1, &[&good[..], &good[..]].concat());
+            h.server
+                .fault(&path, Fault::OnGet(Box::new(Fault::CutAfter(1880))));
+            let out = h.run(&CopyChoice::default());
+            assert_eq!((out.missing.len(), out.replaced, out.unverified), (0, 0, 1));
+            assert_eq!(contents(&folder), whole);
+        }
+    }
+    // Copie neuve.
+    for (head, missing) in [(true, 1), (false, 0)] {
+        let h = hls(1, 2);
+        let path = h.fx.segment(0, 1);
+        h.server.fault(&path, no_length());
+        h.server
+            .fault(&path, Fault::OnGet(Box::new(Fault::CutAfter(1880))));
+        if !head {
+            h.server.fault(&path, Fault::NoHead);
+        }
+        let out = h.run(&CopyChoice::default());
+        assert_eq!(out.missing.len(), missing, "HEAD : {head}");
+        assert!(reasons(&out).iter().all(|r| **r == cut), "HEAD : {head}");
     }
 }
 

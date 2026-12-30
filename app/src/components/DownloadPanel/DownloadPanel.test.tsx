@@ -382,6 +382,45 @@ describe("download panel", () => {
     expect(screen.queryByTestId("download-panel")).toBeNull();
   });
 
+  test("a damaged file that could not be received again is said kept, not absent", async () => {
+    covers("COPY.RESUME.01");
+    const url = "https://cdn.lab/v/index.m3u8";
+    const transport = new FakeTransport()
+      .on("download_plan", () => ({ variants: [{ rank: 0, bandwidth: 0, resolution: null, duration_s: 12 }], estimate_bytes: 0, free_bytes: 1e9, live: false }))
+      .on("download_start", () => 6)
+      .on("open", () => 2);
+    renderApp(transport);
+    startDownload(url);
+    const dialog = await screen.findByTestId("hls-copy-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(dialog).getByTestId("hls-copy-start"));
+    const panel = await screen.findByTestId("download-panel");
+    const [kept, gone] = ["https://cdn.lab/v/seg1.ts", "https://cdn.lab/v/seg2.ts"];
+    act(() =>
+      transport.emit({
+        type: "download",
+        info: info(6, {
+          url,
+          state: "done",
+          received: 10,
+          files_done: 4,
+          files_total: 4,
+          path: "/home/demo/ws/index.m3u8",
+          missing: [kept, gone],
+          missing_detail: [
+            { url: kept, cause: { type: "not_media" }, kept: true },
+            { url: gone, cause: { type: "unreachable", net: { kind: "status", status: 404, url: gone } } },
+          ],
+        }),
+      }),
+    );
+    const rows = await within(panel).findAllByTestId("download-missing-row");
+    expect(rows[0]).toHaveTextContent("pas un média (playlist, MPD ou page d’erreur) ; le fichier déjà dans la copie est gardé");
+    expect(rows[1]).not.toHaveTextContent("gardé");
+    expect(panel).toHaveTextContent("2 ressources absentes ou abîmées, non reçues");
+    expect(panel).not.toHaveTextContent("que la copie garde absentes");
+  });
+
   test("start sends back the announced folder; the panel tells the folder really used, and foreign files", async () => {
     covers("COPY.PATH.01", "COPY.SAFE.01");
     const url = "https://demo-host/v/index.m3u8";

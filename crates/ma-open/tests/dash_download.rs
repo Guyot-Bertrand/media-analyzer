@@ -518,6 +518,16 @@ fn a_dependent_layer_brings_its_base() {
     let why: Vec<_> = p.missing.iter().map(|m| &m.reason).collect();
     assert!(why.contains(&&MissingReason::Uncopiable), "{why:?}");
     assert!(p.items.is_empty(), "{}", p.items.len());
+    // Rien n'est copié : le MPD reste entier, sans nommer un fichier qui n'existera pas.
+    let out = e.copy(&p);
+    assert!(received(&out.folder).is_empty());
+    let text = std::fs::read_to_string(&out.manifest).unwrap();
+    for u in ma_dash::mpd_uris(&text).unwrap() {
+        let v = ma_dash::uri_value(&text[u.range.clone()], u.attr.is_some()).unwrap();
+        let away = v.starts_with("http://") || v.starts_with(REFUSED_URI);
+        assert!(away || v == "./", "{v}\n{text}");
+    }
+    assert!(text.contains(REFUSED_URI), "{text}");
 }
 
 /// MPD à BOM, indenté, copié en partie : le MPD réécrit se lit et ne cite que la copie.

@@ -131,7 +131,8 @@ fn copied_mp4_is_local() {
     }
 }
 
-/// Aucun export ne remplace un fichier de la copie ouverte : manifeste réécrit, original, segment, table.
+/// Aucun export ne remplace un fichier de la copie ouverte : manifeste réécrit, original, segment, table,
+/// verrou.
 #[covers("DIAG.EXPORT.01", "COPY.OPEN.01")]
 #[test]
 fn no_export_replaces_a_file_of_the_open_copy() {
@@ -140,7 +141,8 @@ fn no_export_replaces_a_file_of_the_open_copy() {
     let made = copies::hls(&fx, &[0], |p| server.url(p));
     let t = engine();
     let s = variant(&t, &made.done());
-    let mut names = vec!["correspondance.txt".to_owned()];
+    std::fs::write(made.root.join(".verrou"), b"journal").unwrap();
+    let mut names = vec!["correspondance.txt".to_owned(), ".verrou".to_owned()];
     for m in &made.table.head.manifests {
         names.extend([m.local.as_str().to_owned(), m.original.as_str().to_owned()]);
     }

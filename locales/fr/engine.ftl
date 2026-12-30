@@ -712,7 +712,7 @@ net-not-copied = { $why ->
     [uncopiable] Pas dans la copie locale, sa Representation ne peut pas être copiée : { $url }
    *[unlisted] Pas dans la copie locale : { $url }
 }. Rien n'a été demandé au serveur.
-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
+net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Relancez la même copie pour la réparer.
 net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
 
 # Téléchargement d'une ressource (ma-engine, NET.DL.01)
@@ -1248,7 +1248,7 @@ vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
 }.{ $advice ->
     [server] {" "}Relancez le contrôle quand le serveur répond de nouveau.
     [complete] {" "}Complétez la copie, puis relancez le contrôle.
-    [remake] {" "}Refaites la copie, puis relancez le contrôle.
+    [remake] {" "}Relancez la même copie pour la réparer, puis relancez le contrôle.
    *[none] {""}
 }
 vid-order-aud = { $reason ->

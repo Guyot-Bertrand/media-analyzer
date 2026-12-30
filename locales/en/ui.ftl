@@ -1842,7 +1842,7 @@ err-net-not-copied-not-media = Not in the local copy, the server gave a manifest
 err-net-not-copied-unreadable = Not in the local copy, the playlist received is unreadable: { $url }.
 err-net-not-copied-place = Not in the local copy, its file could not be written: { $url }.
 err-net-not-copied-uncopiable = Not in the local copy, its Representation cannot be copied: { $url }.
-err-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
+err-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Start the same copy again to repair it.
 
 ## Segments and Variants tabs (UI.SEG.TAB.01)
 
@@ -2768,13 +2768,18 @@ download-repaired = { $n ->
    *[other] { $count } damaged files of the copy replaced: they had changed since the copy.
 }
 download-unverified = { $n ->
-    [one] { $count } file from a previous copy kept unchecked: the server did not give its size.
-   *[other] { $count } files from a previous copy kept unchecked: the server did not give their size.
+    [one] { $count } file from a previous copy kept unchecked: the server’s responses do not tell whether it is up to date.
+   *[other] { $count } files from a previous copy kept unchecked: the server’s responses do not tell whether they are up to date.
 }
 download-missing = { $count ->
     [one] { $count } missing resource, kept missing in the copy:
    *[other] { $count } missing resources, kept missing in the copy:
 }
+download-missing-or-damaged = { $count ->
+    [one] { $count } missing or damaged resource, not received:
+   *[other] { $count } missing or damaged resources, not received:
+}
+download-missing-kept = { $cause }; the file already in the copy is kept, start the same copy again to retry
 download-missing-more = { $n ->
     [one] and { $count } other
    *[other] and { $count } others
@@ -2783,9 +2788,10 @@ download-missing-list = Resources missing from the copy
 download-missing-refused = Refused or unresolvable URI: { $uri }
 download-cause-refused = refused (local file, outside the server, too long or unresolvable)
 download-cause-unreachable = unreachable
+download-cause-protocol = invalid or incomplete server response
 download-cause-status = HTTP status { $status }
 download-cause-too-large = too large (over { $limit })
-download-cause-not-media = not media (playlist or MPD)
+download-cause-not-media = not media (playlist, MPD or error page)
 download-cause-name-collision = local name already taken by another resource
 download-cause-unwritable = could not be written
 download-cause-link = not written: “{ $path }” is a symbolic link { $outside ->
@@ -3325,14 +3331,14 @@ sheet-why-start-lost = start of a picture lost
 sheet-why-start-lost-long = Pictures of the sequence have lost their start: they are neither read nor judged, and parameters may have been lost with them.
 sheet-why-capture-start = first picture cut by the start of the capture
 sheet-why-capture-start-long = The capture starts in the middle of the first picture, which is not judged. This is normal, and does not affect the verdict.
-sheet-why-before-pmt = start of a picture before the PMT
-sheet-why-before-pmt-long = The start of the first picture is before the table (PMT) that declares the video, and was not read: this picture is not judged, and parameters placed before this table may be missing.
+sheet-why-before-pmt = start of the video before the PMT
+sheet-why-before-pmt-long = The video starts before the table (PMT) that declares it, and what comes before this table was not read: a picture cut by it is not judged, and parameters placed before it may be missing.
 sheet-why-near-pmt = first picture started before the PMT
 sheet-why-near-pmt-long = The start of the first picture is before the table (PMT) that declares the video: it is not judged. This table arrives less than 0.5 s after the start of the capture: this is normal, and does not affect the verdict.
 sheet-why-before-access = pictures before the first access point
 sheet-why-before-access-long = Pictures before the first access point refer to parameters (SPS, PPS) that were not received: they are not judged. This is normal for a capture taken while on air, and does not affect the verdict.
 sheet-why-segment-unreachable = unreachable segment
-sheet-why-segment-unreachable-long = A remote segment could not be read.
+sheet-why-segment-unreachable-long = A segment could not be read.
 sheet-why-encrypted = encrypted video
 sheet-why-encrypted-long = The video is encrypted: its content cannot be checked.
 sheet-why-profile-unjudged = profile not covered

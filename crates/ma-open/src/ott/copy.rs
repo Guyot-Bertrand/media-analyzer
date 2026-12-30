@@ -318,8 +318,8 @@ pub struct CopyOutcome {
     pub online: u32,
     /// Fichiers d'une copie précédente repris : leur taille avait changé sur le serveur.
     pub replaced: u32,
-    /// Fichiers d'une copie précédente gardés sans que le serveur ait donné leur taille : rien ne dit
-    /// qu'ils sont encore ceux du serveur.
+    /// Fichiers d'une copie précédente que les réponses du serveur n'ont pas permis de juger (pas de taille,
+    /// pas de réponse, erreur, taille contredite par le corps) : rien ne dit qu'ils sont encore les siens.
     pub unverified: u32,
     /// Fichiers de la copie abîmés depuis (leur taille n'était plus celle de la table, ou un manifeste
     /// n'avait plus son contenu), remplacés.
@@ -339,7 +339,8 @@ pub enum MissingReason {
     Unreachable(NetErrorKind),
     /// Ressource au-delà du plafond d'un segment (`limit` octets).
     TooLarge { limit: u64 },
-    /// Corps d'un segment ou d'un init qui est une playlist ou un MPD.
+    /// Corps d'un segment ou d'un init qui est une playlist ou un MPD ; ou, à la place d'un fichier abîmé,
+    /// une page d'erreur, un corps vide ou du texte.
     NotMedia,
     /// Le modèle réécrit désignerait par ce nom une autre ressource : sa Representation n'est pas
     /// copiée.
@@ -360,11 +361,13 @@ pub enum MissingReason {
     Unreadable,
 }
 
-/// Ressource absente de la copie et sa raison.
+/// Ressource absente de la copie, ou pas reçue, et sa raison.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Missing {
     pub url: Url,
     pub reason: MissingReason,
+    /// Son fichier, abîmé ou que le système refuse de lire, est toujours dans la copie.
+    pub kept: bool,
 }
 
 impl std::fmt::Debug for Missing {
@@ -372,6 +375,7 @@ impl std::fmt::Debug for Missing {
         f.debug_struct("Missing")
             .field("url", &ma_core::mask_userinfo(self.url.as_str()))
             .field("reason", &self.reason)
+            .field("kept", &self.kept)
             .finish()
     }
 }
@@ -387,11 +391,20 @@ struct MissingList {
 
 impl MissingList {
     fn push(&mut self, url: Url, reason: MissingReason) {
+        self.add(url, reason, false);
+    }
+
+    /// Pas reçue, mais son fichier reste ([`Missing::kept`]).
+    fn kept(&mut self, url: Url, reason: MissingReason) {
+        self.add(url, reason, true);
+    }
+
+    fn add(&mut self, url: Url, reason: MissingReason, kept: bool) {
         if !self.seen.insert(fnv1a(url.as_str())) {
             return;
         }
         if self.list.len() < MAX_MISSING_LISTED {
-            self.list.push(Missing { url, reason });
+            self.list.push(Missing { url, reason, kept });
         } else {
             self.more = self.more.saturating_add(1);
         }

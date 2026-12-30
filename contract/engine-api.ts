@@ -4317,8 +4317,8 @@ online?: number | null,
  */
 replaced?: number | null,
 /**
- * Copie finie, relancée sur une précédente : fichiers gardés sans que le serveur ait donné
- * leur taille (rien ne dit qu'ils sont encore ceux du serveur) ; `null` pour une ressource
+ * Copie finie, relancée sur une précédente : fichiers que les réponses du serveur n'ont pas permis de
+ * juger (rien ne dit qu'ils sont encore les siens) ; `null` pour une ressource
  * seule. Ajout de M8d (Tâche 19).
  */
 unverified?: number | null,
@@ -4418,7 +4418,12 @@ export type MissingResource = {
 /**
  * URL entière (identifiants compris, décision du porteur du 2026-12-22).
  */
-url: string, cause: MissingCause, };
+url: string, cause: MissingCause,
+/**
+ * Vrai : pas reçue, mais son fichier, abîmé ou illisible pour l'instant, est gardé dans la copie. Ajout
+ * de M8g.
+ */
+kept?: boolean | null, };
 
 /**
  * Raison d'une ressource absente d'une copie.
