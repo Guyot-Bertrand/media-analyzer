@@ -895,6 +895,10 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - `a_lost_packet_adds_no_picture` admet moins d'images pour n'importe quel paquet de PAT ou de PMT : que seules la première PAT et la première PMT en coûtent (`docs/25-mesures-m8f-bis.md`, §2) vient du relevé, pas d'un essai.
 - **Notes de version** : le brouillon (`docs/25-mesures-m8f-bis.md`, §4, « Exporter un diagnostic ») ne dit pas que les en-têtes de paquets ne valent que pour le TS.
 
+## Étape M8g, copie locale à noms sûrs
+
+Dernière étape de M8, en cours sur `feat/m8g`. Conception et plan : `docs/superpowers/specs/2026-12-28-m8g-copie-noms-surs-design.md` et `docs/superpowers/plans/2026-12-29-m8g-copie-noms-surs.md` (recalé le 2026-12-30 sur b4644e3f ; deux questions au porteur en fin de plan). Exigences : `requirements/m8/copie-noms-surs.yaml`. Points réglés par cette étape : « Reports de M8d », « Réglé par M8g ».
+
 ## Version complète de M8, à la fin de M8g
 
 Décision du porteur : la version complète de M8 (**0.10.0** proposée) sort à la fin de **M8g**, pas de M8f. M8e (4ccc8386) et M8f (7b1e0ce9) sont fusionnés en local, sans poussée ni version ; M8f-bis aussi, avec l'accord du porteur. Étapes reprises de l'ancienne Tâche 19 du plan M8f, à mettre en dernière tâche du plan M8g :
