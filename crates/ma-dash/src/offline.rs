@@ -84,6 +84,8 @@ pub fn offline_mpd<S: std::hash::BuildHasher>(
     cancel: &AtomicBool,
 ) -> Option<Result<OfflineMpd, DashError>> {
     let stop = &mut || cancel.load(Ordering::Relaxed);
+    // Les positions du lecteur XML ne comptent pas le BOM.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let probe = Url::parse(PROBE).ok()?;
     let model = match parse_str_cancellable(text, &probe, stop)? {
         Ok((model, _)) => model,

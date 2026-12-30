@@ -199,6 +199,72 @@ fn a_protection_keeps_its_source() {
     assert_eq!(out.matches("<cenc:pssh>").count(), 1);
 }
 
+/// Citation écrite sur plusieurs lignes, MPD à BOM : la source y passe, et aucune ligne ne se décale.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn a_moved_protection_keeps_the_lines() {
+    let r = |id: &str| own(id, "duration=\"2\"", "");
+    for (tag, end) in [
+        (
+            "<ContentProtection\n  schemeIdUri=\"urn:x\"\n  ref=\"k\"\n",
+            "/>",
+        ),
+        (
+            "<ContentProtection\n ref=\"k\"\n schemeIdUri=\"urn:x\"\n",
+            ">\n</ContentProtection\n>",
+        ),
+    ] {
+        let text = format!(
+            "\u{feff}<?xml version=\"1.0\"?>\n{}",
+            fixed(&format!(
+                "\n <Period>\n  <AdaptationSet id=\"1\">\n   <ContentProtection\n schemeIdUri=\"urn:x\"\n refId=\"k\">\n<x:pssh xmlns:x=\"urn:c\">AA\nBB</x:pssh></ContentProtection>\n   {}\n  </AdaptationSet>\n  <AdaptationSet id=\"2\">\n   {tag}{end}\n   {}\n  </AdaptationSet>\n </Period>\n",
+                r("a"),
+                r("b")
+            ))
+        );
+        // Texte à BOM donné tel quel, puis resérialisé d'abord.
+        let direct = offline_mpd(
+            &text,
+            &HashSet::from([rep(0, 1, 0)]),
+            at(0),
+            &AtomicBool::new(false),
+        );
+        for out in [
+            direct.unwrap().unwrap().text,
+            offline(&text, &[rep(0, 1, 0)], 0).text,
+        ] {
+            assert!(
+                out.contains("AA BB") && out.contains("refId=\"k\""),
+                "{out}"
+            );
+            assert!(!out.contains(" ref="), "{out}");
+            let line = |t: &str| t.lines().position(|l| l.contains("id=\"b\"")).unwrap();
+            assert_eq!(line(&out), line(&text), "{out}");
+            assert_eq!(model(&out).periods[0].adaptation_sets.len(), 1);
+        }
+    }
+}
+
+/// Espaces de noms démesurés, répétés par des milliers de citations : pas retenus, la citation reste.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn huge_namespaces_are_not_kept() {
+    let huge = "u".repeat(1 << 20);
+    let cites = "<ContentProtection schemeIdUri=\"urn:x\" ref=\"k\"/>";
+    let near =
+        format!("<ContentProtection xmlns:q=\"urn:q\" schemeIdUri=\"urn:x\" ref=\"k\"/>{cites}");
+    let r = |id: &str| own(id, "duration=\"2\"", "");
+    let text = fixed(&format!(
+        "<Period xmlns:p=\"{huge}\"><AdaptationSet><ContentProtection schemeIdUri=\"urn:x\" refId=\"k\"><p:pssh/></ContentProtection>{}</AdaptationSet><AdaptationSet>{}{}</AdaptationSet></Period>",
+        r("a"),
+        near.repeat(5_000),
+        r("b")
+    ));
+    let out = offline(&text, &[rep(0, 1, 0)], 0).text;
+    assert_eq!(out.matches(cites).count(), 5_000);
+    assert!(!out.contains("p:pssh"));
+}
+
 /// Source d'une autre Period, retirée : placée une fois. Préfixe qui désigne un autre espace de noms chez
 /// qui cite : la citation reste telle quelle, jamais un contenu lu de travers.
 #[test]

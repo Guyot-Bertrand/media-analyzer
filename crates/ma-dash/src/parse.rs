@@ -163,6 +163,8 @@ fn read(
     text: &str,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Option<(Mpd, Vec<Finding>)>, DashError> {
+    // Les positions du lecteur XML ne comptent pas le BOM.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if u64::try_from(text.len()).unwrap_or(u64::MAX) > 2 * MAX_MPD_BYTES {
         return Err(DashError::TooLarge {
             limit: "MAX_MPD_BYTES",

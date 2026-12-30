@@ -520,6 +520,24 @@ fn a_dependent_layer_brings_its_base() {
     assert!(p.items.is_empty(), "{}", p.items.len());
 }
 
+/// MPD à BOM, indenté, copié en partie : le MPD réécrit se lit et ne cite que la copie.
+#[covers("NET.DL.03", "COPY.PLAY.01")]
+#[test]
+fn a_partial_copy_of_a_marked_mpd_opens() {
+    let e = env("dash_template_number", vec![]);
+    let marked = [&b"\xef\xbb\xbf"[..], &e.served()].concat();
+    std::fs::write(&e.fx.mpd, marked).unwrap();
+    let out = e.copy(&e.plan(&only(vec![rep(0, 1)])));
+    assert!(out.missing.is_empty());
+    let text = std::fs::read_to_string(&out.manifest).unwrap();
+    let base = ma_dash::Url::parse("http://h.test/m.mpd").unwrap();
+    let (m, _) = ma_dash::parse_str(&text, &base).unwrap();
+    let sets = &m.periods[0].adaptation_sets;
+    assert_eq!((sets.len(), sets[0].representations.len()), (1, 1));
+    assert_eq!(sets[0].representations[0].id.as_deref(), Some("1"));
+    open(&out.manifest);
+}
+
 /// Modèle partagé (Ruling 57) : la Representation non copiée donne un seul message d'information ;
 /// un fichier manquant d'une Representation copiée reste une erreur.
 #[covers("NET.DL.03")]

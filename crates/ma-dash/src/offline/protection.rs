@@ -15,9 +15,12 @@ use super::{CANCEL_EVERY, escaped, value};
 use crate::MAX_MPD_BYTES;
 use crate::parse::{Ns, ns_kind};
 
-/// Déclarations d'espaces de noms retenues au plus, en tout ; au-delà, un élément n'est ni source ni
-/// citation.
-const MAX_BINDINGS: usize = 1 << 18;
+/// Octets d'espaces de noms en vigueur retenus au plus, pour un élément puis en tout ; au-delà, il n'est
+/// ni source ni citation. Une déclaration longue vaudrait sinon pour chacun de ceux qu'elle contient.
+const MAX_SCOPE_BYTES: usize = 16 << 10;
+const MAX_KEPT_BYTES: usize = 16 << 20;
+/// Coût d'une déclaration, en plus de son texte.
+const BINDING_BYTES: usize = 64;
 
 /// Espaces de noms en vigueur : (préfixe, adresse) ; vide : celui par défaut.
 type Bindings = Rc<Vec<(String, String)>>;
@@ -89,20 +92,31 @@ fn protections(text: &str, cancelled: &mut dyn FnMut() -> bool) -> Option<Vec<Pr
             let one = protection(&e, start..place(reader.buffer_position()));
             let one = one.and_then(|mut one| {
                 one.period = periods.checked_sub(1).filter(|_| depth > 1);
-                let all = reader.resolver().bindings();
-                let all = all.map(|(p, n)| {
+                let all = reader.resolver().bindings().map(|(p, n)| {
                     let p: &str = match p {
                         PrefixDeclaration::Default => "",
                         PrefixDeclaration::Named(p) => p,
                     };
-                    (p.to_owned(), n.into_inner().to_owned())
+                    (p, n.into_inner())
                 });
-                let all: Vec<_> = all.collect();
-                if *last != all {
-                    stored += all.len();
-                    if stored > MAX_BINDINGS {
+                // Jugé avant toute copie.
+                let mut bytes = 0;
+                let mut same = 0;
+                for (i, (p, n)) in all.clone().enumerate() {
+                    bytes += BINDING_BYTES + p.len() + n.len();
+                    if bytes > MAX_SCOPE_BYTES {
                         return None;
                     }
+                    let known = last.get(i).is_some_and(|(q, m)| q == p && m == n);
+                    same += usize::from(known);
+                }
+                let count = all.clone().count();
+                if same != count || last.len() != count {
+                    stored += bytes;
+                    if stored > MAX_KEPT_BYTES {
+                        return None;
+                    }
+                    let all = all.map(|(p, n)| (p.to_owned(), n.to_owned())).collect();
                     last = Rc::new(all);
                 }
                 one.bindings = Rc::clone(&last);
@@ -178,7 +192,7 @@ impl<'a> Sources<'a> {
 
 /// `out`, écrit depuis `text` sans les Period `lost`, où une citation dont la source est partie en reçoit
 /// le contenu. Une citation déjà pendante, ou dont les espaces de noms contredisent ceux de la source,
-/// reste telle quelle. Aucun saut de ligne n'est ajouté. `None` : annulé.
+/// reste telle quelle. Aucune ligne ne se décale. `None` : annulé.
 pub(super) fn relinked(
     text: &str,
     out: String,
@@ -256,9 +270,17 @@ fn merged(one: &Protection, out: &str, source: &Protection, text: &str) -> Optio
     let own = one.attributes.iter().filter(|(k, _)| k != "ref");
     let more = source.attributes.iter().filter(|(k, _)| !one.has(k));
     by.extend(own.chain(more).map(|(_, raw)| raw.as_str()));
+    // Autant de lignes que dans la balise d'origine.
+    let tag = &out[one.whole.start..one.inner.start];
+    by.extend(std::iter::repeat_n('\n', tag.matches('\n').count()));
     by.push('>');
     by.push_str(&out[one.inner.clone()]);
     by.push_str(&text[source.inner.clone()].replace('\n', " "));
-    let _ = write!(by, "</{}>", one.name);
+    match &out[one.inner.end..one.whole.end] {
+        "" => {
+            let _ = write!(by, "</{}>", one.name);
+        }
+        end => by.push_str(end),
+    }
     Some(by)
 }
