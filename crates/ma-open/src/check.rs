@@ -51,7 +51,7 @@ use ma_ts::{BytePos, EsMap, MAX_AU_BYTES, SyntaxEvents, TsSources, VideoIndex};
 use crate::bmff::{BmffAuSource, BmffFile, BmffSample, START_CODE, SampleMap};
 use crate::buffers::BuffersAnalysis;
 use crate::conform::{
-    self, Carrier, Conform, Gap, Origin, Place, Read, Sets, Skipped, Unreachable,
+    self, Carrier, Conform, Early, Gap, Origin, Place, Read, Sets, Skipped, Unreachable, Unread,
 };
 use crate::es_file::{ES_TRACK, EsAuSource, read_full};
 use crate::ott::SegmentTable;
@@ -170,8 +170,9 @@ struct Entry {
     /// Une perte a touché l'entrée, ou emporté des jeux de paramètres pas encore revenus : une faute
     /// lue ici peut venir d'elle.
     suspect: bool,
-    /// Avant le premier point d'accès : les jeux de paramètres qu'elle cite peuvent être d'avant la capture.
-    early: bool,
+    /// Avant le premier point d'accès : pourquoi les jeux de paramètres qu'elle cite peuvent manquer sans que
+    /// le flux soit en faute.
+    early: Option<Unread>,
 }
 
 /// Entrée précédente d'une piste.
@@ -262,8 +263,12 @@ struct TrackPass<'a> {
     /// Une entrée illisible est la cause de `stale` ; numéro du 1er paquet lu après elle.
     unread: bool,
     resumed_at: Option<u64>,
-    /// Aucun point d'accès n'a encore été lu. Jamais dans un MP4, qui a ses jeux à part.
-    early: bool,
+    /// Les images lues sont d'avant le premier point d'accès : leurs jeux de paramètres absents ne sont pas
+    /// une faute. Jamais dans un MP4, qui a ses jeux à part ; fini aussi à la première image illisible, dont
+    /// la perte est alors la cause des absences.
+    early: Option<Unread>,
+    /// Un point d'accès a été lu.
+    access: bool,
 }
 
 impl<'a> TrackPass<'a> {
@@ -280,7 +285,17 @@ impl<'a> TrackPass<'a> {
             stale: false,
             unread: false,
             resumed_at: None,
-            early: !matches!(track.of, Carrier::Bmff(_)),
+            early: (!matches!(track.of, Carrier::Bmff(_))).then_some(Unread::Start),
+            access: false,
+        }
+    }
+}
+
+impl TrackPass<'_> {
+    /// Les jeux de paramètres absents des images à venir ne tiennent plus au début de la capture.
+    fn end_early(&mut self) {
+        if self.early.take().is_some() {
+            self.check.framer.access_from(self.check.total);
         }
     }
 }
@@ -856,6 +871,8 @@ fn feed_ts(
             p.stale = true;
             if damaged {
                 (p.unread, p.resumed_at) = (true, None);
+            } else {
+                p.early = p.early.max(p.early.map(|_| Unread::LatePmt));
             }
             p.before = Some(Before {
                 start,
@@ -885,10 +902,14 @@ fn feed_ts(
     // Une perte entre deux entrées n'endommage que la 1re, alors qu'elle a pu emporter
     // les premières unités de la 2e. Une entrée que l'indexation a écartée, ou d'un PID que la PMT ne
     // déclarait plus, n'est pas dans l'index.
-    let lost = au.damaged
-        || p.before
-            .as_ref()
-            .is_some_and(|b| b.damaged || index.video_dropped_between(pid, b.start, start));
+    let lost_before = p
+        .before
+        .as_ref()
+        .is_some_and(|b| b.damaged || index.video_dropped_between(pid, b.start, start));
+    let lost = au.damaged || lost_before;
+    if lost_before {
+        p.early = p.early.map(|_| Unread::Lost);
+    }
     if lost {
         p.stale = true;
     } else if p.stale && has_sets(p.track.codec, buf) {
@@ -946,6 +967,9 @@ fn feed_es(
     // Octets que l'index n'a rattachés à aucune entrée.
     let lost = p.before.as_ref().is_some_and(|b| au.start > b.end);
     p.stale |= lost;
+    if lost {
+        p.early = p.early.map(|_| Unread::Lost);
+    }
     let entry = Entry {
         located: Located::Es { start: au.start },
         cause: None,
@@ -1030,7 +1054,7 @@ struct TrackCheck {
     /// Messages des entrées rattachées, et si l'entrée est suspecte ([`Entry::suspect`]).
     ready: Vec<(Message, bool)>,
     /// Images d'avant le premier point d'accès dont les paramètres manquent : non jugées.
-    early: Skipped,
+    early: Early,
 }
 
 impl TrackCheck {
@@ -1059,7 +1083,7 @@ impl TrackCheck {
             out: Vec::new(),
             ev: Vec::new(),
             ready: Vec::new(),
-            early: Skipped::default(),
+            early: Early::default(),
         }
     }
 
@@ -1132,17 +1156,18 @@ impl TrackCheck {
             let suspect = p.entry.suspect;
             let (idx, mut unjudged) = (p.decode_idx, None);
             for m in self.events.take_messages() {
-                if p.entry.early && ma_es::is_missing_set(m.id) {
-                    unjudged.get_or_insert(Place {
+                if let Some(why) = p.entry.early.filter(|_| ma_es::is_missing_set(m.id)) {
+                    let place = Place {
                         offset: m.offset.unwrap_or(0),
                         packet: m.packet,
-                    });
+                    };
+                    unjudged.get_or_insert((place, why));
                 } else {
                     self.ready.push((m, suspect));
                 }
             }
-            if let Some(place) = unjudged {
-                self.early.add(idx, place);
+            if let Some((place, why)) = unjudged {
+                self.early.add(idx, place, why);
             }
             self.attached = p.decode_idx + 1;
             self.next_attach += 1;
@@ -1821,13 +1846,21 @@ impl Walk<'_> {
             if let Some(codec) = target.turns(p, i) {
                 p.check.finish(i);
                 p.check.drain(p.conform.as_ref(), sink);
+                let early = std::mem::take(&mut p.check.early);
                 p.check = TrackCheck::new(t, codec);
+                p.check.early = early;
+                if p.early.is_none() {
+                    p.check.framer.access_from(0);
+                }
             }
-            if p.early && target.is_access_point(t, i) {
-                p.early = false;
-                p.check.framer.access_from(p.check.total);
+            if !p.access && target.is_access_point(t, i) {
+                p.access = true;
+                p.end_early();
             }
             let fed = target.feed(&self.reader, p, i, &mut self.buf, stopped)?;
+            if p.unread {
+                p.end_early();
+            }
             if let Some(why) = fed.start_lost {
                 if let Some(c) = &mut p.conform {
                     c.start_lost(i, (fed.place, why), &from, sink)?;
@@ -1868,9 +1901,9 @@ impl Walk<'_> {
         if let Some(c) = &mut p.conform {
             c.finish(from.place, sink)?;
         }
-        let early = p.check.early.before_access(t.of, !p.early);
-        if let Some(c) = p.conform.as_mut().filter(|_| early.is_some()) {
-            c.before_access(!p.early);
+        let early = p.check.early.message(t.of, p.access);
+        if let (Some(c), Some(why)) = (&mut p.conform, p.check.early.why(p.access)) {
+            c.before_access(why);
         }
         let skipped = p.skipped.message(t.of).into_iter();
         for m in skipped.chain(p.unreachable.message(t.of)).chain(early) {

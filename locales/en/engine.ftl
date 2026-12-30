@@ -1215,7 +1215,9 @@ vid-pass-before-access = Video check: { $count ->
     [one] { $count } picture was not judged (picture { $first }, decoding order, from 0)
    *[other] { $count } pictures were not judged (the first one: picture { $first }, decoding order, from 0)
 }. { $access ->
-    [none] Parameters (SPS, PPS) are missing, and no access point was read in the file: a longer capture that contains one will allow the video to be judged
+    [none] Parameters (SPS, PPS) are missing, and no access point was read in the file: the video cannot be judged. If the stream contains one, a longer capture will allow it to be judged
+    [late_pmt] Parameters (SPS, PPS) are missing before the first access point read: the table (PMT) that declares the video arrived late, and what comes before it was not read
+    [lost] Parameters (SPS, PPS) are missing before the first access point read: packets were lost since the start of the file, and may have carried them
    *[later] Before the first access point, parameters (SPS, PPS) are missing: this is normal for a capture taken while on air
 }.
 vid-pass-au-cut = Video check: { $count ->

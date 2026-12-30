@@ -210,13 +210,53 @@ impl Skipped {
         ];
         Some(info(&PASS_AU_SKIPPED, of, (idx, place), params))
     }
+}
 
-    /// Le même, pour des images d'avant le premier point d'accès ; `found` : la vidéo en a un.
-    pub fn before_access(&self, of: Carrier, found: bool) -> Option<Message> {
-        let (idx, place) = self.first?;
-        let access = if found { "later" } else { "none" };
+/// Pourquoi une image d'avant le premier point d'accès n'a pas ses jeux de paramètres, du plus normal au
+/// moins normal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Unread {
+    /// La capture commence après eux : bord normal.
+    #[default]
+    Start,
+    /// La PMT est venue tard : ils ont pu passer avant elle, sans être lus.
+    LatePmt,
+    /// Des paquets perdus depuis le début ont pu les emporter.
+    Lost,
+    /// Aucun point d'accès n'a été lu : rien n'est jugé.
+    NoAccess,
+}
+
+/// Images d'avant le premier point d'accès dont les jeux de paramètres manquent : non jugées.
+#[derive(Default)]
+pub(crate) struct Early {
+    images: Skipped,
+    why: Unread,
+}
+
+impl Early {
+    pub fn add(&mut self, idx: u32, place: Place, why: Unread) {
+        self.images.add(idx, place);
+        self.why = self.why.max(why);
+    }
+
+    /// La moins normale de leurs raisons ; `None` : aucune image. `found` : la vidéo a un point d'accès.
+    pub fn why(&self, found: bool) -> Option<Unread> {
+        self.images.first?;
+        Some(if found { self.why } else { Unread::NoAccess })
+    }
+
+    /// Le message qui les dit ; `None` : aucune.
+    pub fn message(&self, of: Carrier, found: bool) -> Option<Message> {
+        let (idx, place) = self.images.first?;
+        let access = match self.why(found)? {
+            Unread::Start => "later",
+            Unread::LatePmt => "late_pmt",
+            Unread::Lost => "lost",
+            Unread::NoAccess => "none",
+        };
         let params = [
-            ("count", Param::UInt(self.count)),
+            ("count", Param::UInt(self.images.count)),
             ("first", Param::UInt(idx.into())),
             ("access", Param::Text(access.into())),
         ];
@@ -472,14 +512,15 @@ impl Conform {
         }
     }
 
-    /// Des images d'avant le premier point d'accès n'ont pas été jugées ; `found` : la vidéo en a un.
-    pub fn before_access(&mut self, found: bool) {
-        let why = if found {
-            BEFORE_ACCESS
-        } else {
-            NO_ACCESS_POINT
-        };
-        self.gaps.insert(Gap::whole(why));
+    /// Des images d'avant le premier point d'accès n'ont pas été jugées, et pourquoi. Seul le bord normal est
+    /// sans effet sur le verdict.
+    pub fn before_access(&mut self, why: Unread) {
+        self.gaps.insert(Gap::whole(match why {
+            Unread::Start => BEFORE_ACCESS,
+            Unread::LatePmt => BEFORE_PMT,
+            Unread::Lost => DAMAGED,
+            Unread::NoAccess => NO_ACCESS_POINT,
+        }));
     }
 
     /// Ce qui n'a pas été jugé, une fois la piste finie ([`Self::finish`]).
