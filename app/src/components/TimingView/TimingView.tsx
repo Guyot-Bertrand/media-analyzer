@@ -2,7 +2,7 @@
 // Buffer et Défauts. La fenêtre et le défaut choisi sont dans le magasin, propres à la vidéo ; le curseur est
 // l'image courante de l'application. Les panneaux ouverts dépendent de la fenêtre tant que l'utilisateur n'a rien
 // choisi : un défaut n'est jamais enregistré comme un choix.
-import type { CurveName, EpisodeView, PictureTiming, SessionId, StructureNode, TimingSeries } from "@contract";
+import type { CurveName, EpisodeView, PictureTiming, SessionId, StructureNode, TimingReason, TimingSeries } from "@contract";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { EngineClient } from "../../api/client";
 import { asFailure } from "../../api/errors";
@@ -454,25 +454,28 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
 
 /** Estimations au plus pour situer un clic. */
 const PICK_READS = 4;
-/** Images sans instant passées au plus, de chaque côté d'une estimation. */
+/** Images perdues passées au plus, de chaque côté d'une estimation. */
 const PICK_SKIPS = 32;
 
-/** Image sans horodatage lu (perdue) : elle n'a pas d'instant à elle. */
+/** Image sans horodatage lu, perdue ou reçue sans PTS : elle n'a pas d'instant à elle. */
 const undated = (p: PictureTiming | null): boolean => p !== null && p.at === undefined && p.dts === null;
+const LOST: readonly (TimingReason | null)[] = ["start_lost", "capture_start", "before_pmt"];
+/** Image perdue, sans horodatage lu. */
+const lostUndated = (p: PictureTiming | null): boolean => undated(p) && LOST.includes(p?.margin_reason ?? null);
 
 /**
  * Image la plus proche de l'instant `t` : les tranches en donnent une à quelques images près, l'instant exact de
- * celle-ci la corrige. Sans lui (analyse en cours), la première estimation. Une image perdue n'a pas d'instant à
- * elle : la plus proche d'un côté ou de l'autre la remplace, dont l'instant est lu.
+ * celle-ci la corrige. Sans lui (analyse en cours), la première estimation. Une image perdue est remplacée par la plus
+ * proche qui soit reçue, d'un côté ou de l'autre ; une image reçue sans horodatage est gardée.
  */
 async function nearest(client: EngineClient, of: { session: SessionId; video: number }, knots: readonly Knot[], t: number, guess: number): Promise<number> {
   const read = (idx: number): Promise<PictureTiming | null> => client.query("timing_picture", { ...of, decode_idx: idx }).catch(() => null);
-  /** Image datée la plus proche de `idx` ; `null` : aucune à portée. */
+  /** Image reçue la plus proche de `idx` ; `null` : aucune à portée. */
   const beside = async (idx: number): Promise<{ idx: number; read: PictureTiming } | null> => {
     let sides = [1, -1];
     for (let d = 1; d <= PICK_SKIPS && sides.length > 0; d++) {
       const found = await Promise.all(sides.map(async (side) => ({ side, idx: idx + side * d, read: idx + side * d < 0 ? null : await read(idx + side * d) })));
-      for (const f of found) if (f.read !== null && !undated(f.read)) return { idx: f.idx, read: f.read };
+      for (const f of found) if (f.read !== null && !lostUndated(f.read)) return { idx: f.idx, read: f.read };
       // Bout de la vidéo : ce côté est fini.
       sides = found.filter((f) => f.read !== null).map((f) => f.side);
     }
@@ -483,12 +486,14 @@ async function nearest(client: EngineClient, of: { session: SessionId; video: nu
   for (let next = guess; seen.size < PICK_READS && !seen.has(next); ) {
     seen.add(next);
     let own = { idx: next, read: await read(next) };
-    if (undated(own.read)) {
+    if (lostUndated(own.read)) {
       const near = await beside(next);
       // Trop d'images perdues autour : l'estimation, déjà corrigée s'il y a lieu, reste la plus proche connue.
       if (near === null) return next;
       own = near;
     }
+    // Reçue, mais sans instant pour corriger l'estimation : celle-ci tient.
+    if (undated(own.read)) return own.idx;
     const period = periodAt(knots, own.idx);
     if (own.read?.at === undefined || period === null) {
       if (best.off === Infinity) best.idx = own.idx;
