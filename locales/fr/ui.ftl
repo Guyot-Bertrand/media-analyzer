@@ -2721,8 +2721,8 @@ download-finished = { $n ->
    *[other] Copie terminée : { $count } fichiers, { $bytes }. Le manifeste local s’ouvre.
 }
 download-online = { $n ->
-    [one] { $count } Representation de la copie est lue en ligne : la copie n'est pas entièrement hors ligne.
-   *[other] { $count } Representations de la copie sont lues en ligne : la copie n'est pas entièrement hors ligne.
+    [one] { $count } Representation de la copie est lue en ligne : la copie n’est pas entièrement hors ligne.
+   *[other] { $count } Representations de la copie sont lues en ligne : la copie n’est pas entièrement hors ligne.
 }
 download-replaced = { $n ->
     [one] { $count } fichier d’une copie précédente remplacé : sa taille a changé sur le serveur.
@@ -2760,15 +2760,15 @@ download-cause-mount = non écrit : « { $path } » est un autre disque, mont
 download-close = Fermer
 download-close-tip = Fermer (Échap) ; la copie reste ouverte
 download-folder = Dossier de la copie :
-download-foreign = Fichiers trouvés dans le dossier de la copie sans en faire partie ; ils n'ont pas été touchés :
+download-foreign = Fichiers trouvés dans le dossier de la copie sans en faire partie ; ils n’ont pas été touchés :
 hls-copy-title = Copie locale HLS
 hls-copy-dest-workspace = Destination : espace de travail
 hls-copy-dest-downloads = Destination : dossier Téléchargements
 copy-folder-new = Un dossier sera créé pour cette copie dans la destination choisie ; il recevra tous les fichiers :
 copy-folder-resumed = Une copie de cette adresse existe déjà ; elle sera complétée dans son dossier :
 copy-resumed-space = L’estimation ({ $estimate }) vaut pour tout le choix et dépasse la place libre ({ $free }) ; ce qui est déjà copié n’est pas recopié, ce qui manque à cette copie est complété. La place est vérifiée au lancement.
-copy-risk-ampersand = Le chemin contient « & » : FFmpeg, et les lecteurs qui l'emploient, peuvent lire un dossier voisin au lieu de cette copie. La copie reste possible.
-copy-risk-dollars = Le chemin contient « $$ » : FFmpeg, et les lecteurs qui l'emploient, peuvent lire un dossier voisin au lieu de cette copie. La copie reste possible.
+copy-risk-ampersand = Le chemin contient « & » : FFmpeg, et les lecteurs qui l’emploient, peuvent lire un dossier voisin au lieu de cette copie. La copie reste possible.
+copy-risk-dollars = Le chemin contient « $$ » : FFmpeg, et les lecteurs qui l’emploient, peuvent lire un dossier voisin au lieu de cette copie. La copie reste possible.
 hls-copy-pending = Lecture du maître et des playlists… (jusqu’à une minute)
 hls-copy-variants = Variantes
 hls-copy-all = Toutes les variantes

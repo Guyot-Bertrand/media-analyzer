@@ -19,7 +19,7 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useClient } from "../../store/context";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { CopyFolderNote } from "../HlsCopyDialog/CopyFolderNote";
-import { localDate, useCopyEstimate, useCopyList } from "../HlsCopyDialog/useCopyEstimate";
+import { announcedFolder, localDate, useCopyEstimate, useCopyList } from "../HlsCopyDialog/useCopyEstimate";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "../ErrorDialog/ErrorDialog.css";
@@ -102,12 +102,12 @@ export function DashCopyDialog({
   const listed = reps.filter(isListed);
   const choice = choiceOf(listed, checked, options);
   const none = list.status === "ready" && checked.size === 0 && !options.audio && !options.text && !options.images;
-  const estimate = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
+  const { estimate, last } = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
 
   const plan = estimate.status === "ready" ? estimate.view : null;
   const unknown = plan !== null && plan.estimate_bytes === 0;
   // Dossier annoncé avec la liste, puis pour le choix courant : dit avant que « Télécharger » soit actif.
-  const folder = plan?.folder ?? (list.status === "ready" ? list.view.folder : null) ?? null;
+  const folder = announcedFolder(list, last);
   // L'estimation vaut pour tout le choix : une copie complétée n'écrit que ce qui lui manque, et le moteur
   // juge de la place au lancement.
   const over = plan !== null && !unknown && plan.estimate_bytes > plan.free_bytes;

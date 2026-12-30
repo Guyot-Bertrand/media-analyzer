@@ -156,7 +156,7 @@ describe("DASH copy dialog", () => {
     const folder: CopyFolder = { ...FOLDER, path: "/home/demo/A & B/cdn.lab-2026-12-30", risks: ["ampersand"] };
     const { dialog, onStart } = renderDialog(engine(1e12, { folder }));
     const risk = await within(dialog).findByTestId("copy-risk-ampersand");
-    expect(risk).toHaveTextContent("Le chemin contient « & » : FFmpeg, et les lecteurs qui l'emploient, peuvent lire un dossier voisin");
+    expect(risk).toHaveTextContent("Le chemin contient « & » : FFmpeg, et les lecteurs qui l’emploient, peuvent lire un dossier voisin");
     expect(risk).toHaveTextContent("La copie reste possible.");
     expect(within(dialog).queryByTestId("copy-risk-dollars")).toBeNull();
     expect(within(dialog).getByTestId("copy-path").textContent).toBe(folder.path);
@@ -165,6 +165,16 @@ describe("DASH copy dialog", () => {
     expect(within(dialog).queryByTestId("dash-copy-reason")).toBeNull();
     fireEvent.click(start);
     expect(onStart).toHaveBeenCalledWith({ reps: null, audio: true, text: true, images: false }, false, FOLDER.name);
+  });
+
+  test("a failed estimate hides the folder", async () => {
+    covers("COPY.PATH.01");
+    const refusal: ApiError = { type: "download", message: { id: "download-location-refused", params: [] } };
+    const view: DashCopyPlanView = { reps: REPS, estimate_bytes: 1, free_bytes: 1e12, live: false, mpd_rewritten: true, xlinks: 0, online: 0, folder: { ...FOLDER, resumed: true } };
+    const { dialog } = renderDialog(new FakeTransport().on("download_plan_dash", (r: DownloadDashPlanRequest) => (r.choice.audio ? (refusal as never) : view)));
+    expect(await within(dialog).findByTestId("copy-folder")).toHaveTextContent("elle sera complétée");
+    expect(await within(dialog).findByTestId("dash-copy-reason")).toHaveTextContent("Copie impossible");
+    expect(within(dialog).queryByTestId("copy-folder")).toBeNull();
   });
 
   test("a resumed copy is completed even if the whole choice would not fit", async () => {

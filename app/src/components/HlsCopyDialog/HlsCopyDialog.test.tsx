@@ -196,6 +196,39 @@ describe("HLS copy dialog", () => {
     expect(onStart).toHaveBeenCalledWith({ variants: null, audio: true, iframe: false }, false, FOLDER.name);
   });
 
+  test("a failed estimate hides the folder, and an estimate in flight keeps the last one", async () => {
+    covers("COPY.PATH.01");
+    // Liste : copie neuve ; toutes les variantes : la copie existante, complétée ; la 2e seule : refus.
+    const resumed: CopyFolder = { ...FOLDER, path: `${FOLDER.path}-2`, name: `${FOLDER.name}-2`, resumed: true };
+    const refusal = { type: "download" as const, message: { id: "download-location-refused", params: [] } };
+    const waiting: ((v: HlsCopyPlanView) => void)[] = [];
+    const view = (folder: CopyFolder): HlsCopyPlanView => ({ variants: VARIANTS, estimate_bytes: 1, free_bytes: 1e12, live: false, master_rewritten: true, folder });
+    const transport = new FakeTransport().on("download_plan", (r: DownloadPlanRequest) => {
+      if (r.choice.variants === null) return view(resumed);
+      if (r.choice.variants.length === 0) return view(FOLDER);
+      if (r.choice.variants[0] === 1) return refusal as never;
+      return new Promise<HlsCopyPlanView>((resolve) => waiting.push(resolve));
+    });
+    renderDialog(transport);
+    const dialog = screen.getByTestId("hls-copy-dialog");
+    const box = async (n: number): Promise<HTMLElement> => within((await within(dialog).findAllByTestId("hls-copy-variant"))[n] as HTMLElement).getByRole("checkbox");
+    await waitFor(() => expect(within(dialog).getByTestId("copy-folder")).toHaveTextContent("existe déjà"));
+    // 1re seule : en vol, le dossier du dernier plan reste.
+    fireEvent.click(await box(1));
+    await waitFor(() => expect(waiting).toHaveLength(1));
+    expect(within(dialog).getByTestId("hls-copy-estimate")).toHaveTextContent("Estimation de la taille");
+    expect(within(dialog).getByTestId("copy-path").textContent).toBe(resumed.path);
+    await act(() => {
+      waiting[0]?.(view(resumed));
+      return Promise.resolve();
+    });
+    // 2e seule : refusée, aucun dossier n'est annoncé.
+    fireEvent.click(await box(1));
+    fireEvent.click(await box(0));
+    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-reason")).toBeInTheDocument());
+    expect(within(dialog).queryByTestId("copy-folder")).toBeNull();
+  });
+
   test("estimates are debounced, one call in flight, stale answers dropped", async () => {
     covers("NET.DL.02");
     vi.useFakeTimers();

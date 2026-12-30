@@ -419,7 +419,7 @@ describe("download panel", () => {
     );
     // Rien d'autre à dire : le panneau reste pour ces fichiers.
     const foreign = await within(panel).findByTestId("download-foreign");
-    expect(foreign).toHaveTextContent("ils n'ont pas été touchés");
+    expect(foreign).toHaveTextContent("ils n’ont pas été touchés");
     expect(within(foreign).getAllByRole("listitem").map((e) => e.textContent)).toEqual(["notes.txt", "v1/x.ts"]);
     expect(foreign).toHaveTextContent("et 5 autres");
     expect(within(panel).getByTestId("copy-path").textContent).toBe(folder);

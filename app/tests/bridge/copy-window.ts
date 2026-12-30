@@ -26,6 +26,31 @@ export async function expectCopyFolder(dialog: Locator, origin: string, said: st
   return text;
 }
 
+/**
+ * Chemin trop long pour sa place (réduite ici) : le nom du dossier se coupe avant sa fin, qui reste à
+ * l'écran, et la touche Tab y mène, avec l'infobulle entière.
+ */
+export async function expectCutPath(page: Page, dialog: Locator): Promise<void> {
+  const path = dialog.getByTestId("copy-path");
+  await expect(path).not.toHaveAttribute("tabindex");
+  const text = (await path.textContent()) ?? "";
+  await path.evaluate((e) => (e.style.width = "24ch"));
+  await expect(path).toHaveAttribute("tabindex", "0");
+  const seen = await path.evaluate((e) => {
+    const box = e.getBoundingClientRect();
+    const cut = [...e.querySelectorAll(".copy-path-cut")].map((c) => c.scrollWidth > c.clientWidth && getComputedStyle(c).textOverflow === "ellipsis");
+    const end = e.lastElementChild?.lastElementChild;
+    return { cut, end: end?.textContent, inside: end !== null && end !== undefined && end.getBoundingClientRect().right <= box.right + 0.5 };
+  });
+  expect(seen).toEqual({ cut: [true, true], end: text.slice(-14), inside: true });
+  await dialog.getByTestId("hls-copy-iframe").focus();
+  await page.keyboard.press("Tab");
+  await expect(path).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText(text);
+  await path.evaluate((e) => (e.style.width = ""));
+  await expect(path).not.toHaveAttribute("tabindex");
+}
+
 /** La fenêtre tient dans l'écran, le bouton `start` visible, dans les deux langues et les deux thèmes. */
 export async function expectWindowFits(page: Page, dialog: Locator, start: string): Promise<void> {
   const screen = page.viewportSize();

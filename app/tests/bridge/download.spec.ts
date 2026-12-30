@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
-import { expectCopyFolder, expectWindowFits } from "./copy-window";
+import { expectCopyFolder, expectCutPath, expectWindowFits } from "./copy-window";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
 import { startTestHttpServer, type TestHttpServer } from "./http-server";
 
@@ -68,6 +68,7 @@ test("hls_cmaf copied with one variant opens as a local manifest", async ({ app 
   const dialog = page.getByTestId("hls-copy-dialog");
   await expect(dialog.getByTestId("hls-copy-variant")).toHaveCount(2, { timeout: STEP_TIMEOUT_MS });
   const folder = await expectCopyFolder(dialog, server.origin, "Un dossier sera créé pour cette copie");
+  await expectCutPath(page, dialog);
   // Une variante : la 2e décochée.
   await dialog.getByTestId("hls-copy-variant").nth(1).getByRole("checkbox").uncheck();
   const start = dialog.getByTestId("hls-copy-start");

@@ -21,7 +21,7 @@ import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { CopyFolderNote } from "./CopyFolderNote";
-import { localDate, useCopyEstimate, useCopyList } from "./useCopyEstimate";
+import { announcedFolder, localDate, useCopyEstimate, useCopyList } from "./useCopyEstimate";
 import "../ErrorDialog/ErrorDialog.css";
 import "../OpenUrlDialog/OpenUrlDialog.css";
 import "./HlsCopyDialog.css";
@@ -81,12 +81,12 @@ export function HlsCopyDialog({
   const variants = list.status === "ready" ? list.view.variants : [];
   const choice = choiceOf(variants, checked, audio, iframe);
   const none = list.status === "ready" && choice.variants !== null && choice.variants.length === 0;
-  const estimate = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
+  const { estimate, last } = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
 
   const plan = estimate.status === "ready" ? estimate.view : null;
   const unknown = plan !== null && plan.estimate_bytes === 0;
   // Dossier annoncé avec la liste, puis pour le choix courant : dit avant que « Télécharger » soit actif.
-  const folder = plan?.folder ?? (list.status === "ready" ? list.view.folder : null) ?? null;
+  const folder = announcedFolder(list, last);
   // L'estimation vaut pour tout le choix : une copie complétée n'écrit que ce qui lui manque, et le moteur
   // juge de la place au lancement.
   const over = plan !== null && !unknown && plan.estimate_bytes > plan.free_bytes;
