@@ -1,0 +1,105 @@
+# Copie locale à noms choisis par l'application (lot M8, étape M8g)
+# Validées par le porteur le 2026-12-29. Conception approuvée le 2026-12-29 :
+# docs/superpowers/specs/2026-12-28-m8g-copie-noms-surs-design.md
+# À la réalisation, NET.DL.02 et NET.DL.03 sont mises à jour (arborescence du serveur remplacée),
+# et NET.DL.01 (balayage d'un niveau de plus).
+
+- id: COPY.NAME.01
+  title: "Noms choisis par l'application"
+  description: "Une copie HLS ou DASH ne reprend aucun nom du serveur : dossiers, fichiers et extensions sont fabriqués, dans un alphabet restreint, à la place de l'arborescence « hôte/chemin »."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Avec des noms hostiles côté serveur (« .. », « # », « ? », « & », « $$ », Unicode, noms longs, playlist et dossier homonymes), aucun n'apparaît dans un nom local et rien n'est écrit hors de la copie."
+    - "Le nom du dossier de la copie est fabriqué dans le même alphabet."
+    - "La date du nom du dossier est la date locale, donnée par l'interface."
+    - "La copie contient les manifestes réécrits, les manifestes reçus sous « origine/ », octet pour octet, et la table de correspondance."
+  levels: [unit]
+  source: "conception M8g, « Disposition » ; décision du porteur"
+  status: validated
+
+- id: COPY.TABLE.01
+  title: "Table de correspondance"
+  description: "Un fichier texte versionné et lisible relie chaque nom local à son adresse demandée et finale, avec sa taille et son état, et retient le choix, le direct, l'heure de la copie et l'empreinte des manifestes."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "États : copié, absent avec sa cause, distant."
+    - "La table est écrite, marquée « en cours », avant le premier segment."
+    - "Une table trafiquée (nom hors alphabet, chemin qui sort, lien) est refusée avec la raison et ne fait lire aucun fichier hors de la copie."
+  levels: [unit]
+  source: "conception M8g, « Table de correspondance »"
+  status: validated
+
+- id: COPY.OPEN.01
+  title: "Ouvrir une copie"
+  description: "L'application analyse les manifestes d'origine et trouve les fichiers par la table."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Pour chaque entrée HLS et DASH du corpus, la copie donne les mêmes messages et les mêmes images qu'en ligne, hors ceux qui tiennent au réseau."
+    - "La vue Manifeste montre l'original."
+    - "Une adresse absente de la table est dite « non copiée » et aucune requête ne part ; seules les entrées « distant » peuvent aller en ligne."
+    - "Une Representation DASH non choisie est dite « non copiée » à l'ouverture de la copie, sans aucune requête au serveur, comme une variante HLS."
+    - "Sans table, le manifeste s'ouvre comme un manifeste local ordinaire ; avec une table invalide, la copie est refusée avec la raison."
+  levels: [unit, ui]
+  source: "conception M8g, « Manifestes »"
+  status: validated
+
+- id: COPY.PLAY.01
+  title: "Lisible par les autres lecteurs, et confinée"
+  description: "Les manifestes réécrits pointent vers les noms locaux et se lisent avec FFmpeg seul."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "HLS : chaque URI copiée est remplacée ; les numéros de ligne ne changent pas."
+    - "DASH : BaseURL, SegmentTemplate, SegmentList et SegmentBase pointent vers des noms locaux ; un modèle qui ne se réécrit pas fidèlement est développé ou dit non copiable, avec la raison."
+    - "Les adresses volontairement distantes restent distantes et sont dites ; les URI refusées le restent ; les manifestes réécrits sont en UTF-8."
+    - "DASH : une requête qui change à chaque segment est copiée, pas laissée distante."
+    - "FFmpeg ne lit aucun fichier local hors de la copie et ne contacte que les adresses déclarées distantes."
+  levels: [unit]
+  source: "conception M8g, « Manifestes »"
+  status: validated
+
+- id: COPY.SAFE.01
+  title: "Écritures protégées"
+  description: "L'application n'écrit que dans un dossier qu'elle a créé et qui porte sa table, et toutes ses opérations y refusent les liens et toute sortie."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un lien posé par un autre programme entre le contrôle et l'écriture ne fait rien écrire, supprimer ni lire hors de la copie."
+    - "Un fichier non listé n'est jamais écrasé, déplacé ni supprimé ; il est signalé."
+    - "Sur un système sans la protection du noyau, le repli est défini et la limite dite."
+    - "Deux instances ne peuvent pas écrire la même copie."
+  levels: [unit]
+  source: "conception M8g, « Reprise, relance, direct »"
+  status: validated
+
+- id: COPY.RESUME.01
+  title: "Reprise et nouvelle copie"
+  description: "Relancer un téléchargement reprend la même copie tant que l'adresse et les manifestes n'ont pas changé."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Reprise : les fichiers complets sont sautés ; un choix élargi étend la copie sans rien renommer."
+    - "Manifestes changés, dont un direct : nouvelle copie « <nom>-2 »."
+    - "Un fichier listé dont la taille annoncée a changé est remplacé, quelle que soit la destination."
+    - "Les fichiers partiels laissés par un arrêt brutal sont retirés au lancement suivant, un niveau sous la destination, dans les seuls dossiers créés par l'application (table valide)."
+  levels: [unit]
+  source: "conception M8g, « Reprise, relance, direct »"
+  status: validated
+
+- id: COPY.PATH.01
+  title: "Dossier choisi par l'utilisateur"
+  description: "Le chemin choisi est de la responsabilité de l'utilisateur ; l'application refuse ce qui rend la copie illisible et avertit de ce qui est risqué."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "La fenêtre affiche, avant de lancer, le chemin complet du dossier qui recevra les fichiers, et dit qu'il est créé pour cette copie dans le dossier choisi."
+    - "« # » ou « ? » dans le chemin : refus avec un message d'erreur qui dit brièvement pourquoi (FFmpeg coupe le chemin, la copie serait illisible)."
+    - "« & » suivi plus loin d'un « ; », et les autres chemins déjà refusés parce que FFmpeg les lit mal : refus avec un message d'erreur."
+    - "Copie DASH avec un autre « & » ou « $$ » dans le chemin : avertissement au moment du choix, avec une courte explication ; la copie peut continuer."
+    - "Les limites d'une copie déplacée ensuite restent écrites dans INSTALL.md."
+  levels: [unit, ui]
+  source: "décisions du porteur des 2026-12-28 et 2026-12-29"
+  status: validated
