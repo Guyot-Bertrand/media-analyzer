@@ -4,14 +4,16 @@
 //! sa playlist ni son MPD (décision 3).
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ma_core::{Family, Message};
 use ma_dash::RepRef;
 use ma_hls::{Finding, MediaPlaylist, RenditionKind};
 use ma_io::NetErrorKind;
+use url::Url;
 
-use super::dash::DashModel;
+use super::dash::{DashModel, DashSegments};
 use super::{KeyInfo, SegmentTable, VariantRef};
 use crate::registry::Location;
 
@@ -257,6 +259,23 @@ impl OttManifest {
         self.dash.as_ref()
     }
 
+    /// Adresses des playlists médias, des segments et des sections d'initialisation (HLS).
+    fn hls_urls(&self) -> impl Iterator<Item = Url> + '_ {
+        let written = self.variants.iter().map(|v| Some(&v.uri));
+        let written = written.chain(self.renditions.iter().map(|r| r.uri.as_ref()));
+        let lists = written.flatten().filter_map(|u| Url::parse(u).ok());
+        let read = self
+            .variant_playlists
+            .iter()
+            .chain(&self.rendition_playlists);
+        let segments = read.flatten().flat_map(|p| &p.segments);
+        let media = segments.flat_map(|s| {
+            let init = s.map.as_ref().and_then(|m| m.uri.url().ok());
+            s.uri.url().ok().into_iter().chain(init)
+        });
+        lists.chain(media)
+    }
+
     /// Playlist média (modèle lu) de la variante ou du rendu `which` ; `None` si elle n'a pas
     /// été lue.
     #[must_use]
@@ -331,4 +350,57 @@ pub struct OttMedia {
     pub manifest: Arc<OttManifest>,
     pub variant: Option<VariantRef>,
     pub table: Option<Arc<SegmentTable>>,
+}
+
+/// Segments d'un MPD regardés au plus par [`OttMedia::any_local_file`].
+const MAX_LOCAL_FILES: u64 = super::MAX_SEGMENTS as u64;
+
+impl OttMedia {
+    /// `is` vrai d'un des fichiers locaux du contenu : manifeste, playlists médias, segments et sections
+    /// d'initialisation de toutes les variantes et de tous les rendus ; d'une copie, tout ce que sa table
+    /// cite, et elle-même. Un MPD de plus de [`MAX_LOCAL_FILES`] segments n'est regardé que jusque-là, la
+    /// variante ouverte d'abord. Rien n'est lu.
+    pub fn any_local_file(&self, is: &mut dyn FnMut(&Path) -> bool) -> bool {
+        let m = &self.manifest;
+        if let Some(copy) = &m.copy {
+            return copy.files().any(|p| is(&p));
+        }
+        let own = match &m.location {
+            Location::File(p) => is(p),
+            Location::Url(u) => local(u).is_some_and(|p| is(&p)),
+            Location::Variant { .. } => false,
+        };
+        let mut at = |u: &Url| local(u).is_some_and(|p| is(&p));
+        own || self.table.as_ref().is_some_and(|t| t.urls().any(&mut at))
+            || match &m.dash {
+                Some(dash) => dash_urls(dash).any(|u| at(&u)),
+                None => m.hls_urls().any(|u| at(&u)),
+            }
+    }
+}
+
+/// Chemin d'une adresse `file://`.
+fn local(u: &Url) -> Option<PathBuf> {
+    (u.scheme() == "file").then(|| u.to_file_path().ok())?
+}
+
+/// Adresses des inits et des segments de toutes les Representations.
+fn dash_urls(m: &DashModel) -> impl Iterator<Item = Url> + '_ {
+    // Un MPD distant ne désigne rien de local ([`DashModel::confine`]).
+    let reps = [&m.variant_reps, &m.rendition_reps, &m.other_reps];
+    let reps = reps
+        .into_iter()
+        .flatten()
+        .filter(|_| m.location.scheme() == "file");
+    let mut left = MAX_LOCAL_FILES;
+    let mut segmenter = m.segmenter();
+    reps.flat_map(move |r| {
+        let segs = m.segments_in(&mut segmenter, *r).ok();
+        let n = segs.as_ref().map_or(0, |s| s.len().min(left));
+        left -= n;
+        let whole = segs.as_ref().and_then(DashSegments::file);
+        let init = segs.as_ref().and_then(DashSegments::init).map(|i| i.0);
+        let each = (0..n).filter_map(move |k| Some(segs.as_ref()?.get(k)?.uri));
+        whole.into_iter().chain(init).chain(each)
+    })
 }

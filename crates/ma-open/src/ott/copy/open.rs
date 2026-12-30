@@ -238,6 +238,22 @@ impl LocalCopy {
         }
     }
 
+    /// Chemins de tout ce que la copie a pu écrire : table, manifestes réécrits et reçus, ressources.
+    pub(crate) fn files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        let manifests = self.head.manifests.iter();
+        let manifests = manifests.flat_map(|m| [&m.local, &m.original]);
+        let resources = self.entries.iter().filter_map(|e| match e {
+            Entry::Copied { local, .. } | Entry::Expected { local, .. } => Some(local),
+            Entry::Absent { .. }
+            | Entry::Remote { .. }
+            | Entry::Uncopiable { .. }
+            | Entry::Foreign { .. } => None,
+        });
+        let names = manifests.chain(resources).map(LocalName::as_str);
+        let names = std::iter::once(TABLE).chain(names);
+        names.map(|n| self.dir.shown().join(n))
+    }
+
     fn row(&self, u: &Url) -> Option<Row> {
         self.index.get(&key(u)).copied()
     }

@@ -25,6 +25,8 @@ use ma_engine::api::{
 };
 use ma_engine::{ExportHook, ExportPoint, TestHooks};
 use ma_testkit::corpus_file;
+use ma_testkit::dash::{DashFixture, DashSpec};
+use ma_testkit::hls::{HlsFixture, HlsSpec};
 
 /// En-tête fixe du CSV.
 const CSV_HEADER: &str = concat!(
@@ -583,6 +585,130 @@ fn no_export_replaces_the_open_file() {
             assert_eq!(end.error, Some(refused));
             let kept = std::fs::read(&hard).unwrap() == ts;
             assert!(kept, "{end:?}");
+        }
+    }
+}
+
+/// Rapport exporté sur `path`, et ce qu'il doit donner : un refus, `path` intact.
+fn assert_refused(t: &TestEngine, s: SessionId, path: &Path) {
+    let what = path.display();
+    let before = std::fs::read(path).unwrap();
+    let end = export(
+        t,
+        s,
+        request(path, ExportFormat::Csv, ReportFilter::default(), None),
+    );
+    let refused = ApiError::Io {
+        kind: IoKind::OpenedMedia,
+        net: None,
+    };
+    assert_eq!(end.error, Some(refused), "{what} : {end:?}");
+    assert!(std::fs::read(path).unwrap() == before, "{what}");
+    let dir = std::fs::read_dir(path.parent().unwrap()).unwrap();
+    let parts = dir.filter(|e| {
+        let name = e.as_ref().unwrap().file_name();
+        Path::new(&name).extension().is_some_and(|x| x == "part")
+    });
+    assert_eq!(parts.count(), 0, "{what}");
+}
+
+/// Fichier renommé depuis l'ouverture : il reste le contenu ouvert, sous son nouveau nom.
+#[ma_trace::covers("DIAG.EXPORT.01")]
+#[test]
+fn no_export_replaces_the_open_file_once_renamed() {
+    let t = engine_with_ffmpeg();
+    let file = t.files.path().join("ouvert.ts");
+    std::fs::copy(corpus_file("h264_720p_closed"), &file).unwrap();
+    let s = t.open(&file, None);
+    wait_index(&t, &t.rx);
+    let moved = t.files.path().join("deplace.ts");
+    std::fs::rename(&file, &moved).unwrap();
+    assert_refused(&t, s, &moved);
+    // L'ancien nom ne désigne plus le contenu ouvert.
+    let old = request(&file, ExportFormat::Csv, ReportFilter::default(), None);
+    assert_eq!(export(&t, s, old).state, JobState::Done);
+}
+
+/// Le contenu ouvert vient à la destination pendant l'écriture : vu juste avant le renommage.
+#[ma_trace::covers("DIAG.EXPORT.01")]
+#[test]
+fn the_destination_is_checked_again_before_it_is_replaced() {
+    let paths: Arc<Mutex<Option<(PathBuf, PathBuf)>>> = Arc::default();
+    let moving = Arc::clone(&paths);
+    let hook: ExportHook = Arc::new(move |point| {
+        if point == ExportPoint::PageWritten
+            && let Some((from, to)) = moving.lock().unwrap().take()
+        {
+            std::fs::rename(from, to).unwrap();
+        }
+    });
+    let (t, s) = synthetic_engine_with(Some(hook));
+    synthesize(&t, s, 10);
+    let file = PathBuf::from(t.session().file.expect("fichier").path);
+    let kept = std::fs::read(&file).unwrap();
+    let dest = t.files.path().join("rapport.csv");
+    *paths.lock().unwrap() = Some((file, dest.clone()));
+    let end = export(
+        &t,
+        s,
+        request(&dest, ExportFormat::Csv, ReportFilter::default(), None),
+    );
+    let refused = ApiError::Io {
+        kind: IoKind::OpenedMedia,
+        net: None,
+    };
+    assert_eq!(end.error, Some(refused), "{end:?}");
+    let intact = std::fs::read(&dest).unwrap() == kept;
+    assert!(intact);
+}
+
+/// Manifeste local : ses playlists, segments et inits, de toutes ses variantes, sont le contenu ouvert.
+#[ma_trace::covers("DIAG.EXPORT.01")]
+#[test]
+fn no_export_replaces_a_file_of_the_open_manifest() {
+    let t = engine_with_ffmpeg();
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 2, 3);
+    spec.audio_rendition = None;
+    let fx = HlsFixture::build(&spec);
+    let s = t.open(&fx.dir().join(fx.master()), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    for name in [
+        fx.master().to_owned(),
+        fx.media(0),
+        fx.media(1),
+        fx.segment(0, 2),
+        fx.segment(1, 0),
+        fx.init(1, 0),
+    ] {
+        assert_refused(&t, s, &fx.dir().join(name));
+    }
+    let free = fx.dir().join("rapport.csv");
+    std::fs::write(&free, "ancien").unwrap();
+    let end = export(
+        &t,
+        s,
+        request(&free, ExportFormat::Csv, ReportFilter::default(), None),
+    );
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+
+    let fx = DashFixture::build(&DashSpec::new("dash_template_number"));
+    let s = t.open(&fx.mpd, None);
+    while wait_state(&t.rx, SessionState::Ready, WAIT).expect("prête") != s {}
+    let mut files = Vec::new();
+    files_in(fx.dir.path(), &mut files);
+    assert!(files.len() > 4, "{files:?}");
+    for path in files {
+        assert_refused(&t, s, &path);
+    }
+}
+
+fn files_in(dir: &Path, files: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            files_in(&path, files);
+        } else {
+            files.push(path);
         }
     }
 }

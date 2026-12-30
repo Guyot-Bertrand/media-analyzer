@@ -34,7 +34,7 @@
 
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use ma_core::MsgDef;
@@ -90,8 +90,8 @@ pub(crate) enum ViewSource {
 pub(crate) struct ViewJob {
     pub media: Arc<dyn MediaFile>,
     pub file: String,
-    /// Contenu ouvert, que l'export ne remplace pas.
-    pub opened: PathBuf,
+    /// Son contenu ouvert, que l'export ne remplace pas.
+    pub session: Arc<crate::session::Session>,
     pub export: ViewExport,
     pub locale: Locale,
     pub source: ViewSource,
@@ -1253,7 +1253,7 @@ pub(crate) fn run(
         ExportFormat::Csv => Format::Csv,
         ExportFormat::Text => Format::Text(Box::new(Text::new(job.locale))),
     };
-    let mut file = AtomicFile::export(Path::new(&job.export.path), &job.opened)?;
+    let mut file = AtomicFile::export(Path::new(&job.export.path), job.session.opened())?;
     let header = format.header(
         data.columns(),
         &job.export.view,

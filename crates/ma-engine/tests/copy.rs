@@ -131,6 +131,45 @@ fn copied_mp4_is_local() {
     }
 }
 
+/// Aucun export ne remplace un fichier de la copie ouverte : manifeste réécrit, original, segment, table.
+#[covers("DIAG.EXPORT.01", "COPY.OPEN.01")]
+#[test]
+fn no_export_replaces_a_file_of_the_open_copy() {
+    let fx = HlsFixture::build(&HlsSpec::fmp4("hls_cmaf", 1, 3));
+    let server = TestServer::start(fx.dir().to_owned());
+    let made = copies::hls(&fx, &[0], |p| server.url(p));
+    let t = engine();
+    let s = variant(&t, &made.done());
+    let mut names = vec!["correspondance.txt".to_owned()];
+    for m in &made.table.head.manifests {
+        names.extend([m.local.as_str().to_owned(), m.original.as_str().to_owned()]);
+    }
+    for e in &made.table.entries {
+        if let ma_open::ott::copy::table::Entry::Copied { local, .. } = e {
+            names.push(local.as_str().to_owned());
+        }
+    }
+    assert!(names.len() > 5, "{names:?}");
+    for name in names {
+        let path = made.root.join(name);
+        let before = std::fs::read(&path).unwrap();
+        let req = ma_engine::api::ReportExport {
+            path: path.to_str().unwrap().to_owned(),
+            format: ma_engine::api::ExportFormat::Csv,
+            filter: ma_engine::api::ReportFilter::default(),
+            lang: None,
+        };
+        let job = t.export_report(s, req).unwrap().value.job;
+        let end = common::wait_job(&t.rx, job, WAIT);
+        let refused = ApiError::Io {
+            kind: ma_engine::api::IoKind::OpenedMedia,
+            net: None,
+        };
+        assert_eq!(end.error, Some(refused), "{path:?}");
+        assert!(std::fs::read(&path).unwrap() == before, "{path:?}");
+    }
+}
+
 fn dash(edits: Vec<MpdEdit>) -> (TestServer, DashFixture) {
     let mut spec = DashSpec::new("dash_template_number");
     spec.edits = edits;

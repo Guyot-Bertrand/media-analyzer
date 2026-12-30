@@ -12,8 +12,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use ma_open::ott::OttMedia;
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
@@ -40,6 +41,7 @@ impl NetCtx {
         }
     }
 }
+use crate::atomic::{FileId, Opened, file_id};
 use crate::buffers;
 use crate::events::EventHub;
 use crate::frames::Ends;
@@ -182,6 +184,8 @@ pub(crate) struct Data {
 pub(crate) struct Session {
     pub id: SessionId,
     pub path: PathBuf,
+    /// Fichier que `path` désignait à l'ouverture.
+    id_on_disk: OnceLock<FileId>,
     /// Jeton d'annulation de la session (M8a) : levé à sa fermeture ; arrête ses lectures
     /// réseau (manifeste, segments, reconstitution) en moins de 500 ms (NET.CANCEL.01).
     pub cancel: Arc<AtomicBool>,
@@ -204,6 +208,7 @@ impl Session {
         Session {
             id,
             path: path.to_owned(),
+            id_on_disk: OnceLock::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             keep_control: AtomicBool::new(false),
             aus: Arc::new(AuCache::default()),
@@ -234,6 +239,39 @@ impl Session {
                 ott: None,
                 net: NetCtx::default(),
             }),
+        }
+    }
+
+    /// Relève le fichier que désigne le chemin de la session.
+    pub fn identify(&self) {
+        if let Some(id) = file_id(&self.path) {
+            let _ = self.id_on_disk.set(id);
+        }
+    }
+
+    /// La session rouvre le contenu de `other` : c'est le fichier relevé alors, même renommé depuis.
+    pub fn same_file_as(&self, other: &Session) {
+        if let Some(id) = other.id_on_disk.get() {
+            let _ = self.id_on_disk.set(*id);
+        }
+    }
+
+    /// Contenu ouvert, tel qu'un export doit le laisser. Prend le verrou de la session.
+    pub fn opened(&self) -> Opened {
+        let d = self.lock();
+        let of_media = d.media.as_ref().and_then(|m| m.ott().cloned());
+        let ott = of_media.or_else(|| {
+            let state = &d.ott.as_ref()?.state;
+            Some(OttMedia {
+                manifest: Arc::clone(&state.manifest),
+                variant: None,
+                table: None,
+            })
+        });
+        Opened {
+            path: self.path.clone(),
+            id: self.id_on_disk.get().copied(),
+            ott,
         }
     }
 

@@ -344,6 +344,12 @@ impl SegmentTable {
         self
     }
 
+    /// Adresses des segments et des sections d'initialisation.
+    pub(crate) fn urls(&self) -> impl Iterator<Item = &Url> {
+        let segments = self.fixed.iter().map(|f| &f.url);
+        segments.chain(self.inits.iter().map(|i| &i.url))
+    }
+
     /// L'échec du segment `i` est celui d'une copie locale, figé : aucun serveur n'est interrogé.
     pub(crate) fn is_settled(&self, i: u32) -> bool {
         let copy = self.copy.as_ref();

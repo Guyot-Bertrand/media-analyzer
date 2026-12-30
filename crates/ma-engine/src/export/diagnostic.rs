@@ -208,7 +208,8 @@ pub(crate) fn run(
     };
     sink.point(ExportPoint::Counted);
     stop(&sink)?;
-    let mut file = AtomicFile::export(std::path::Path::new(&job.export.path), &job.session.path)?;
+    let mut file =
+        AtomicFile::export(std::path::Path::new(&job.export.path), job.session.opened())?;
     let renderer = Renderer::new(job.locale);
     let mut out = Out {
         to: file.writer(),

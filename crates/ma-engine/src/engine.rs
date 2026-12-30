@@ -531,6 +531,8 @@ impl Core {
     /// Fil `ma-session` : suit l'ouverture de `session` jusqu'à `NeedsFormat`, `Ready` ou
     /// `Failed`, ou jusqu'à sa fermeture.
     fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
+        // Sur ce fil, et avant toute lecture : un partage peut ne pas répondre.
+        session.identify();
         let registry = Arc::new(self.registry());
         // Manifeste (HLS, tête `#EXTM3U` ; DASH, racine `MPD`) : session de manifeste, jamais par
         // l'ouvreur de fichiers (H4).
@@ -1885,6 +1887,7 @@ impl Engine {
                 which,
             }),
         );
+        next.same_file_as(&s);
         let inherited = s.lock().net.inherited.clone();
         next.lock().net.inherited = inherited;
         let id = next.id;
@@ -2450,6 +2453,7 @@ impl Engine {
         }
         let inherited = s.lock().net.inherited.clone();
         let next = self.new_session_with(&s.path, false, None);
+        next.same_file_as(&s);
         {
             let mut d = next.lock();
             d.search.created(locale);
@@ -3932,19 +3936,17 @@ impl Engine {
         let job = Self::export_path(&req.path)
             .and_then(|()| self.session_and_media(session))
             .and_then(|(s, media)| {
-                let opened = s.path.clone();
-                drop(s);
                 let source = self.view_source(session, &req.view)?;
-                Ok((media, opened, source))
+                Ok((media, s, source))
             })
-            .map(|(media, opened, source)| {
+            .map(|(media, s, source)| {
                 let locale = req
                     .lang
                     .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
                 let job = export::views::ViewJob {
                     media,
-                    file: opened.to_string_lossy().into_owned(),
-                    opened,
+                    file: s.path.to_string_lossy().into_owned(),
+                    session: s,
                     export: req,
                     locale,
                     source,
