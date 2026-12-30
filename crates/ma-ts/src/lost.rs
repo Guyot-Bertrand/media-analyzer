@@ -626,7 +626,7 @@ impl Gate {
             return;
         }
         // Un signal qui en répète un autre depuis la dernière AU n'apprend rien ; pour une limite
-        // reconstituée, la dernière compte.
+        // reconstituée, la dernière compte. Un segment absent, lui, s'ajoute à une simple déclaration, à son offset.
         let kind = std::mem::discriminant(&item);
         let since = self
             .queue
@@ -634,6 +634,9 @@ impl Gate {
             .rev()
             .take_while(|h| !matches!(h.item, Item::Au(_) | Item::Skip(_)));
         for h in since {
+            if let (Item::Declared(_, false), Item::Declared(_, true)) = (&h.item, &item) {
+                break;
+            }
             if std::mem::discriminant(&h.item) == kind {
                 if let Item::Soft(_) = item {
                     h.item = item;
@@ -1332,6 +1335,35 @@ mod tests {
     use super::*;
     use ma_core::CountDoubt::{ClockBreak, UnequalDurations, VariableRate};
     use ma_trace::covers;
+
+    /// Discontinuités déclarées sans image entre elles : celle d'un segment absent reste dite, à son offset.
+    #[covers("SEG.MISSING.01")]
+    #[test]
+    fn a_repeated_declaration_keeps_the_absent_segment() {
+        for (declared, want) in [
+            (
+                [(10, false), (20, true), (30, false)],
+                vec![(10, false), (20, true)],
+            ),
+            ([(10, true), (20, false), (30, true)], vec![(10, true)]),
+            ([(10, false), (20, false), (30, false)], vec![(10, false)]),
+        ] {
+            let mut gate = Gate::new(0);
+            gate.hold(Item::Skip(None));
+            for (at, absent) in declared {
+                gate.pass(Item::Declared(at, absent), &mut Vec::new());
+            }
+            let held: Vec<_> = gate
+                .queue
+                .iter()
+                .filter_map(|h| match h.item {
+                    Item::Declared(at, absent) => Some((at, absent)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(held, want, "{declared:?}");
+        }
+    }
 
     fn missing(steps: &[i64], interval: i64, known: u32, broken: bool) -> Missing {
         missing_per(1, steps, interval, known, broken)
