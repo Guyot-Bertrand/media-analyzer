@@ -328,3 +328,23 @@ fn plain_uris_are_bare() {
         }
     }
 }
+
+/// Chaque `BaseURL` dit les Representations sous son niveau, par leur rang dans le document.
+#[test]
+fn base_urls_know_the_representations_under_them() {
+    let two = "<BaseURL>a/</BaseURL><BaseURL>b/</BaseURL>";
+    let rep = format!("<Representation>{two}</Representation>");
+    let set = format!("<AdaptationSet>{two}{rep}{rep}</AdaptationSet>");
+    let text = format!(
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">{two}<Period>{two}</Period><Period>{two}{set}{set}</Period></MPD>"
+    );
+    let under: Vec<_> = ma_dash::mpd_uris(&text)
+        .unwrap()
+        .into_iter()
+        .filter(|u| u.alternate)
+        .map(|u| u.under)
+        .collect();
+    let want = [0..4, 0..0, 0..4, 0..2, 0..1, 1..2, 2..4, 2..3, 3..4];
+    assert_eq!(under, want);
+    assert_eq!(mpd_reps(&text, &mut || false).unwrap().unwrap().len(), 4);
+}

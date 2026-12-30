@@ -84,6 +84,9 @@ pub struct MpdUri {
     /// Modèle : (`@id`, rang à défaut ; `@bandwidth`) des Representations sous son niveau, celles qui
     /// le redéfinissent comprises.
     pub rep_scope: Vec<(String, Option<u64>)>,
+    /// `BaseURL` : rangs, dans l'ordre du document, des Representations sous son niveau ; vide pour
+    /// une autre URI.
+    pub under: Range<usize>,
 }
 
 /// URI de `text` (MPD décodé), dans l'ordre du texte.
@@ -887,6 +890,22 @@ impl Scan<'_, '_> {
             .collect()
     }
 
+    /// Rangs des Representations sous le niveau `o` : ceux d'un niveau se suivent.
+    fn under(&self, o: Owner) -> Range<usize> {
+        match o {
+            Owner::Mpd => 0..self.reps.len(),
+            Owner::Period(p) => {
+                let sets = &self.sets[self.periods[p].sets.clone()];
+                match (sets.first(), sets.last()) {
+                    (Some(a), Some(b)) => a.reps.start..b.reps.end,
+                    _ => 0..0,
+                }
+            }
+            Owner::Set(s) => self.sets[s].reps.clone(),
+            Owner::Rep(r) => r..r + 1,
+        }
+    }
+
     /// Representations sous le niveau `o`, groupées par chaîne ; aucune : la chaîne du niveau.
     fn groups(&mut self, o: Owner) -> Result<Groups, Stop> {
         let sets = match o {
@@ -959,10 +978,14 @@ impl Scan<'_, '_> {
                 doubtful,
                 base_chain: chain.iter().map(moved).collect(),
                 rep_scope: Vec::new(),
+                under: 0..0,
             };
             match f.kind {
                 Kind::Remote => out.push(uri(&[])),
-                Kind::Base { .. } => out.push(uri(&self.chain(f.owner, false))),
+                Kind::Base { .. } => out.push(MpdUri {
+                    under: self.under(f.owner),
+                    ..uri(&self.chain(f.owner, false))
+                }),
                 Kind::Copied | Kind::Template => {
                     let shared = match groups.entry(f.owner) {
                         Entry::Occupied(e) => e.into_mut(),
