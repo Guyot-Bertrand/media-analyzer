@@ -40,7 +40,7 @@ Trames audio, ouverture sans vidéo (M9-0b) ; syntaxe audio (M9a) ; Forme d'onde
 - **PMT** : une ligne « PMT » sous chaque programme, comme la ligne PAT ; le programme reste son propre nœud.
 - **Source à un seul élément** (ES brut vidéo) : la piste, avec les onglets qu'elle a aujourd'hui. Boîte, `moov`, init : niveau boîte. AdaptationSet : comme ses Representations (programme). Piste texte ou EventStream : niveau données.
 - **Filtres** : programme = ses PID, sa PMT et son PCR (un PID partagé compte pour chacun) ; table = les messages de son PID ; variante ou Period = sa playlist, ses segments et leurs pistes ; boîte = elle et son contenu. Un message sans élément n'apparaît qu'à la racine.
-- **Débits** : là où une analyse de débit existe aujourd'hui ; ailleurs, « sans objet » avec la raison. Débit annoncé : celui du manifeste, sinon celui du descripteur, sinon celui du flux ; la source est dite.
+- **Débits** : là où une analyse de débit existe aujourd'hui ; ailleurs, « sans objet » avec la raison. Débit annoncé : celui du manifeste (seulement si la piste est seule dans sa variante), sinon celui du descripteur, sinon celui du flux ; la source est dite.
 - **Tables** : la version courante, avec la liste des versions rencontrées ; un CRC faux est montré comme tel ; sections multiples listées.
 - **F8 sans image** : la ligne suivante du rapport est choisie et la barre de position s'y place.
 

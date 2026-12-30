@@ -282,6 +282,7 @@
     - "Programme 1 de `tr_cc` sélectionné, aller à une erreur 1.4 de 0x0101 : onglets, panneau Données et fil d'Ariane passent à 0x0101 ; le rapport liste toujours les messages du programme 1."
     - "Le bandeau du rapport nomme l'élément du filtre, pas celui que montre la fenêtre."
     - "Choisir ensuite un nœud de l'arbre ou un segment du fil d'Ariane remet le filtre sur la sélection."
+    - "Exception : un lien vers un message que le filtre en cours écarte (depuis une fiche, par exemple) remet le rapport complet, et le bandeau le dit (porteur, 2026-12-30)."
   levels: [ui, e2e]
   source: "décision du porteur (2026-12-30) ; conception M9-0a, « Choix faits à la relecture » ; lien RPT.NAV.01"
   status: validated
@@ -475,8 +476,8 @@
   domain: TRANS
   lot: V1
   acceptance:
-    - "Sur `mpts_long` (1 h, 6 programmes), indexation finie, les onglets et le panneau Données du nouveau nœud sont affichés en moins de 200 ms au p95 (seuil proposé, à confirmer par la mesure)."
-    - "Sur `mpts_long`, la vue Pistes d'un programme et les débits d'une piste sont affichés en moins de 1 s au p95 (seuil proposé)."
+    - "Sur `mpts_long` (1 h, 6 programmes), indexation finie, les onglets et le panneau Données du nouveau nœud sont affichés en moins de 200 ms au p95 (seuil confirmé par le porteur, 2026-12-30)."
+    - "Sur `mpts_long`, la vue Pistes d'un programme et les débits d'une piste sont affichés en moins de 1 s au p95 (seuil confirmé par le porteur, 2026-12-30)."
     - "Sur `tr_flood_5m` (5 millions de messages), le rapport filtré et le nombre hors sélection sont affichés en moins de 1 s, comme l'ouverture du rapport (RPT.SCALE.01)."
     - "L'indexation de `mpts_long` et son analyse TR 101 290 durent chacune au plus 1,02 fois leur durée d'avant l'étape."
   levels: [measure]
