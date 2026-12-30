@@ -210,7 +210,8 @@ describe("sheet of a video", () => {
     // Aller à une image d'une autre séquence change la fiche.
     act(() => store.getState().setCurrent(70));
     await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 3 / 3images 50 – 99 (ordre de décodage)"));
-    expect(t.calls.filter((c) => c.method === "video_sheet").at(-1)?.request).toEqual({ session: 1, video: SHEET_VIDEO, sequence: 2 });
+    // Le numéro s'écrit au rendu, la demande part dans l'effet qui le suit.
+    await waitFor(() => expect(t.calls.filter((c) => c.method === "video_sheet").at(-1)?.request).toEqual({ session: 1, video: SHEET_VIDEO, sequence: 2 }));
     expect(screen.getByRole("button", { name: "Séquence suivante" })).toHaveAttribute("aria-disabled", "true");
   });
 
