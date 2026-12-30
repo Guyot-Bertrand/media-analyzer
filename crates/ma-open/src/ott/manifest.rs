@@ -360,7 +360,7 @@ const MAX_LOCAL_FILES: u64 = super::MAX_SEGMENTS as u64;
 impl OttMedia {
     /// `is` vrai d'un des fichiers locaux du contenu : manifeste, playlists médias, segments, clés et sections
     /// d'initialisation de toutes les variantes et de tous les rendus ; d'une copie, tout ce que sa table
-    /// cite, et elle-même. Un MPD de plus de [`MAX_LOCAL_FILES`] segments n'est regardé que jusque-là, la
+    /// cite, et elle-même. Un MPD de plus de `MAX_LOCAL_FILES` segments n'est regardé que jusque-là, la
     /// variante ouverte d'abord. Rien n'est lu.
     pub fn any_local_file(&self, is: &mut dyn FnMut(&Path) -> bool) -> bool {
         let m = &self.manifest;

@@ -8,7 +8,7 @@
 //! pas de la copie). « = » : adresse finale égale à la demandée.
 //!
 //! **Lue, elle n'est pas sûre** : noms relus par [`LocalName::parse`], bornes d'en-tête, de corps,
-//! de ligne et de nombre de lignes, aucune allocation d'après une valeur annoncée. [`write`]
+//! de ligne et de nombre de lignes, aucune allocation d'après une valeur annoncée. [`write()`]
 //! relit chaque ligne qu'il forme : il n'écrit jamais une table que [`read`] refuserait.
 
 use std::collections::HashSet;
