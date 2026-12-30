@@ -50,8 +50,8 @@ use ma_decode::DecoderFactory;
 #[cfg(feature = "test-hooks")]
 use ma_decode::{NavStats, Readiness};
 use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::copy::ManifestKind;
 use ma_open::ott::copy::open::{CopyResolver, Found, LocalCopy, find};
-use ma_open::ott::copy::{self, ManifestKind};
 use ma_open::ott::{
     DashClock, DashIndexes, NetResolver, OttManifest, SystemClock, VariantInput, VariantRef,
     manifest_media, open_dash_manifest, open_dash_manifest_bytes, open_manifest,
@@ -970,11 +970,7 @@ impl Core {
         };
         let indexes = Arc::new(DashIndexes::default());
         // Copie d'un direct : ses fenêtres restent celles de l'heure de la copie.
-        let copied = match loc {
-            _ if copy.is_some() => copy.map(|c| c.head.at),
-            Location::File(p) => copy::read_origin(p).and_then(|o| o.at),
-            _ => None,
-        };
+        let copied = copy.map(|c| c.head.at);
         let clock: Arc<dyn DashClock> = match copied {
             Some(at) => Arc::new(CopyClock(at)),
             None => Arc::clone(&self.dash_clock),
@@ -2532,12 +2528,12 @@ impl Engine {
 
     /// Texte d'une playlist du manifeste (M8a) : texte d'origine intact, lignes des segments
     /// reconstitués insérées à leur place (HLS.RECON.07), messages par ligne. En mémoire.
-    /// `original` (copie locale, `NET.DL.02`) : texte `<nom>.orig` lu à l'ouverture, sans
-    /// lignes reconstituées.
+    /// `original` : texte d'origine à part, que plus aucune copie n'a (une copie s'ouvre par le texte
+    /// reçu) ; toujours refusé.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { playlist }`
-    /// (playlist absente, ou `original` sans texte d'origine).
+    /// (playlist absente, ou `original`).
     pub fn manifest_text(
         &self,
         session: SessionId,

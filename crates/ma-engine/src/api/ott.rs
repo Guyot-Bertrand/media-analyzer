@@ -403,9 +403,8 @@ pub struct ManifestElement {
 pub struct ManifestText {
     pub uri: String,
     pub lines: Vec<ManifestLine>,
-    /// Copie locale (`NET.DL.02`) : la playlist a un texte d'origine (`<nom>.orig`), que
-    /// `manifest_text` rend avec `original` (« Voir l'original » de la vue Manifeste) ; absent
-    /// ou `false` sinon. Ajout de la Tâche 9d (M8c).
+    /// Un texte d'origine existe à part, que `manifest_text` rend avec `original`. Toujours `false`
+    /// depuis M8g : une copie locale montre directement le texte reçu. Ajout de la Tâche 9d (M8c).
     #[serde(default)]
     #[ts(optional = nullable)]
     pub has_original: Option<bool>,

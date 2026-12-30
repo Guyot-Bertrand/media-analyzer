@@ -725,9 +725,11 @@ download-link = Copy not possible: nothing is written, because “{ $path }” i
        *[no] that the copy does not follow
     }. Replace this link with a real folder, or choose another destination.
 download-occupied = Copy not possible: “{ $path }” { $folder ->
-        [yes] is a folder, where the copy must write a file of the same name; it was not moved. If the server gives this name both to a playlist and to the folder of its segments, the copy is not possible: open the address directly. Otherwise, move this folder or choose another destination.
+        [yes] is a folder that the copy cannot replace; it was not moved. Move it, or choose another destination.
        *[no] already exists and was not replaced, because it may come from something other than a previous copy. Delete or move it, or choose another destination.
     }
+download-copy-busy = Copy not possible: another copy is already being written to “{ $path }”. Wait for it to finish, or cancel it.
+download-mount = Copy not possible: another disk is mounted on “{ $path }”, inside the copy. Unmount it, or choose another destination.
 download-manifest-budget = Copy not possible: { $cause ->
         [rewrite] { $kind ->
             [dash] the rewritten MPD exceeds the manifest writing budget.
@@ -749,20 +751,13 @@ download-manifest-budget = Copy not possible: { $cause ->
         }
        *[no] {""}
     }
-download-location-refused = Copy not possible: { $place ->
-        [folder] the chosen folder
-       *[address] the server address
-    } { $cause ->
-        [character] contains the character "{ $character }", which other readers take for the end or a part of an address
-        [identifier] contains a DASH template identifier (a name between two dollar signs), which other readers replace
-       *[dots] contains a folder that reads as "." or ".."
-    }. { $kind ->
-        [dash] The MPD "{ $url }" would be misread there.
-       *[hls] The playlist "{ $url }" would be misread there.
-    }{ $place ->
-        [folder] {" "}Choose another destination.
-       *[address] {""}
-    }
+download-location-refused = Copy not possible: the path of the chosen folder { $cause ->
+        [cut] contains “{ $character }”. FFmpeg cuts the path at this character: the copy would be unreadable
+        [ampersand] contains an “&” that FFmpeg reads differently from the disk: the copy would be unreadable
+        [character] contains the character “{ $character }”, which FFmpeg reads differently from the disk: the copy would be unreadable
+        [identifier] contains a DASH template identifier (a name between two dollar signs), which FFmpeg replaces: the copy would be unreadable
+       *[dots] contains a folder that reads as “.” or “..”: the copy would be unreadable
+    }. Choose another destination.
 download-done = Download finished: { $path } ({ $bytes } bytes).
 
 # HLS playlist reading (ma-hls)

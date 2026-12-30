@@ -725,9 +725,11 @@ download-link = Copie impossible : rien n’est écrit, car « { $path } » e
        *[no] que la copie ne suit pas
     }. Remplacez ce lien par un vrai dossier, ou choisissez une autre destination.
 download-occupied = Copie impossible : « { $path } » { $folder ->
-        [yes] est un dossier, là où la copie doit écrire un fichier du même nom ; il n’a pas été déplacé. Si le serveur donne ce nom à la fois à une playlist et au dossier de ses segments, la copie n’est pas possible : ouvrez l’adresse directement. Sinon, déplacez ce dossier ou choisissez une autre destination.
+        [yes] est un dossier que la copie ne peut pas remplacer ; il n’a pas été déplacé. Déplacez-le, ou choisissez une autre destination.
        *[no] existe déjà et n’a pas été remplacé, car il peut venir d’ailleurs que d’une copie précédente. Supprimez-le ou déplacez-le, ou choisissez une autre destination.
     }
+download-copy-busy = Copie impossible : une autre copie s’écrit déjà dans « { $path } ». Attendez sa fin, ou annulez-la.
+download-mount = Copie impossible : un autre disque est monté sur « { $path } », dans la copie. Démontez-le, ou choisissez une autre destination.
 download-manifest-budget = Copie impossible : { $cause ->
         [rewrite] { $kind ->
             [dash] le MPD réécrit dépasse le budget d'écriture d'un manifeste.
@@ -749,20 +751,13 @@ download-manifest-budget = Copie impossible : { $cause ->
         }
        *[no] {""}
     }
-download-location-refused = Copie impossible : { $place ->
-        [folder] le dossier choisi
-       *[address] l'adresse du serveur
-    } { $cause ->
-        [character] contient le caractère « { $character } », que d'autres lecteurs prennent pour la fin ou une partie d'une adresse
-        [identifier] contient un identifiant de modèle DASH (un nom entre deux signes dollar), que d'autres lecteurs remplacent
-       *[dots] contient un dossier qui se lit « . » ou « .. »
-    }. { $kind ->
-        [dash] Le MPD « { $url } » y serait mal lu.
-       *[hls] La playlist « { $url } » y serait mal lue.
-    }{ $place ->
-        [folder] {" "}Choisissez une autre destination.
-       *[address] {""}
-    }
+download-location-refused = Copie impossible : le chemin du dossier choisi { $cause ->
+        [cut] contient « { $character } ». FFmpeg coupe le chemin à ce caractère : la copie serait illisible
+        [ampersand] contient un « & » que FFmpeg lit autrement que le disque : la copie serait illisible
+        [character] contient le caractère « { $character } », que FFmpeg lit autrement que le disque : la copie serait illisible
+        [identifier] contient un identifiant de modèle DASH (un nom entre deux signes dollar), que FFmpeg remplace : la copie serait illisible
+       *[dots] contient un dossier qui se lit « . » ou « .. » : la copie serait illisible
+    }. Choisissez une autre destination.
 download-done = Téléchargement terminé : { $path } ({ $bytes } octets).
 
 # Lecture des playlists HLS (ma-hls)

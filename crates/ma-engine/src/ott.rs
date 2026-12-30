@@ -1170,19 +1170,16 @@ pub(crate) fn manifest_text(
         field: RequestField::Playlist,
     };
     let (uri, key) = text_key(m, playlist)?;
-    // Copie locale : texte d'origine de la playlist (`<nom>.orig`), lu à la demande seulement
-    // (un fichier borné par requête, revue I1/S17).
-    let has_original = Some(m.has_original(&key));
-    let text: Arc<str> = if original {
-        Arc::from(m.original_text(&key).ok_or_else(bad)?)
-    } else {
-        m.text(&key).ok_or_else(bad)?.clone()
-    };
+    // Le texte montré est toujours celui que le serveur a donné, copie locale comprise.
+    if original {
+        return Err(bad());
+    }
+    let has_original = Some(false);
+    let text: Arc<str> = m.text(&key).ok_or_else(bad)?.clone();
     let per_line = line_counts(state, playlist);
-    let original_lines = original;
     let original: Vec<&str> = text.lines().collect();
     let recon = match playlist {
-        ManifestRef::Variant { variant } if !original_lines => state.reconstructed_of(variant),
+        ManifestRef::Variant { variant } => state.reconstructed_of(variant),
         _ => None,
     };
     let line_of = |k: usize, t: &str| {
@@ -1220,7 +1217,7 @@ pub(crate) fn manifest_text(
     let mut lines = Vec::with_capacity(original.len());
     let Some(r) = recon else {
         lines.extend(original.iter().enumerate().map(|(k, t)| line_of(k, t)));
-        if let Some(model) = m.dash().filter(|_| !original_lines) {
+        if let Some(model) = m.dash() {
             ott_dash::mark_lines(model, &text, &mut lines);
         }
         return Ok(ManifestText {

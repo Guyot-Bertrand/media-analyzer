@@ -670,8 +670,8 @@ request!(ReconstructRequest, reconstruct -> SessionId, |r| (r.session, r.variant
 pub struct ManifestTextRequest {
     pub session: SessionId,
     pub playlist: ManifestRef,
-    /// Copie locale (`NET.DL.02`) : texte d'origine de la playlist (`<nom>.orig`, gardé par la
-    /// copie quand elle l'a réécrite) au lieu de la copie ; absent ou `false` : la copie.
+    /// Texte d'origine gardé à part ([`ManifestText::has_original`]) : il n'y en a plus depuis M8g,
+    /// `true` est refusé ; absent ou `false` : le texte montré.
     /// Ajout de la Tâche 9d (M8c ; le contrat ne fait que grandir).
     #[serde(default)]
     #[ts(optional = nullable)]

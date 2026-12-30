@@ -30,8 +30,8 @@ pub struct DownloadRequest {
     /// URL `http` ou `https` (identifiants `user:pass@` permis).
     pub url: String,
     pub dest: DownloadDest,
-    /// Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés sous
-    /// `<destination>/<hôte>/<chemin du serveur>` ; `None` : ressource seule (une playlist est
+    /// Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés dans un
+    /// dossier de la destination au nom de l'hôte et du jour ; `None` : ressource seule (une playlist est
     /// alors refusée, `download-is-playlist`). Ajout de la Tâche 9c (le contrat ne fait que
     /// grandir).
     #[serde(default)]
@@ -95,7 +95,8 @@ pub struct DashCopyPlanView {
     pub free_bytes: u64,
     /// MPD en direct : la copie sera un instantané.
     pub live: bool,
-    /// Le MPD copié sera réécrit (adresses, encodage) ; son original est gardé sous `<nom>.orig`.
+    /// Le MPD copié est réécrit, toujours : la copie a ses propres noms. L'original est gardé dans
+    /// `origine/`.
     pub mpd_rewritten: bool,
     /// Éléments `xlink:href` : ni résolus ni copiés.
     pub xlinks: u32,
@@ -143,11 +144,8 @@ pub struct HlsCopyPlanView {
     pub free_bytes: u64,
     /// Une playlist choisie est en direct : la copie sera un instantané.
     pub live: bool,
-    /// Le manifeste copié (maître, ou playlist média demandée) sera réécrit : une de ses URI
-    /// (variante, rendu, playlist I-frame non choisis, URI absolue…) change, il n'est donc pas
-    /// copié octet pour octet et son original est gardé sous `<nom>.orig`. Calculé par la
-    /// réécriture du plan elle-même. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que
-    /// grandir).
+    /// Le manifeste copié est réécrit, toujours : la copie a ses propres noms. L'original est gardé
+    /// dans `origine/`. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que grandir).
     #[serde(default)]
     #[ts(optional = nullable)]
     pub master_rewritten: Option<bool>,

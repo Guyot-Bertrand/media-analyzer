@@ -1236,12 +1236,22 @@ pub(crate) const DOWNLOAD_LINK: MsgDef = MsgDef {
     id: "download-link",
     params: &["path", "outside"],
 };
-/// Copie impossible (`NET.DL.02`, `NET.DL.03`) : le manifeste, une playlist ou un `.orig` irait à la
-/// place de `path`, déjà là, différent, dans un dossier sans copie finie : peut-être à l'utilisateur ;
-/// `folder` (`yes`/`no`) : c'est un dossier.
+/// Copie impossible (`NET.DL.02`, `NET.DL.03`) : `path` tient la place d'un fichier de la copie, qui
+/// ne l'a pas écrit : peut-être à l'utilisateur ; `folder` (`yes`/`no`) : c'est un dossier.
 pub(crate) const DOWNLOAD_OCCUPIED: MsgDef = MsgDef {
     id: "download-occupied",
     params: &["path", "folder"],
+};
+/// Copie impossible (`COPY.SAFE.01`) : une autre copie, de cette application ou d'une autre instance,
+/// écrit déjà dans `path`.
+pub(crate) const DOWNLOAD_COPY_BUSY: MsgDef = MsgDef {
+    id: "download-copy-busy",
+    params: &["path"],
+};
+/// Copie impossible (`COPY.SAFE.01`) : `path`, dans la copie, est un point de montage.
+pub(crate) const DOWNLOAD_MOUNT: MsgDef = MsgDef {
+    id: "download-mount",
+    params: &["path"],
 };
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
@@ -1260,14 +1270,12 @@ pub(crate) const DOWNLOAD_MANIFEST_BUDGET: MsgDef = MsgDef {
         "kind",
     ],
 };
-/// Copie refusée (`NET.DL.02`, `NET.DL.03`) : le manifeste `url` (`kind` : `hls` ou `dash`) serait
-/// rangé dans un dossier que d'autres lecteurs liraient autrement que le disque. `place` : `folder`
-/// (dossier choisi, un autre convient) ou `address` (dossiers de l'adresse du serveur) ; `cause` :
-/// `character` (`character` : lequel), `identifier` (identifiant de modèle DASH) ou `dots` (« . » ou
-/// « .. » encodé).
+/// Copie refusée (`COPY.PATH.01`) : des lecteurs liraient le chemin du dossier choisi autrement que le
+/// disque. `cause` : `cut` (coupé à `character`, « # » ou « ? »), `ampersand` (« &…; »), `character`
+/// (`character` : lequel), `identifier` (identifiant de modèle DASH) ou `dots` (« . » ou « .. » encodé).
 pub(crate) const DOWNLOAD_LOCATION_REFUSED: MsgDef = MsgDef {
     id: "download-location-refused",
-    params: &["kind", "place", "cause", "character", "url"],
+    params: &["cause", "character"],
 };
 /// Téléchargement fini (message du cycle de vie) : fichier local et taille.
 pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {

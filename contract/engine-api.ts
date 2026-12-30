@@ -3511,9 +3511,8 @@ elements?: Array<ManifestElement> | null, };
  */
 export type ManifestText = { uri: string, lines: Array<ManifestLine>,
 /**
- * Copie locale (`NET.DL.02`) : la playlist a un texte d'origine (`<nom>.orig`), que
- * `manifest_text` rend avec `original` (« Voir l'original » de la vue Manifeste) ; absent
- * ou `false` sinon. Ajout de la Tâche 9d (M8c).
+ * Un texte d'origine existe à part, que `manifest_text` rend avec `original`. Toujours `false`
+ * depuis M8g : une copie locale montre directement le texte reçu. Ajout de la Tâche 9d (M8c).
  */
 has_original?: boolean | null, };
 
@@ -4225,8 +4224,8 @@ export type DownloadRequest = {
  */
 url: string, dest: DownloadDest,
 /**
- * Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés sous
- * `<destination>/<hôte>/<chemin du serveur>` ; `None` : ressource seule (une playlist est
+ * Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés dans un
+ * dossier de la destination au nom de l'hôte et du jour ; `None` : ressource seule (une playlist est
  * alors refusée, `download-is-playlist`). Ajout de la Tâche 9c (le contrat ne fait que
  * grandir).
  */
@@ -4367,11 +4366,8 @@ free_bytes: number,
  */
 live: boolean,
 /**
- * Le manifeste copié (maître, ou playlist média demandée) sera réécrit : une de ses URI
- * (variante, rendu, playlist I-frame non choisis, URI absolue…) change, il n'est donc pas
- * copié octet pour octet et son original est gardé sous `<nom>.orig`. Calculé par la
- * réécriture du plan elle-même. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que
- * grandir).
+ * Le manifeste copié est réécrit, toujours : la copie a ses propres noms. L'original est gardé
+ * dans `origine/`. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que grandir).
  */
 master_rewritten?: boolean | null, };
 
@@ -4451,7 +4447,8 @@ free_bytes: number,
  */
 live: boolean,
 /**
- * Le MPD copié sera réécrit (adresses, encodage) ; son original est gardé sous `<nom>.orig`.
+ * Le MPD copié est réécrit, toujours : la copie a ses propres noms. L'original est gardé dans
+ * `origine/`.
  */
 mpd_rewritten: boolean,
 /**
@@ -4767,8 +4764,8 @@ export type ReconstructRequest = { session: SessionId, variant: number, };
  */
 export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef,
 /**
- * Copie locale (`NET.DL.02`) : texte d'origine de la playlist (`<nom>.orig`, gardé par la
- * copie quand elle l'a réécrite) au lieu de la copie ; absent ou `false` : la copie.
+ * Texte d'origine gardé à part ([`ManifestText::has_original`]) : il n'y en a plus depuis M8g,
+ * `true` est refusé ; absent ou `false` : le texte montré.
  * Ajout de la Tâche 9d (M8c ; le contrat ne fait que grandir).
  */
 original?: boolean | null, };

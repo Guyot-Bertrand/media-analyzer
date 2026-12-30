@@ -7,6 +7,7 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{TestEngine, WAIT};
@@ -18,6 +19,9 @@ use ma_engine::api::{
     Severity,
 };
 use ma_engine::events::EventReceiver;
+use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::copy::names::{CopyDate, CopyName, Names};
+use ma_open::ott::copy::{CopyBudget, CopyChoice, CopyTarget, plan_hls, run_copy};
 use ma_store::{TempWorkspace, Workspace};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
@@ -112,6 +116,24 @@ fn names(dir: &Path) -> Vec<String> {
         .unwrap_or_default();
     v.sort();
     v
+}
+
+/// Dossier de la copie dont `path` est le manifeste : sous `dest`, au nom de l'hôte et du jour.
+fn copy_folder(dest: &Path, server: &TestServer, path: &Path) -> PathBuf {
+    let folder = path.parent().unwrap();
+    assert_eq!(folder.parent().unwrap(), dest.canonicalize().unwrap());
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let host = format!("127.0.0.1-{}-", server.port());
+    let date = name.strip_prefix(&host).expect("nom de l'hôte");
+    assert!(date.starts_with("20") && date.len() >= 10, "{name}");
+    folder.to_owned()
+}
+
+/// Seul dossier de `dest` : celui d'une copie qui n'a pas fini.
+fn only_folder(dest: &Path) -> PathBuf {
+    let all = names(dest);
+    assert_eq!(all.len(), 1, "{all:?}");
+    dest.join(&all[0])
 }
 
 fn no_part(dir: &Path) {
@@ -766,7 +788,7 @@ fn download_dest_downloads_dir() {
     assert!(!gone.exists());
 }
 
-/// Attend que le serveur ait reçu un `GET` de `path`.
+/// Attend que le serveur ait reçu un `GET` entier de `path` (pas le sondage de sa tête).
 fn wait_get(server: &TestServer, path: &str) {
     wait_get_after(server, path, 0);
 }
@@ -778,7 +800,7 @@ fn wait_get_after(server: &TestServer, path: &str, seen: usize) {
         .requests()
         .iter()
         .skip(seen)
-        .any(|(m, p, _)| m == "GET" && p == path)
+        .any(|(m, p, range)| m == "GET" && p == path && range.is_none())
     {
         assert!(Instant::now() < deadline, "GET {path} jamais reçu");
         std::thread::sleep(Duration::from_millis(10));
@@ -919,6 +941,8 @@ fn estimate_and_refusal() {
         ]
     );
     assert!(!view.live);
+    // La copie a ses propres noms.
+    assert_eq!(view.master_rewritten, Some(true));
     assert!(view.free_bytes > view.estimate_bytes);
     let one = t
         .download_plan(
@@ -945,7 +969,7 @@ fn estimate_and_refusal() {
         ),
         Err(ApiError::InvalidRequest { .. })
     ));
-    // Estimation au-delà de la borne restante de l'espace : refus avant tout segment.
+    // Estimation au-delà de la borne restante de l'espace : refus avant tout segment entier.
     ws.set_max_bytes(Some(1 << 20));
     let view = t
         .download_plan(
@@ -970,10 +994,10 @@ fn estimate_and_refusal() {
     );
     assert_eq!(error_id(&info), "download-no-space");
     assert!(
-        !server
-            .requests()
-            .iter()
-            .any(|(_, p, _)| Path::new(p).extension().is_some_and(|e| e == "ts")),
+        !server.requests().iter().any(|(_, p, range)| Path::new(p)
+            .extension()
+            .is_some_and(|e| e == "ts")
+            && range.is_none()),
         "{:?}",
         server.requests()
     );
@@ -1006,11 +1030,8 @@ fn hls_copy_opens_as_local_manifest() {
         "{info:?}"
     );
     let path = PathBuf::from(info.path.clone().expect("manifeste local"));
-    let host = ws
-        .dir()
-        .join("downloads")
-        .join(format!("127.0.0.1:{}", server.port()));
-    assert_eq!(path, host.join("master.m3u8"));
+    let folder = copy_folder(&ws.dir().join("downloads"), &server, &path);
+    assert_eq!(path, folder.join("master.m3u8"));
     // Maître, playlist, 4 segments (dont un absent).
     assert_eq!(info.files_total, Some(6));
     assert_eq!(info.files_done, 6);
@@ -1026,7 +1047,7 @@ fn hls_copy_opens_as_local_manifest() {
     );
     assert!(info.received > 0);
     assert_eq!(t.download_info(id).unwrap(), info);
-    no_part(&host.join("v0"));
+    no_part(&folder);
     // Ouverte comme un manifeste local : message « copie locale de <URL d'origine> ».
     t.open(&path, None);
     let session = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
@@ -1041,7 +1062,7 @@ fn hls_copy_opens_as_local_manifest() {
 }
 
 /// Revue I1 : le serveur sert bien plus que le débit déclaré ; la copie s'arrête à la borne de
-/// l'espace de travail (`download-no-space`), sans `.part` ni origine, fichiers complets gardés.
+/// l'espace de travail (`download-no-space`), sans `.part` ni manifeste à ouvrir, fichiers complets gardés.
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn hls_copy_stops_at_workspace_budget() {
@@ -1078,15 +1099,13 @@ fn hls_copy_stops_at_workspace_budget() {
     );
     assert_eq!(error_id(&info), "download-no-space");
     assert!(info.path.is_none());
-    let host = ws
-        .dir()
-        .join("downloads")
-        .join(format!("127.0.0.1:{}", server.port()));
-    no_part(&host.join("v0"));
-    assert!(!host.join("master.m3u8.media-analyzer-origin").exists());
-    let kept: u64 = names(&host.join("v0"))
+    let folder = only_folder(&ws.dir().join("downloads"));
+    no_part(&folder);
+    assert!(!folder.join("master.m3u8").exists());
+    let v1 = folder.join("v1");
+    let kept: u64 = names(&v1)
         .iter()
-        .map(|n| std::fs::metadata(host.join("v0").join(n)).unwrap().len())
+        .map(|n| std::fs::metadata(v1.join(n)).unwrap().len())
         .sum();
     assert!(kept <= total / 2, "{kept} > {}", total / 2);
 }
@@ -1103,7 +1122,7 @@ fn parallel_copy_stays_within(then: impl FnOnce(u64) -> u64) {
     let server = TestServer::start(fx.dir().to_owned());
     let segments: Vec<String> = (0..4).map(|k| format!("/{}", fx.segment(0, k))).collect();
     for s in &segments {
-        server.fault(s, Fault::OnGet(Box::new(Fault::Hold)));
+        server.fault(s, Fault::OnWhole(Box::new(Fault::Hold)));
     }
     let ws = workspace();
     let t = engine(&ws, None);
@@ -1136,11 +1155,7 @@ fn parallel_copy_stays_within(then: impl FnOnce(u64) -> u64) {
         "{info:?}"
     );
     assert_eq!(error_id(&info), "download-no-space");
-    let dir = ws
-        .dir()
-        .join("downloads")
-        .join(format!("127.0.0.1:{}", server.port()))
-        .join("v0");
+    let dir = only_folder(&ws.dir().join("downloads"));
     no_part(&dir);
     let kept = ws.usage().unwrap().instance_bytes;
     assert!(kept <= bound, "{kept} > {bound} : {:?}", names(&dir));
@@ -1169,9 +1184,6 @@ struct Flat {
     _dir: tempfile::TempDir,
     server: TestServer,
     segments: Vec<String>,
-    /// Place d'une copie de `/media.m3u8` dans un espace vide, comme la copie la compte : un bloc
-    /// de 4 Kio par fichier et pour le dossier de l'hôte, en plus des corps.
-    copy_bytes: u64,
 }
 
 impl Flat {
@@ -1197,18 +1209,43 @@ impl Flat {
             .unwrap();
         }
         let server = TestServer::start(dir.path().to_path_buf());
-        let copy_bytes = 4096 + (count * (len + 4096) + text.len() + 4096) as u64;
         Flat {
             _dir: dir,
             server,
             segments,
-            copy_bytes,
         }
     }
 
-    /// Retient les `GET` de `path` jusqu'à [`Flat::release`].
+    /// Place dont une copie de `/media.m3u8` a besoin, comme elle la compte (corps, et un bloc par
+    /// fichier et dossier) : mesurée sur une copie du même plan.
+    fn copy_bytes(&self) -> u64 {
+        /// Accorde tout juste ce qui est écrit : redemandée à chaque écriture.
+        struct Peak(AtomicU64);
+        impl CopyBudget for Peak {
+            fn allow(&self, written: u64, _: u64) -> u64 {
+                self.0.fetch_max(written, Ordering::SeqCst);
+                written
+            }
+            fn ceiling(&self) -> u64 {
+                u64::MAX
+            }
+        }
+        let client = HttpClient::new(HttpConfig::default()).unwrap();
+        let url = self.server.url("/media.m3u8");
+        let (all, no) = (CopyChoice::default(), AtomicBool::new(false));
+        let plan = plan_hls(&client, &url, &all, Names::new(), true, &no).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let new = CopyTarget::New(CopyName::new(&url, &CopyDate::parse("2026-12-30").unwrap()));
+        let peak = Peak(AtomicU64::new(0));
+        // Une connexion : la place la plus grande est celle de la fin.
+        run_copy(&client, &plan, dest.path(), &new, 1, &peak, &no, &|_| {}).unwrap();
+        peak.0.into_inner()
+    }
+
+    /// Retient les `GET` entiers de `path` jusqu'à [`Flat::release`].
     fn hold(&self, path: &str) {
-        self.server.fault(path, Fault::OnGet(Box::new(Fault::Hold)));
+        let hold = Fault::OnWhole(Box::new(Fault::Hold));
+        self.server.fault(path, hold);
     }
 
     fn release(&self, path: &str) {
@@ -1321,10 +1358,11 @@ fn big_copy_keeps_its_whole_estimate_reserved() {
 #[test]
 fn copy_that_fills_the_budget_exactly_succeeds() {
     let fx = Flat::new(12, 1 << 20, 0, None);
+    let needed = fx.copy_bytes();
     for round in 0..15 {
         let ws = workspace();
         let t = engine(&ws, None);
-        ws.set_max_bytes(Some(fx.copy_bytes));
+        ws.set_max_bytes(Some(needed));
         let (_, info) = wait_download(&t.rx, fx.copy(&t, "/media.m3u8"));
         assert_eq!(info.state, DownloadState::Done, "tour {round} : {info:?}");
     }
@@ -1337,7 +1375,7 @@ fn copy_is_refused_one_byte_short() {
     let fx = Flat::new(12, 1 << 20, 0, None);
     let ws = workspace();
     let t = engine(&ws, None);
-    ws.set_max_bytes(Some(fx.copy_bytes - 1));
+    ws.set_max_bytes(Some(fx.copy_bytes() - 1));
     let (_, info) = wait_download(&t.rx, fx.copy(&t, "/media.m3u8"));
     assert_eq!(info.state, DownloadState::Failed, "{info:?}");
     assert_eq!(error_id(&info), "download-no-space");
@@ -1350,12 +1388,13 @@ fn copy_is_refused_one_byte_short() {
 fn copy_and_neighbour_that_both_fit_both_succeed() {
     let other = 12 << 20;
     let fx = Flat::new(12, 1 << 20, other, None);
+    let needed = fx.copy_bytes();
     for round in 0..15 {
         fx.hold_segments();
         fx.hold("/other.ts");
         let ws = workspace();
         let t = engine(&ws, None);
-        ws.set_max_bytes(Some(fx.copy_bytes + other as u64));
+        ws.set_max_bytes(Some(needed + other as u64));
         // Le voisin d'abord : sa longueur est réservée, la copie a le reste.
         let seen = fx.server.requests().len();
         let neighbour = fx.other(&t);
@@ -1380,7 +1419,7 @@ fn copy_and_neighbour_that_both_fit_both_succeed() {
 }
 
 /// Revue S13 : une ligne `///<chemin absolu>` (rejetée par la résolution `http`, mais résolue vers
-/// un fichier local depuis l'emplacement `file://` de la copie) ne fait jamais lire, à
+/// un fichier local depuis un emplacement `file://`) ne fait jamais lire, à
 /// l'ouverture de la copie, un fichier hors de la copie : le fichier témoin n'apparaît dans
 /// aucune ligne de segment.
 #[ma_trace::covers("NET.DL.02")]
@@ -1442,21 +1481,19 @@ fn hls_copy_never_reads_outside_files() {
             }
         }
     };
-    assert_eq!(page.total, 3, "{:?}", page.rows);
+    // Comme en ligne : la ligne illisible n'est pas un segment.
+    assert_eq!(page.total, 2, "{:?}", page.rows);
     for r in &page.rows {
         assert!(!r.uri.contains("sentinel"), "{r:?}");
+        assert_ne!(r.size, Some(sentinel_len), "{r:?}");
     }
-    // Le segment refusé n'a jamais été lu : aucune taille mesurée pour lui.
-    assert_ne!(page.rows[1].size, Some(sentinel_len), "{:?}", page.rows[1]);
 }
 
-/// Tâche 9d (« Voir l'original ») : une URI absolue du maître est réécrite par la copie, qui
-/// garde `master.m3u8.orig` ; ouverte, la copie dit que le maître a un original, et
-/// `manifest_text` avec `original` le rend tel que reçu (lignes au même numéro). La playlist
-/// de la variante, aux URI relatives, n'en a pas.
-#[ma_trace::covers("NET.DL.02")]
+/// Une copie s'ouvre par le manifeste reçu : sa vue montre ce texte, adresses du serveur comprises, et
+/// aucun « original » à part. L'original et la réécriture sont dans la copie.
+#[ma_trace::covers("NET.DL.02", "COPY.OPEN.01")]
 #[test]
-fn local_copy_manifest_text_shows_original() {
+fn local_copy_manifest_text_is_the_received_one() {
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
     let server = TestServer::start(fx.dir().to_owned());
     let master = fx.dir().join(fx.master());
@@ -1469,98 +1506,31 @@ fn local_copy_manifest_text_shows_original() {
     let ws = workspace();
     let t = engine(&ws, None);
     let url = server.url(fx.master()).to_string();
-    let id = t
-        .download_start(hls_request(
-            &url,
-            DownloadDest::Workspace,
-            HlsCopyChoice::default(),
-        ))
-        .unwrap();
-    let (states, info) = wait_download(&t.rx, id);
-    assert_eq!(
-        states,
-        [DownloadState::Running, DownloadState::Done],
-        "{info:?}"
-    );
+    let r = hls_request(&url, DownloadDest::Workspace, HlsCopyChoice::default());
+    let (_, info) = wait_download(&t.rx, t.download_start(r).unwrap());
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
     let path = PathBuf::from(info.path.clone().expect("manifeste local"));
-    assert!(Path::new(&format!("{}.orig", path.display())).is_file());
+    let kept = path.with_file_name("origine").join("master.m3u8");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), received);
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("\nv1/index.m3u8"), "{written}");
     t.open(&path, None);
     let session = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
-    let ready = |r: Result<Reply<ma_engine::api::ManifestText>, ApiError>| match r
-        .expect("manifest_text")
-    {
+    let text = |playlist| match t.manifest_text(session, playlist, false).unwrap() {
         Reply::Ready { value, .. } => value,
         Reply::Deferred { .. } => panic!("manifest_text différé"),
     };
-    let copy = ready(t.manifest_text(session, ManifestRef::Master, false));
-    assert_eq!(copy.has_original, Some(true));
-    assert!(!copy.lines.iter().any(|l| l.text == absolute), "{copy:?}");
-    let orig = ready(t.manifest_text(session, ManifestRef::Master, true));
-    let text: Vec<&str> = orig.lines.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(text, received.lines().collect::<Vec<_>>());
-    assert_eq!(orig.lines.len(), copy.lines.len());
-    // Lu à la demande, pas à l'ouverture (revue I1/S17) : un original changé depuis se relit.
-    std::fs::write(format!("{}.orig", path.display()), "#EXTM3U\n# relu\n").unwrap();
-    let again = ready(t.manifest_text(session, ManifestRef::Master, true));
-    assert_eq!(again.lines.len(), 2);
-    assert_eq!(again.lines[1].text, "# relu");
-    let variant = ready(t.manifest_text(session, ManifestRef::Variant { variant: 0 }, false));
-    assert_eq!(variant.has_original, Some(false));
-    assert_eq!(
-        t.manifest_text(session, ManifestRef::Variant { variant: 0 }, true),
-        Err(ApiError::InvalidRequest {
-            field: ma_engine::api::RequestField::Playlist
-        })
-    );
-}
-
-/// Revue I3 (Ruling 33) : le plan dit si le maître sera réécrit, d'après la réécriture du plan
-/// elle-même : jamais pour toutes les variantes d'un maître sans playlist I-frame ; oui pour
-/// une variante écartée ; oui pour une playlist I-frame écartée (choix par défaut), non quand
-/// elle est choisie.
-#[ma_trace::covers("NET.DL.02")]
-#[test]
-fn plan_says_when_the_master_is_rewritten() {
-    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
-    let server = TestServer::start(fx.dir().to_owned());
-    let ws = workspace();
-    let t = engine(&ws, None);
-    let url = server.url(fx.master()).to_string();
-    let plan = |choice: HlsCopyChoice| {
-        t.download_plan(url.clone(), choice, DownloadDest::Workspace)
-            .expect("download_plan")
-            .master_rewritten
-    };
-    let all = HlsCopyChoice {
-        variants: None,
-        audio: true,
-        iframe: false,
-    };
-    assert_eq!(plan(all.clone()), Some(false));
-    assert_eq!(
-        plan(HlsCopyChoice {
-            variants: Some(vec![1]),
-            ..all.clone()
-        }),
-        Some(true)
-    );
-    // Une playlist I-frame (copie de celle de la variante 0, URI relative) ajoutée au maître.
-    std::fs::copy(fx.dir().join(fx.media(0)), fx.dir().join("v0/iframe.m3u8")).unwrap();
-    let master = fx.dir().join(fx.master());
-    let text = std::fs::read_to_string(&master).unwrap();
-    std::fs::write(
-        &master,
-        format!("{text}#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,URI=\"v0/iframe.m3u8\"\n"),
-    )
-    .unwrap();
-    assert_eq!(plan(all.clone()), Some(true));
-    assert_eq!(
-        plan(HlsCopyChoice {
-            iframe: true,
-            ..all
-        }),
-        Some(false)
-    );
+    let shown = text(ManifestRef::Master);
+    let lines: Vec<&str> = shown.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(lines, received.lines().collect::<Vec<_>>());
+    for playlist in [ManifestRef::Master, ManifestRef::Variant { variant: 0 }] {
+        assert_eq!(text(playlist).has_original, Some(false));
+        let field = RequestField::Playlist;
+        assert_eq!(
+            t.manifest_text(session, playlist, true),
+            Err(ApiError::InvalidRequest { field })
+        );
+    }
 }
 
 /// Revue finale I-3 : un téléchargement sans longueur réserve sa place et la fait grandir sous le
@@ -1627,7 +1597,7 @@ fn hls_copy_reserves_its_room_against_concurrent_downloads() {
     std::fs::write(fx.dir().join("one.ts"), pattern(1 << 20)).unwrap();
     let server = TestServer::start(fx.dir().to_owned());
     let first = format!("/{}", fx.segment(0, 0));
-    server.fault(&first, Fault::OnGet(Box::new(Fault::Hold)));
+    server.fault(&first, Fault::OnWhole(Box::new(Fault::Hold)));
     let ws = workspace();
     let t = engine(&ws, None);
     let used = ws.usage().map_or(0, |u| u.instance_bytes);
@@ -1663,127 +1633,10 @@ fn hls_copy_reserves_its_room_against_concurrent_downloads() {
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
 }
 
-/// Revue de sécurité S18 : la réservation d'une copie HLS suit la place que la copie occupe
-/// réellement (son budget), jamais la progression affichée, qui compte aussi les fichiers déjà
-/// présents (reprise). Reprise d'une copie dont un gros fichier est déjà là, téléchargement
-/// simultané : la borne de l'espace de travail tient.
-#[ma_trace::covers("NET.DL.02")]
+/// Une copie relancée va dans un dossier neuf : la première n'est ni reprise ni touchée.
+#[ma_trace::covers("NET.DL.02", "COPY.SAFE.01")]
 #[test]
-fn resumed_copy_reserves_what_it_writes_not_what_it_skips() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.ts"), vec![0x47u8; 3 << 20]).unwrap();
-    std::fs::write(dir.path().join("b.ts"), vec![0x47u8; 2 << 20]).unwrap();
-    std::fs::write(dir.path().join("other.ts"), pattern(5 << 19)).unwrap();
-    std::fs::write(
-        dir.path().join("media.m3u8"),
-        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\na.ts\n#EXTINF:2.000,\nb.ts\n#EXT-X-ENDLIST\n",
-    )
-    .unwrap();
-    let server = TestServer::start(dir.path().to_path_buf());
-    let ws = workspace();
-    let t = engine(&ws, None);
-    let url = server.url("/media.m3u8").to_string();
-    // 1re copie : b absent (404), a copié.
-    server.fault("/b.ts", Fault::NotFound);
-    let id = t
-        .download_start(hls_request(
-            &url,
-            DownloadDest::Workspace,
-            HlsCopyChoice::default(),
-        ))
-        .unwrap();
-    let (_, info) = wait_download(&t.rx, id);
-    assert_eq!(info.state, DownloadState::Done, "{info:?}");
-    server.clear_faults("/b.ts");
-    // Reprise : a sauté (3 Mio de progression), b retenu ; 4 Mio de place.
-    server.fault("/b.ts", Fault::OnGet(Box::new(Fault::Hold)));
-    let used = ws.usage().unwrap().instance_bytes;
-    ws.set_max_bytes(Some(used + (4 << 20)));
-    let id = t
-        .download_start(hls_request(
-            &url,
-            DownloadDest::Workspace,
-            HlsCopyChoice::default(),
-        ))
-        .unwrap();
-    wait_get(&server, "/b.ts");
-    // 2,5 Mio annoncés : la place de la copie (4 Mio, presque rien encore écrit) est réservée.
-    let other = t
-        .download_start(request(
-            server.url("/other.ts").as_str(),
-            DownloadDest::Workspace,
-        ))
-        .unwrap();
-    let (_, oinfo) = wait_download(&t.rx, other);
-    server.clear_faults("/b.ts");
-    let (_, info) = wait_download(&t.rx, id);
-    let max = ws.max_bytes().unwrap();
-    let now = ws.usage().unwrap().instance_bytes;
-    assert!(now <= max, "{now} > {max} ({oinfo:?}, {info:?})");
-    assert_eq!(oinfo.state, DownloadState::Failed, "{oinfo:?}");
-    assert_eq!(info.state, DownloadState::Done, "{info:?}");
-}
-
-/// Demande du porteur : un lien dans la destination est donné comme la raison, avec son chemin, qu'il
-/// touche une partie de la copie ou le manifeste (jamais droits, disque plein ou réseau).
-#[ma_trace::covers("NET.DL.02")]
-#[test]
-fn linked_folder_is_named_as_the_reason() {
-    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
-    let server = TestServer::start(fx.dir().to_owned());
-    let ws = workspace();
-    let t = engine(&ws, None);
-    let copy = || {
-        let r = hls_request(
-            server.url(fx.master()).as_str(),
-            DownloadDest::Workspace,
-            HlsCopyChoice::default(),
-        );
-        wait_download(&t.rx, t.download_start(r).unwrap()).1
-    };
-    let first = PathBuf::from(copy().path.unwrap());
-    let host = first.parent().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let link = |dir: &Path, name: &str| {
-        std::fs::rename(dir, outside.path().join(name)).unwrap();
-        std::os::unix::fs::symlink(outside.path().join(name), dir).unwrap();
-        dir.to_str().unwrap().to_owned()
-    };
-    let path = link(&host.join("v0"), "v0");
-    let info = copy();
-    assert_eq!(info.state, DownloadState::Done, "{info:?}");
-    let detail = info.missing_detail.unwrap();
-    // Sa playlist et ses deux segments.
-    assert_eq!(detail.len(), 3, "{detail:?}");
-    for m in &detail {
-        assert_eq!(
-            m.cause,
-            MissingCause::Link {
-                path: path.clone(),
-                outside: true
-            }
-        );
-    }
-    let path = link(host, "hote");
-    let info = copy();
-    assert_eq!(error_id(&info), "download-link");
-    let Some(ApiError::Download { message }) = info.error else {
-        panic!("{:?}", info.error);
-    };
-    assert_eq!(
-        message.params,
-        [
-            ("path".to_owned(), ParamValue::Text(path)),
-            ("outside".to_owned(), ParamValue::Text("yes".to_owned())),
-        ]
-    );
-}
-
-/// Relecture z1-I2 : le bilan d'une copie relancée compte les fichiers remplacés et ceux gardés
-/// sans vérification.
-#[ma_trace::covers("NET.DL.02")]
-#[test]
-fn relaunched_copy_reports_replaced_and_unverified_files() {
+fn a_second_copy_takes_a_new_folder() {
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
     let server = TestServer::start(fx.dir().to_owned());
     let ws = workspace();
@@ -1796,19 +1649,26 @@ fn relaunched_copy_reports_replaced_and_unverified_files() {
         );
         let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
         assert_eq!(info.state, DownloadState::Done, "{info:?}");
-        (info.replaced, info.unverified)
+        assert_eq!((info.replaced, info.unverified), (Some(0), Some(0)));
+        let path = PathBuf::from(info.path.unwrap());
+        copy_folder(&ws.dir().join("downloads"), &server, &path)
     };
-    assert_eq!(copy(), (Some(0), Some(0)));
-    let seg = fx.dir().join(fx.segment(0, 0));
-    let bytes = std::fs::read(&seg).unwrap();
-    std::fs::write(&seg, &bytes[188..]).unwrap();
-    server.fault(&fx.segment(0, 2), Fault::NoHead);
-    assert_eq!(copy(), (Some(1), Some(1)));
+    let first = copy();
+    let seg = first.join("v1/seg-00001.ts");
+    std::fs::write(&seg, b"temoin").unwrap();
+    let second = copy();
+    assert_ne!(first, second);
+    assert_eq!(std::fs::read(&seg).unwrap(), b"temoin");
+    let whole = std::fs::read(second.join("v1/seg-00001.ts")).unwrap();
+    assert_eq!(
+        whole,
+        std::fs::read(fx.dir().join(fx.segment(0, 0))).unwrap()
+    );
 }
 
-/// Relecture du lot 1 (I1, m1) : dans le dossier Téléchargements, rien n'est remplacé ; le bilan ou
-/// l'échec nomme le fichier.
-#[ma_trace::covers("NET.DL.02")]
+/// Relecture du lot 1 (I1, m1) : dans le dossier Téléchargements, rien n'est remplacé : un dossier ou
+/// un fichier au nom de la copie lui en fait prendre un autre.
+#[ma_trace::covers("NET.DL.02", "COPY.SAFE.01")]
 #[test]
 fn copy_to_downloads_never_replaces_a_file() {
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
@@ -1822,44 +1682,24 @@ fn copy_to_downloads_never_replaces_a_file() {
             DownloadDest::Downloads,
             HlsCopyChoice::default(),
         );
-        wait_download(&t.rx, t.download_start(r).unwrap()).1
+        let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
+        assert_eq!(info.state, DownloadState::Done, "{info:?}");
+        copy_folder(downloads.path(), &server, Path::new(&info.path.unwrap()))
     };
-    let host = downloads
-        .path()
-        .join(format!("127.0.0.1:{}", server.port()));
-    std::fs::create_dir(&host).unwrap();
-    let master = host.join(fx.master());
-    std::fs::write(&master, b"temoin").unwrap();
-    let info = copy();
-    assert_eq!(error_id(&info), "download-occupied");
-    assert_eq!(std::fs::read(&master).unwrap(), b"temoin");
-    std::fs::remove_file(&master).unwrap();
-    // Un dossier à cette place : la raison le dit.
-    std::fs::create_dir(&master).unwrap();
-    let Some(ApiError::Download { message }) = copy().error else {
-        panic!("copie acceptée");
-    };
-    let text = |s: &str| ParamValue::Text(s.to_owned());
-    assert_eq!(message.id, "download-occupied");
-    assert_eq!(
-        message.params,
-        [
-            ("path".to_owned(), text(master.to_str().unwrap())),
-            ("folder".to_owned(), text("yes")),
-        ]
-    );
-    std::fs::remove_dir(&master).unwrap();
-    assert_eq!(copy().state, DownloadState::Done);
-    let seg = host.join(fx.segment(0, 1));
-    std::fs::write(&seg, b"temoin").unwrap();
-    let info = copy();
-    assert_eq!(std::fs::read(&seg).unwrap(), b"temoin");
-    assert_eq!(info.replaced, Some(0));
-    let path = seg.to_str().unwrap().to_owned();
-    assert_eq!(
-        info.missing_detail.unwrap()[0].cause,
-        MissingCause::Occupied { path }
-    );
+    let first = copy();
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    std::fs::write(first.join("master.m3u8"), b"temoin").unwrap();
+    let second = copy();
+    assert_ne!(first, second);
+    assert_eq!(names(&first), ["master.m3u8"]);
+    std::fs::remove_dir_all(&second).unwrap();
+    std::fs::write(&second, b"temoin").unwrap();
+    let third = copy();
+    assert!(third != first && third != second);
+    assert_eq!(std::fs::read(&second).unwrap(), b"temoin");
+    let kept = std::fs::read(first.join("master.m3u8")).unwrap();
+    assert_eq!(kept, b"temoin");
 }
 
 /// MPD du corpus servi, avec ses éditions `(de, vers)`.
@@ -1936,6 +1776,7 @@ fn dash_plan_view() {
     assert_eq!(view.estimate_bytes, 1_400_000 * 12 / 8);
     assert!(view.free_bytes > 0 && !view.live);
     assert_eq!((view.online, view.xlinks), (0, 0));
+    assert!(view.mpd_rewritten);
     let one = plan(DashCopyChoiceView {
         reps: Some(vec![DashRepKey {
             period: 0,
@@ -1954,8 +1795,8 @@ fn dash_plan_view() {
     );
 }
 
-/// Copie DASH finie : manifeste local rouvert, absents listés, Representations encore lues en ligne
-/// comptées.
+/// Copie DASH finie : manifeste local rouvert, absents listés, rien de lu en ligne (un modèle à
+/// requête est copié comme les autres).
 #[ma_trace::covers("NET.DL.03")]
 #[test]
 fn dash_copy_opens_as_local_manifest() {
@@ -1976,39 +1817,31 @@ fn dash_copy_opens_as_local_manifest() {
     assert_eq!(info.files_total, Some(22));
     let lost = server.url("/seg-1-3.m4s").to_string();
     assert_eq!(info.missing, std::slice::from_ref(&lost));
-    assert_eq!(info.online, Some(1));
+    assert_eq!(info.online, Some(0));
     let path = PathBuf::from(info.path.expect("manifeste local"));
     assert!(path.starts_with(ws.dir().join("downloads")));
     t.open(&path, None);
     common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
 }
 
-/// Seule vidéo d'un MPD sans aucun fichier dans la copie : le manifeste s'ouvre quand même ; la
+/// Seule vidéo d'un MPD hors du choix : le manifeste s'ouvre quand même ; la
 /// demander dit qu'elle n'est pas copiée.
 #[ma_trace::covers("NET.DL.03")]
 #[test]
 fn dash_copy_without_its_video_still_opens() {
-    let (fx, server) = dash_server("dash_multiperiod", &[]);
-    let video = ma_open::ott::open_dash_manifest(
-        &ma_open::Location::File(fx.mpd.clone()),
-        &(Arc::new(ma_open::FsResolver) as Arc<dyn ma_open::Resolver>),
-        &std::sync::atomic::AtomicBool::new(false),
-    )
-    .unwrap();
-    let d = video.dash().unwrap();
-    for &r in &d.variant_reps {
-        let segs = d.segments(r).unwrap();
-        let init = segs.init().map(|(u, _)| u);
-        for u in segs.iter().map(|s| s.uri).chain(init) {
-            let _ = std::fs::remove_file(u.to_file_path().unwrap());
-        }
-    }
+    let (_fx, server) = dash_server("dash_multiperiod", &[]);
     let ws = workspace();
     let t = engine(&ws, None);
     let url = server.url("/manifest.mpd").to_string();
-    let id = t
-        .download_start(dash_request(&url, DownloadDest::Workspace))
-        .unwrap();
+    let audio = DashCopyChoiceView {
+        reps: Some(Vec::new()),
+        ..dash_all()
+    };
+    let r = DownloadRequest {
+        dash: Some(audio),
+        ..dash_request(&url, DownloadDest::Workspace)
+    };
+    let id = t.download_start(r).unwrap();
     let (_, info) = wait_download(&t.rx, id);
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
     let path = PathBuf::from(info.path.expect("manifeste local"));
@@ -2058,10 +1891,10 @@ fn live_copy_keeps_its_window() {
     let (_, info) = wait_download(&t.rx, id);
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
     let path = PathBuf::from(info.path.expect("manifeste local"));
-    let mut copied: Vec<u64> = std::fs::read_dir(path.parent().unwrap())
+    let mut copied: Vec<u64> = std::fs::read_dir(path.with_file_name("v1"))
         .unwrap()
         .map(|f| f.unwrap().file_name().into_string().unwrap())
-        .filter_map(|f| f.strip_prefix("seg-0-")?.strip_suffix(".m4s")?.parse().ok())
+        .filter_map(|f| f.strip_prefix("seg-")?.strip_suffix(".m4s")?.parse().ok())
         .collect();
     copied.sort_unstable();
     assert!((1..=3).contains(&copied.len()), "{copied:?}");
@@ -2113,71 +1946,63 @@ fn dash_resource_is_playlist_kind() {
     assert_eq!(text_param(info.error.as_ref().unwrap(), "kind"), "dash");
 }
 
-/// Emplacement que des lecteurs liraient autrement : refusé dès le plan, HLS comme DASH, avec sa
-/// cause, le manifeste en cause, et qui doit changer (dossier choisi, ou adresse du serveur).
-#[ma_trace::covers("NET.DL.02", "NET.DL.03")]
+/// Dossier choisi que des lecteurs liraient autrement : refusé dès le plan, HLS comme DASH, avec sa
+/// cause, avant toute requête ; et refusé de même au lancement. L'adresse du serveur n'y change rien.
+#[ma_trace::covers("NET.DL.02", "NET.DL.03", "COPY.PATH.01")]
 #[test]
 fn refused_location_is_named_at_plan() {
     let (fx, server) = dash_server("dash_template_number", &[]);
     let root = fx.dir.path();
+    // Le serveur de test ne décode pas les chemins.
+    let odd = root.join("a%23b");
+    std::fs::create_dir(&odd).unwrap();
+    std::fs::copy(root.join("manifest.mpd"), odd.join("manifest.mpd")).unwrap();
     std::fs::write(
-        root.join("m.m3u8"),
-        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg-0-1.m4s\n#EXT-X-ENDLIST\n",
+        odd.join("m.m3u8"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.m4s\n#EXT-X-ENDLIST\n",
     )
     .unwrap();
-    std::fs::create_dir(root.join("a#b")).unwrap();
-    for f in ["manifest.mpd", "m.m3u8"] {
-        std::fs::copy(root.join(f), root.join("a#b").join(f)).unwrap();
+    let mpd = server.url("/a%23b/manifest.mpd").to_string();
+    let hls = server.url("/a%23b/m.m3u8").to_string();
+    let home = tempfile::tempdir().unwrap();
+    for (name, cause, character) in [
+        ("Quoi ?", "cut", "?"),
+        ("n#1", "cut", "#"),
+        ("a&b;", "ampersand", "&"),
+        ("a\\b", "character", "\\"),
+        ("%2e", "dots", ""),
+        ("$Number$", "identifier", ""),
+    ] {
+        let dir = home.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let ws = workspace();
+        let t = engine(&ws, Some(dir.clone()));
+        let to = DownloadDest::Downloads;
+        let start = t.download_start(dash_request(&mpd, to)).unwrap();
+        let mut refused = vec![
+            t.download_plan_dash(mpd.clone(), dash_all(), to)
+                .unwrap_err(),
+            wait_download(&t.rx, start).1.error.expect("refus"),
+        ];
+        // Un modèle d'adresses n'existe qu'en DASH.
+        if cause != "identifier" {
+            let all = HlsCopyChoice::default();
+            refused.push(t.download_plan(hls.clone(), all, to).unwrap_err());
+        }
+        for e in refused {
+            assert_eq!(e.message().id, "download-location-refused", "{e:?}");
+            assert_eq!(text_param(&e, "cause"), cause);
+            assert_eq!(text_param(&e, "character"), character);
+        }
+        assert_eq!(server.requests(), [], "{name}");
+        assert_eq!(names(&dir), Vec::<String>::new());
     }
     let ws = workspace();
-    let home = tempfile::tempdir().unwrap();
-    let odd = home.path().join("Quoi ?");
-    std::fs::create_dir(&odd).unwrap();
-    let t = engine(&ws, Some(odd));
-    let hls = |path: &str, dest| {
-        let url = server.url(path).to_string();
-        t.download_plan(url, HlsCopyChoice::default(), dest)
-            .expect_err("refus")
-    };
-    let dash = |path: &str, dest| {
-        let url = server.url(path).to_string();
-        t.download_plan_dash(url, dash_all(), dest)
-            .expect_err("refus")
-    };
-    let cases = [
-        (
-            hls("/m.m3u8", DownloadDest::Downloads),
-            "hls",
-            "folder",
-            "?",
-        ),
-        (
-            dash("/manifest.mpd", DownloadDest::Downloads),
-            "dash",
-            "folder",
-            "?",
-        ),
-        (
-            hls("/a%23b/m.m3u8", DownloadDest::Workspace),
-            "hls",
-            "address",
-            "#",
-        ),
-        (
-            dash("/a%23b/manifest.mpd", DownloadDest::Workspace),
-            "dash",
-            "address",
-            "#",
-        ),
-    ];
-    for (e, kind, place, character) in cases {
-        assert_eq!(e.message().id, "download-location-refused", "{e:?}");
-        assert_eq!(text_param(&e, "kind"), kind);
-        assert_eq!(text_param(&e, "place"), place);
-        assert_eq!(text_param(&e, "cause"), "character");
-        assert_eq!(text_param(&e, "character"), character);
-        assert!(text_param(&e, "url").starts_with("http://127.0.0.1:"));
-    }
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    t.download_plan_dash(mpd, dash_all(), to).expect("plan");
+    t.download_plan(hls, HlsCopyChoice::default(), to)
+        .expect("plan");
 }
 
 /// Budget d'un MPD : son genre et la borne atteinte.
@@ -2354,8 +2179,15 @@ fn partial_files_are_locked() {
         t.download_start(r).unwrap();
         let deadline = Instant::now() + WAIT;
         let part = loop {
-            let mut found = names(user.path()).into_iter().filter(|n| is_app_part(n));
-            let part = found.next().map(|n| user.path().join(n));
+            // Ceux d'une copie sont dans son dossier.
+            let dirs = names(user.path()).into_iter().map(|n| user.path().join(n));
+            let mut dirs: Vec<PathBuf> = dirs.filter(|d| d.is_dir()).collect();
+            dirs.push(user.path().to_owned());
+            let mut found = dirs
+                .iter()
+                .flat_map(|d| names(d).into_iter().map(|n| (d.join(&n), n)))
+                .filter(|(_, n)| is_app_part(n));
+            let part = found.next().map(|(p, _)| p);
             // Le seul qui reste écrit ses 100 octets et attend.
             if let Some(p) = part
                 && std::fs::metadata(&p).is_ok_and(|m| m.len() == 100)
@@ -2392,7 +2224,7 @@ fn dash_copy_cancels_quickly() {
         "{:?}",
         at.elapsed()
     );
-    no_part(&ws.dir().join("downloads"));
+    no_part(&only_folder(&ws.dir().join("downloads")));
 }
 
 /// Banc M-13 (M8d, Tâche 18 ; `docs/21-mesures-m8d.md`), hors de la CI : copie du MPD de 3 h du banc
