@@ -24,9 +24,9 @@ use ma_engine::api::{
     UnsupportedReason, ViewExport,
 };
 use ma_engine::{ExportHook, ExportPoint, TestHooks};
-use ma_testkit::corpus_file;
 use ma_testkit::dash::{DashFixture, DashSpec};
-use ma_testkit::hls::{HlsFixture, HlsSpec};
+use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
+use ma_testkit::{corpus_annex, corpus_file};
 
 /// En-tête fixe du CSV.
 const CSV_HEADER: &str = concat!(
@@ -669,7 +669,12 @@ fn no_export_replaces_a_file_of_the_open_manifest() {
     let t = engine_with_ffmpeg();
     let mut spec = HlsSpec::fmp4("hls_cmaf", 2, 3);
     spec.audio_rendition = None;
+    spec.variants[1].key = Some(HlsKeySpec {
+        method: "AES-128".into(),
+        keyformat: None,
+    });
     let fx = HlsFixture::build(&spec);
+    std::fs::write(fx.dir().join("key.bin"), [0x5A; 16]).unwrap();
     let s = t.open(&fx.dir().join(fx.master()), None);
     assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
     for name in [
@@ -679,6 +684,7 @@ fn no_export_replaces_a_file_of_the_open_manifest() {
         fx.segment(0, 2),
         fx.segment(1, 0),
         fx.init(1, 0),
+        "key.bin".to_owned(),
     ] {
         assert_refused(&t, s, &fx.dir().join(name));
     }
@@ -699,6 +705,24 @@ fn no_export_replaces_a_file_of_the_open_manifest() {
     assert!(files.len() > 4, "{files:?}");
     for path in files {
         assert_refused(&t, s, &path);
+    }
+}
+
+/// Fragment seul rouvert avec l'init désigné : l'un et l'autre sont le contenu ouvert, sans manifeste.
+#[ma_trace::covers("DIAG.EXPORT.01", "MP4.FRAG.01")]
+#[test]
+fn no_export_replaces_the_chosen_init() {
+    let t = engine_with_ffmpeg();
+    let [frag, init] = ["seul.m4s", "init.mp4"].map(|n| t.files.path().join(n));
+    std::fs::copy(corpus_file("frag_lone"), &frag).unwrap();
+    std::fs::copy(corpus_annex("frag_lone", "frag_lone_init.mp4"), &init).unwrap();
+    let s = t.open(&frag, None);
+    wait_index(&t, &t.rx);
+    let s = t.set_init_segment(s, init.to_str().unwrap()).expect("init");
+    while wait_state(&t.rx, SessionState::Ready, WAIT).expect("prête") != s {}
+    wait_index(&t, &t.rx);
+    for path in [&init, &frag] {
+        assert_refused(&t, s, path);
     }
 }
 

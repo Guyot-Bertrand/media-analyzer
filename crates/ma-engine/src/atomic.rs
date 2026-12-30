@@ -27,10 +27,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use ma_open::ott::OttMedia;
+use ma_open::ott::{OttMedia, SegmentTable};
 
 use crate::api::{ApiError, IoKind};
 use crate::convert;
@@ -75,6 +76,8 @@ pub(crate) struct Opened {
     pub id: Option<FileId>,
     /// Manifeste de la session, et ses fichiers locaux.
     pub ott: Option<OttMedia>,
+    /// Fragment seul et son init désigné, sans manifeste.
+    pub table: Option<Arc<SegmentTable>>,
 }
 
 impl Opened {
@@ -88,6 +91,7 @@ impl Opened {
         if self.id == Some(dest)
             || same(&self.path)
             || (self.ott.as_ref()).is_some_and(|o| o.any_local_file(&mut same))
+            || (self.table.as_ref()).is_some_and(|t| t.any_local_file(&mut same))
         {
             return Err(ApiError::Io {
                 kind: IoKind::OpenedMedia,

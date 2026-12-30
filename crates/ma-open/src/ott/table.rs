@@ -11,6 +11,7 @@
 //! illisibles). Les inits ont leurs propres clés dans le cache ([`Piece::key`]).
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -239,6 +240,11 @@ struct Dyn {
     after_missing: bool,
 }
 
+/// Chemin d'une adresse `file://`.
+pub(crate) fn local_path(u: &Url) -> Option<PathBuf> {
+    (u.scheme() == "file").then(|| u.to_file_path().ok())?
+}
+
 /// Table des segments d'une variante (voir le module).
 pub struct SegmentTable {
     fixed: Vec<Fixed>,
@@ -344,8 +350,13 @@ impl SegmentTable {
         self
     }
 
+    /// `is` vrai d'un des fichiers locaux de la table, segments et sections d'initialisation. Rien n'est lu.
+    pub fn any_local_file(&self, is: &mut dyn FnMut(&Path) -> bool) -> bool {
+        self.urls().filter_map(local_path).any(|p| is(&p))
+    }
+
     /// Adresses des segments et des sections d'initialisation.
-    pub(crate) fn urls(&self) -> impl Iterator<Item = &Url> {
+    fn urls(&self) -> impl Iterator<Item = &Url> {
         let segments = self.fixed.iter().map(|f| &f.url);
         segments.chain(self.inits.iter().map(|i| &i.url))
     }

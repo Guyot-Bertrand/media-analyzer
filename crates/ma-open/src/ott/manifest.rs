@@ -4,7 +4,7 @@
 //! sa playlist ni son MPD (décision 3).
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use ma_core::{Family, Message};
@@ -14,6 +14,7 @@ use ma_io::NetErrorKind;
 use url::Url;
 
 use super::dash::{DashModel, DashSegments};
+use super::table::local_path;
 use super::{KeyInfo, SegmentTable, VariantRef};
 use crate::registry::Location;
 
@@ -259,7 +260,7 @@ impl OttManifest {
         self.dash.as_ref()
     }
 
-    /// Adresses des playlists médias, des segments et des sections d'initialisation (HLS).
+    /// Adresses des playlists médias, des segments, des sections d'initialisation et des clés (HLS).
     fn hls_urls(&self) -> impl Iterator<Item = Url> + '_ {
         let written = self.variants.iter().map(|v| Some(&v.uri));
         let written = written.chain(self.renditions.iter().map(|r| r.uri.as_ref()));
@@ -271,7 +272,8 @@ impl OttManifest {
         let segments = read.flatten().flat_map(|p| &p.segments);
         let media = segments.flat_map(|s| {
             let init = s.map.as_ref().and_then(|m| m.uri.url().ok());
-            s.uri.url().ok().into_iter().chain(init)
+            let key = s.key.as_ref().and_then(|k| k.uri.as_ref()?.url().ok());
+            s.uri.url().ok().into_iter().chain(init).chain(key)
         });
         lists.chain(media)
     }
@@ -356,7 +358,7 @@ pub struct OttMedia {
 const MAX_LOCAL_FILES: u64 = super::MAX_SEGMENTS as u64;
 
 impl OttMedia {
-    /// `is` vrai d'un des fichiers locaux du contenu : manifeste, playlists médias, segments et sections
+    /// `is` vrai d'un des fichiers locaux du contenu : manifeste, playlists médias, segments, clés et sections
     /// d'initialisation de toutes les variantes et de tous les rendus ; d'une copie, tout ce que sa table
     /// cite, et elle-même. Un MPD de plus de [`MAX_LOCAL_FILES`] segments n'est regardé que jusque-là, la
     /// variante ouverte d'abord. Rien n'est lu.
@@ -367,21 +369,18 @@ impl OttMedia {
         }
         let own = match &m.location {
             Location::File(p) => is(p),
-            Location::Url(u) => local(u).is_some_and(|p| is(&p)),
+            Location::Url(u) => local_path(u).is_some_and(|p| is(&p)),
             Location::Variant { .. } => false,
         };
-        let mut at = |u: &Url| local(u).is_some_and(|p| is(&p));
-        own || self.table.as_ref().is_some_and(|t| t.urls().any(&mut at))
-            || match &m.dash {
-                Some(dash) => dash_urls(dash).any(|u| at(&u)),
-                None => m.hls_urls().any(|u| at(&u)),
-            }
+        if own || (self.table.as_ref()).is_some_and(|t| t.any_local_file(is)) {
+            return true;
+        }
+        let mut at = |u: &Url| local_path(u).is_some_and(|p| is(&p));
+        match &m.dash {
+            Some(dash) => dash_urls(dash).any(|u| at(&u)),
+            None => m.hls_urls().any(|u| at(&u)),
+        }
     }
-}
-
-/// Chemin d'une adresse `file://`.
-fn local(u: &Url) -> Option<PathBuf> {
-    (u.scheme() == "file").then(|| u.to_file_path().ok())?
 }
 
 /// Adresses des inits et des segments de toutes les Representations.

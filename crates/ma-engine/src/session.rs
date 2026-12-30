@@ -268,9 +268,15 @@ impl Session {
                 table: None,
             })
         });
+        // Celle d'un manifeste est dans `ott`.
+        let of_bmff = d
+            .media
+            .as_ref()
+            .and_then(|m| m.bmff()?.segment_table().cloned());
         Opened {
             path: self.path.clone(),
             id: self.id_on_disk.get().copied(),
+            table: of_bmff.filter(|_| ott.is_none()),
             ott,
         }
     }
