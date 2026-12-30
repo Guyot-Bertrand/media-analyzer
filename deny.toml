@@ -22,10 +22,6 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant, fusionné dans zbus 6 ; tiré par zbus 5 de tauri-plugin-single-instance ; sans faille connue" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names, fusionné dans zbus 6 ; tiré par zbus 5 de tauri-plugin-single-instance ; sans faille connue" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, fusionné dans zbus 6 ; tiré par zbus 5 de tauri-plugin-single-instance ; sans faille connue" },
-  # Vraie faille, à la différence des avis ci-dessus : déni de service local par zbus 5, corrigé en
-  # 6.9. Aucune version stable de `tauri-plugin-single-instance` n'emploie zbus 6. Ignorée par décision
-  # du porteur (2026-12-27) tant qu'aucun correctif n'est disponible. À RETIRER dès qu'il y en a un :
-  # à vérifier à chaque jalon, au plus tard à la 0.10.0.
 ]
 
 [licenses]
