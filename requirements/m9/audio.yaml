@@ -1,5 +1,5 @@
 # Médias sans vidéo et navigation par trame audio (étape M9-0b)
-# Validées par le porteur le 2026-12-30. Conception approuvée le 2026-12-30 :
+# Validées par le porteur le 2026-12-30 ; PERF.AUD.01 et PERF.AUD.02 restent draft jusqu'à leur banc de mesure. Conception approuvée le 2026-12-30 :
 # docs/superpowers/specs/2026-12-30-m9-0-media-sans-video-design.md, lue à travers sa note de tête (découpage, maquettes) ;
 # maquettes : docs/design/HANDOFF.md, section M9 ; écrans M9* et Nav*, planche EtatsM9.
 #
@@ -638,7 +638,7 @@
     - "Pendant l'indexation, les mêmes pas dans la partie lue restent sous 200 ms au p95."
   levels: [measure]
   source: "conception M9-0, « Échelle » (jusqu'à 2 h) ; liens PERF.STEP.01, PERF.NAV.01"
-  status: validated
+  status: draft
 
 - id: PERF.AUD.02
   title: "Ouverture et indexation d'un média sans vidéo"
@@ -651,4 +651,4 @@
     - "L'indexation de `mpts_long` dure au plus 1,02 fois sa durée d'avant l'étape."
   levels: [measure]
   source: "conception M9-0, « Échelle » ; liens PERF.OPEN.01, PERF.INDEX.02, PERF.NAV.01"
-  status: validated
+  status: draft

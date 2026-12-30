@@ -1,5 +1,5 @@
 # Navigation par la sélection dans l'arbre (étape M9-0a)
-# À valider par le porteur. Conception approuvée le 2026-12-30 :
+# Validées par le porteur le 2026-12-30 ; PERF.NAV.01 reste draft jusqu'à son banc de mesure. Conception approuvée le 2026-12-30 :
 # docs/superpowers/specs/2026-12-30-m9-0a-navigation-design.md ; maquettes : docs/design/HANDOFF.md, « Navigation par la
 # sélection dans l'arbre » (le tableau fait foi), planche NavMatrice et écrans Nav*.
 #
@@ -482,4 +482,4 @@
     - "L'indexation de `mpts_long` et son analyse TR 101 290 durent chacune au plus 1,02 fois leur durée d'avant l'étape."
   levels: [measure]
   source: "conception M9-0a ; durées typiques données par le porteur (quelques minutes, jusqu'à 2 h) ; liens RPT.SCALE.01, PERF.OPEN.01"
-  status: validated
+  status: draft
