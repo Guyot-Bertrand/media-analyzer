@@ -30,8 +30,9 @@ fn playlist_uris(text: &str) -> Vec<&str> {
                 let before = &line[..at];
                 // Dans une valeur entre guillemets, VLC ne lit pas de nom.
                 let quoted = !before.matches('"').count().is_multiple_of(2);
-                let name = before.rsplit([',', ':']).next().unwrap_or(before);
-                let mut name = name.to_owned();
+                // La liste commence au premier « : » de la ligne ; un autre fait partie du nom.
+                let list = before.split_once(':').map_or("", |(_, list)| list);
+                let mut name = list.rsplit(',').next().unwrap_or(list).to_owned();
                 name.retain(|c| c.is_ascii_uppercase() || c == '-');
                 let vlc = !quoted && name == "URI";
                 if vlc || searched.iter().any(|n| before.ends_with(n)) {
