@@ -1203,6 +1203,98 @@ mod naive {
         out
     }
 
+    /// Adresses qu'ouvrirait VLC 3 : ses `BaseURL` sont des morceaux collés, pas des adresses. Un
+    /// morceau relatif retire le dernier s'il ne finit pas par « / », **tout entier** (dossier
+    /// compris), et « .. » n'est réduit qu'à l'ouverture. Une valeur héritée se lit aussi à son niveau,
+    /// sans la `BaseURL` de la Representation, et plus bas tant que rien ne la redéfinit.
+    pub fn vlc(text: &str, at: &str) -> BTreeSet<String> {
+        let dir = at.rsplit_once('/').unwrap().0;
+        let mut out = BTreeSet::new();
+        vlc_walk(
+            &read(text),
+            &[vec![format!("{dir}/")]],
+            &Vec::new(),
+            &mut out,
+        );
+        out.iter().filter_map(|s| path(s)).collect()
+    }
+
+    fn vlc_append(parts: &[String], v: &str) -> Vec<String> {
+        if v.contains("://") {
+            return vec![v.to_owned()];
+        }
+        let mut parts = parts.to_vec();
+        if parts.last().is_some_and(|p| !p.ends_with('/')) {
+            parts.pop();
+        }
+        if v.starts_with('/') {
+            parts.clear();
+        }
+        parts.push(v.to_owned());
+        parts
+    }
+
+    /// Valeurs lues, chacune sous sa déclaration, son élément et son attribut.
+    type Leaves = Vec<((String, String, String), String)>;
+
+    fn vlc_values(sort: &str, n: &Node, out: &mut Leaves) {
+        for (k, v) in &n.attrs {
+            let mut own = Vec::new();
+            let alone = Node {
+                attrs: vec![(k.clone(), v.clone())],
+                ..Node::default()
+            };
+            values(&alone, &mut own);
+            // L'attribut et l'élément d'un init se redéfinissent l'un l'autre.
+            let key = match (n.name.as_str(), k.as_str()) {
+                (_, "initialization") | ("initialization", _) => ("init".to_owned(), String::new()),
+                _ => (n.name.clone(), k.clone()),
+            };
+            let key = (sort.to_owned(), key.0, key.1);
+            out.extend(own.into_iter().map(|v| (key.clone(), v)));
+        }
+        for c in &n.children {
+            vlc_values(sort, c, out);
+        }
+    }
+
+    fn vlc_walk(n: &Node, above: &[Vec<String>], up: &Leaves, out: &mut BTreeSet<String>) {
+        let own = n.children.iter().filter(|c| c.name == "baseurl");
+        let mut here: Vec<Vec<String>> = own
+            .filter_map(|c| c.texts.last())
+            .flat_map(|t| above.iter().map(|b| vlc_append(b, t.trim())))
+            .collect();
+        if here.is_empty() {
+            here = above.to_vec();
+        }
+        let mut leaves = Leaves::new();
+        for c in &n.children {
+            if !LEVELS.contains(&c.name.as_str()) {
+                vlc_values(&c.name, c, &mut leaves);
+            }
+        }
+        let again: BTreeSet<_> = leaves.iter().map(|(k, _)| k.clone()).collect();
+        // Une déclaration propre d'une autre sorte cache celle du dessus.
+        let sorts = ["segmenttemplate", "segmentlist", "segmentbase"];
+        let own = n.children.iter().map(|c| c.name.as_str());
+        let own: Vec<&str> = own.filter(|c| sorts.contains(c)).collect();
+        let read = |sort: &str| own.is_empty() || own.contains(&sort) || !sorts.contains(&sort);
+        let kept = up.iter().filter(|(k, _)| !again.contains(k) && read(&k.0));
+        leaves.extend(kept.cloned());
+        for b in &here {
+            out.insert(b.concat());
+            // Un refus cache la valeur du dessus, mais n'est ni un fichier ni un hôte.
+            let read = leaves.iter().map(|(_, v)| v);
+            let read = read.filter(|v| !v.starts_with("media-analyzer-refused:"));
+            out.extend(read.map(|v| vlc_append(b, v).concat()));
+        }
+        for c in &n.children {
+            if LEVELS.contains(&c.name.as_str()) || c.name.is_empty() {
+                vlc_walk(c, &here, &leaves, out);
+            }
+        }
+    }
+
     const LEVELS: [&str; 4] = ["mpd", "period", "adaptationset", "representation"];
 
     fn values(n: &Node, out: &mut Vec<String>) {

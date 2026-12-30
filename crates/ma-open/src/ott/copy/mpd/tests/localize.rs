@@ -136,7 +136,16 @@ fn named(
 }
 
 fn run(p: &Plan, text: &str) -> Localized {
-    try_run(p, text, u64::MAX, false).unwrap()
+    let out = try_run(p, text, u64::MAX, false).unwrap();
+    // Une adresse refusée se lit, et reste courte.
+    for u in &out.refused {
+        assert!(
+            (u.as_str() != REFUSED_URI || text.contains(REFUSED_URI))
+                && u.as_str().len() <= 4 << 10,
+            "{u}\n{text}"
+        );
+    }
+    out
 }
 
 fn try_run(p: &Plan, text: &str, room: u64, cancel: bool) -> Result<Localized, CopyError> {
@@ -185,7 +194,8 @@ fn assert_faithful(p: &Plan, out: &str, from: &str) {
     }
 }
 
-/// Toute URI de `out` est fabriquée, absolue ou refusée .
+/// Toute URI de `out` est fabriquée, absolue ou refusée, sans « .. » ; et VLC, qui ne
+/// résout pas une adresse, reste dans la copie.
 fn assert_no_server_text(p: &Plan, out: &str, from: &str) {
     let mut fabricated: HashSet<String> = ["./", "absent.bin"].map(str::to_owned).into();
     let mut dirs = HashSet::new();
@@ -203,7 +213,6 @@ fn assert_no_server_text(p: &Plan, out: &str, from: &str) {
         for n in init.iter().chain(segs) {
             let n = n.as_str();
             fabricated.insert(n.to_owned());
-            fabricated.insert(format!("../{n}"));
             fabricated.extend(n.rsplit('/').next().map(str::to_owned));
         }
     }
@@ -215,6 +224,19 @@ fn assert_no_server_text(p: &Plan, out: &str, from: &str) {
                 || v.starts_with("http://")
                 || v.starts_with(REFUSED_URI),
             "{v} : {from}\n{out}"
+        );
+    }
+    for uri in ma_dash::mpd_uris(out).unwrap() {
+        let v = &out[uri.range];
+        assert!(
+            v.split(['/', '\\']).all(|p| p != ".."),
+            "{v} : {from}\n{out}"
+        );
+    }
+    for f in naive::vlc(out, &format!("{ROOT}/manifest.mpd")) {
+        assert!(
+            format!("{f}/").starts_with(&format!("{ROOT}/")),
+            "{f} : {from}\n{out}"
         );
     }
 }
@@ -526,7 +548,7 @@ fn mixed_choice_overrides_in_the_representation() {
         "",
         "<SegmentTemplate duration=\"2\" initialization=\"init.mp4\" media=\"seg-$Number%05d$.bin\"/>",
         "<BaseURL>http://h.test/a/b/manifest.mpd</BaseURL><SegmentTemplate media=\"http://h.test/a/b/v0/$Number$.m4s\" initialization=\"http://h.test/a/b/v0/init.mp4\"/>",
-        "<BaseURL>v2/</BaseURL>",
+        "<BaseURL>v2/</BaseURL><SegmentTemplate media=\"seg-$Number%05d$.bin\" initialization=\"init.mp4\"/>",
     );
     assert_eq!(out, want);
     // Une autre extension sous le même modèle : ses propres attributs.
@@ -542,7 +564,7 @@ fn mixed_choice_overrides_in_the_representation() {
     let p = plan(text, AT, &|r| r.rep == 0);
     let out = run(&p, text).text;
     assert!(
-        out.contains("<m:Representation id=\"a\"><m:BaseURL>v1/</m:BaseURL></m:Representation>")
+        out.contains("<m:Representation id=\"a\"><m:BaseURL>v1/</m:BaseURL><m:SegmentTemplate media=\"seg-$Number%05d$.bin\"/></m:Representation>")
             && out.contains(
                 "<m:SegmentTemplate media=\"http://h.test/a/b/b-$Number$\"/></m:Representation>"
             ),
@@ -676,6 +698,221 @@ fn wider_choice_keeps_the_names() {
     }
 }
 
+const FIRST: RepRef = RepRef {
+    period: 0,
+    set: 0,
+    rep: 0,
+};
+const SECOND: RepRef = RepRef { rep: 1, ..FIRST };
+
+/// VLC retire tout le morceau « v2/media.mp4 » : l'oracle le voit sortir.
+#[covers("COPY.NAME.01")]
+#[test]
+fn vlc_reader_drops_whole_components() {
+    let text = mpd_with(
+        "",
+        "",
+        "<SegmentBase><Initialization sourceURL=\"../v1/init.mp4\"/></SegmentBase>",
+        "<BaseURL>v2/media.mp4</BaseURL>",
+        "",
+    );
+    let seen = naive::vlc(&text, "/d/copie/manifest.mpd");
+    assert!(seen.contains("/d/v1/init.mp4"), "{seen:?}");
+    assert!(seen.contains("/d/copie/v2/media.mp4"), "{seen:?}");
+}
+
+/// Un init séparé, partagé par deux fichiers entiers : un dossier pour tous, jamais de « .. ».
+#[covers("COPY.PLAY.01")]
+#[test]
+fn separate_init_shares_the_folder_of_its_files() {
+    let base = |v: &str| format!("<BaseURL>{v}</BaseURL>");
+    let init = "<Initialization sourceURL=\"i.mp4\"/>";
+    let set = format!("<SegmentBase indexRange=\"10-20\">{init}</SegmentBase>");
+    let text = mpd_with("", "", &set, &base("f0.mp4"), &base("f1.mp4"));
+    let p = plan(&text, AT, ALL);
+    let out = run(&p, &text);
+    assert_eq!(out.uncopiable, []);
+    assert_eq!(p.folders[&FIRST], p.folders[&SECOND]);
+    assert_faithful(&p, &out.text, "init séparé");
+    assert_no_server_text(&p, &out.text, "init séparé");
+
+    // Rangé ailleurs par une autre sorte de déclaration : dite, l'autre est copiée.
+    let list = format!("<SegmentList>{init}<SegmentURL media=\"1.m4s\"/></SegmentList>");
+    let own = format!("{}<SegmentBase>{init}</SegmentBase>", base("f1.mp4"));
+    let text = mpd_with("", "", "", &list, &own);
+    let mut p = plan(&text, AT, ALL);
+    let out = run(&p, &text);
+    assert_eq!(out.uncopiable, [(SECOND, Uncopiable::InitElsewhere)]);
+    p.planned.remove(&SECOND);
+    assert_faithful(&p, &out.text, "init ailleurs");
+    assert_no_server_text(&p, &out.text, "init ailleurs");
+}
+
+/// Une seconde `BaseURL` d'un niveau qui contient une ressource copiée ne mène pas au serveur ; celle
+/// d'un niveau resté en ligne y mène, et elle est dite.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn alternates_of_copied_levels_stay_in_the_copy() {
+    let two = |v: &str| format!("<BaseURL>{v}/</BaseURL><BaseURL>http://cdn.test/{v}/</BaseURL>");
+    let set = format!("{}{NUMBERED}", two("set"));
+    let text = mpd_with(&two("mpd"), &two("period"), &set, &two("r0"), &two("r1"));
+    let p = plan(&text, AT, ALL);
+    let out = run(&p, &text);
+    assert!(!out.text.contains("cdn.test"), "{}", out.text);
+    assert!(out.kept.is_empty() && out.refused.is_empty());
+    assert_faithful(&p, &out.text, "secondes");
+
+    let p = plan(&text, AT, &|r| r.rep == 0);
+    let out = run(&p, &text);
+    let kept: Vec<&str> = out.kept.iter().map(Url::as_str).collect();
+    assert_eq!(kept, ["http://cdn.test/r1/"]);
+    assert_eq!(out.text.matches("cdn.test").count(), 1, "{}", out.text);
+
+    let p = plan(&text, AT, &|_| false);
+    assert_eq!(run(&p, &text).kept.len(), 5);
+}
+
+/// Un modèle hérité est redit dans chaque Representation copiée, durées et timeline exceptées ; une
+/// liste héritée a des noms complets : les deux se lisent sans la `BaseURL` de la Representation.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn inherited_declarations_are_read_without_the_representation_base() {
+    let text = mpd_with("", NUMBERED, "", "", "");
+    let p = plan(&text, AT, ALL);
+    let out = run(&p, &text).text;
+    let own = "<SegmentTemplate media=\"seg-$Number%05d$.bin\" initialization=\"init.mp4\"/>";
+    assert_eq!(out.matches(own).count(), 2, "{out}");
+
+    let list = "<SegmentList duration=\"2\"><Initialization sourceURL=\"i\"/><SegmentURL media=\"a\"/><SegmentURL media=\"b\"/></SegmentList>";
+    let text = mpd_with("", "", list, "", "");
+    let p = plan(&text, AT, ALL);
+    let out = run(&p, &text).text;
+    assert!(
+        out.contains("sourceURL=\"v1/init.mp4\"") && out.contains("media=\"v1/seg-00002.bin\""),
+        "{out}"
+    );
+    assert_eq!(out.matches("<BaseURL>./</BaseURL>").count(), 2, "{out}");
+    assert_faithful(&p, &out, "liste héritée");
+}
+
+/// Init ou segment incalculable : dit par `localize`, avec sa raison, une seule fois.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn uncomputable_addresses_are_said_with_their_reason() {
+    let local = || RepFate::Local {
+        folder: "v1".to_owned(),
+        media: Media::Segment,
+    };
+    for (own, why) in [
+        (
+            "<SegmentTemplate media=\"$Number$\" initialization=\"http://[\"/>",
+            Uncopiable::Init,
+        ),
+        (
+            "<SegmentTemplate media=\"http://[$Number$\"/>",
+            Uncopiable::Segment(0),
+        ),
+        (
+            "<SegmentTemplate media=\"http://[\"/>",
+            Uncopiable::Segment(0),
+        ),
+        (
+            "<SegmentList><Initialization sourceURL=\"a\" range=\"9-1\"/><SegmentURL media=\"a\"/></SegmentList>",
+            Uncopiable::Init,
+        ),
+        (
+            "<SegmentList><SegmentURL media=\"a\"/><SegmentURL media=\"http://[\"/></SegmentList>",
+            Uncopiable::Segment(1),
+        ),
+    ] {
+        let set = if own.contains("List") { "" } else { NUMBERED };
+        let text = mpd_with("", "", set, own, "<SegmentTemplate media=\"$Number$\"/>");
+        let mut p = plan(&text, AT, ALL);
+        // Même la ressource qui se calcule a son nom.
+        p.names.name(
+            "v1",
+            Role::Segment,
+            Media::Segment,
+            &p.at.join("a").unwrap(),
+        );
+        p.fates.insert(FIRST, local());
+        p.planned.remove(&FIRST);
+        let out = run(&p, &text);
+        assert_eq!(out.uncopiable, [(FIRST, why)], "{own}\n{}", out.text);
+        assert_eq!(out.refused, [], "{own}");
+        assert_no_server_text(&p, &out.text, own);
+        assert_faithful(&p, &out.text, own);
+    }
+}
+
+/// Un nom du modèle tenu par une autre adresse : la Representation n'est pas écrite fausse.
+#[covers("COPY.NAME.01")]
+#[test]
+fn template_names_of_another_address_are_unfaithful() {
+    let text = mpd_with("", "", "", NUMBERED, "<BaseURL>f</BaseURL>");
+    let mut p = plan(&text, AT, ALL);
+    let mut names = Names::new();
+    names.name(
+        "v1",
+        Role::Numbered(1),
+        Media::Other,
+        &u("http://h.test/autre"),
+    );
+    for url in ["v0/init.mp4", "f"] {
+        names.name("v1", Role::Init, Media::Other, &p.at.join(url).unwrap());
+    }
+    p.names = names;
+    assert_eq!(run(&p, &text).uncopiable, [(FIRST, Uncopiable::Unfaithful)]);
+}
+
+/// La place ne compte que le texte rendu.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn room_is_the_text_returned() {
+    let mut all = corpus();
+    all.extend(forms().into_iter().map(|(n, t)| (n.to_owned(), t)));
+    for (name, text) in all {
+        let p = plan(&text, AT, ALL);
+        let n = run(&p, &text).text.len() as u64;
+        let mut room = n + 7;
+        let cancel = AtomicBool::new(false);
+        let out = localize(
+            &text, &p.model, &p.at, &p.fates, &p.names, &mut room, &cancel,
+        );
+        assert!(out.is_ok(), "{name}");
+        assert_eq!(room, 7, "{name}");
+        assert!(try_run(&p, &text, n - 1, false).is_err(), "{name}");
+    }
+}
+
+/// Un petit MPD dont chaque adresse résolue est longue : la mémoire est bornée.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn kept_addresses_are_bounded() {
+    let long = format!("<BaseURL>http://h.test/{}/</BaseURL>", "x".repeat(4_000));
+    let urls = "<SegmentURL media=\"a\"/>".repeat(34_000);
+    let list = format!("<SegmentList>{urls}</SegmentList>");
+    let text = mpd_with(&long, "", "", &list, "<BaseURL>f</BaseURL>");
+    let mut p = plan(&text, AT, &|_| false);
+    let over = |r| {
+        matches!(
+            r,
+            Err(CopyError::ManifestBudget {
+                cause: BudgetCause::Rewrite,
+                ..
+            })
+        )
+    };
+    assert!(over(try_run(&p, &text, u64::MAX, false)), "en ligne");
+    // Copiée sans nom : chaque adresse est refusée, et dite.
+    let local = RepFate::Local {
+        folder: "v1".to_owned(),
+        media: Media::Segment,
+    };
+    p.fates.insert(FIRST, local);
+    assert!(over(try_run(&p, &text, u64::MAX, false)), "refusées");
+}
+
 /// Ce qui ne se copie pas est dit, avec sa raison ; le reste est copié.
 #[covers("COPY.PLAY.01")]
 #[test]
@@ -728,14 +965,7 @@ fn remote_addresses_are_told() {
     let out = run(&p, &text);
     let kept: Vec<&str> = out.kept.iter().map(Url::as_str).collect();
     // Une licence garde son schéma, comme en HLS : il n'ouvre pas de fichier.
-    assert_eq!(
-        kept,
-        [
-            "http://h.test/a/b/m2.mpd",
-            "http://cdn.test/x/",
-            "skd://cle"
-        ]
-    );
+    assert_eq!(kept, ["http://h.test/a/b/m2.mpd", "skd://cle"]);
     assert_eq!(out.refused.len(), 2, "{:?}", out.refused);
     assert!(!out.text.contains("file:"), "{}", out.text);
     assert_faithful(&p, &out.text, "distantes");
@@ -860,10 +1090,10 @@ fn bounded_and_cancellable() {
         Err(CopyError::Net(ref e)) if e.kind == NetErrorKind::Cancelled
     ));
 
-    // Annulée en cours : moins de 500 ms.
+    // Annulée en cours : moins de 500 ms, à toute étape.
     let cancel = AtomicBool::new(false);
     // Pendant les adresses, puis pendant la relecture.
-    for part in [1, 9] {
+    for part in [1, 4, 7, 9] {
         cancel.store(false, Ordering::Relaxed);
         std::thread::scope(|s| {
             let job = s.spawn(|| {
@@ -878,7 +1108,8 @@ fn bounded_and_cancellable() {
             cancel.store(true, Ordering::Relaxed);
             let (_, end) = job.join().unwrap();
             let late = end.saturating_duration_since(t0);
-            assert!(late < Duration::from_millis(500), "{late:?}");
+            eprintln!("{part}/10 : {late:?}");
+            assert!(late < Duration::from_millis(500), "{part}/10 : {late:?}");
         });
     }
 

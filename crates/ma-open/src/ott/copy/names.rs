@@ -374,6 +374,13 @@ impl Names {
         self.first.get(&key(url))
     }
 
+    /// Vrai si `name` est donné à une autre adresse que `url`.
+    #[must_use]
+    pub fn taken(&self, name: &str, url: &Url) -> bool {
+        let owner = LocalName::parse(name).and_then(|n| self.owner.get(&n));
+        owner.is_some_and(|o| *o != key(url))
+    }
+
     /// Dossier du groupe au rang `rank` (« v1 ») ; déjà donné : le rang libre suivant. Les dossiers
     /// d'une table ne sont pas « donnés » : élargir un choix retrouve les mêmes.
     ///

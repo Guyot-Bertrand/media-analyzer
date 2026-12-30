@@ -7,10 +7,11 @@
 //! - **`BaseURL`** : `./` pour le MPD, les Period et les `AdaptationSet` ; dans chaque Representation,
 //!   son dossier (`v1/`), son fichier (`v1/media.mp4`), son adresse d'origine si elle n'est pas
 //!   choisie, ou le refus. Une ressource rangée dans un autre dossier : `./`, et des noms complets.
-//!   Un seul cas garde `../` : l'init d'un `SegmentBase` rangé ailleurs que son fichier.
+//!   Aucune URI ne contient « .. » : VLC colle ses morceaux au lieu de les résoudre, et sortirait de
+//!   la copie. Les secondes `BaseURL` d'un niveau copié : `./`.
 //! - **Déclaration héritée** : un seul texte, celui de la première Representation copiée qui la lit ;
 //!   les autres, s'il ne leur convient pas, reçoivent leurs attributs ou leurs éléments, sur la même
-//!   ligne. Le reste (durées, numéros, timeline) reste hérité.
+//!   ligne ; une copiée reçoit toujours les siens d'un modèle hérité. Le reste (durées, numéros, timeline) reste hérité.
 //! - **Fidélité** : le MPD écrit est relu par le modèle ; une Representation dont les segments n'y
 //!   sont pas ceux prévus est refusée, et dite ([`Uncopiable`]), jamais écrite fausse.
 
@@ -24,6 +25,7 @@ use ma_dash::{
     SegmentIter, SegmentUrl, Segmenter, Template, UrlRange,
 };
 use ma_io::NetErrorKind;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
@@ -39,6 +41,10 @@ const ABSENT: &str = "absent.bin";
 const MAX_ROUNDS: usize = 4;
 /// Travail d'une entrée de liste, en octets : une adresse calculée, résolue puis cherchée.
 const ENTRY_WORK: usize = 2 << 10;
+/// Octets de textes et d'adresses gardés au plus pendant une réécriture.
+const MAX_KEPT_BYTES: u64 = 128 << 20;
+/// Octets comptés en plus par texte gardé : sa place dans les listes et leurs empreintes.
+const KEPT_ENTRY: usize = 128;
 /// Emplacement fictif où la sortie est relue.
 const PROBE: &str = "http://copie.invalid/manifest.mpd";
 
@@ -60,6 +66,13 @@ pub(in super::super) enum RepFate {
 pub(in super::super) enum Uncopiable {
     /// Adressage incalculable : le constat du modèle.
     Addressing(Box<Finding>),
+    /// Son init est annoncé, mais son adresse ne se calcule pas.
+    Init,
+    /// L'adresse du segment de ce rang ne se calcule pas.
+    Segment(u64),
+    /// Son init est rangé dans un autre dossier que son fichier (`SegmentBase`) : aucune adresse
+    /// relative sans « .. » ne le désigne.
+    InitElsewhere,
     /// Le MPD réécrit ne désignerait pas ses fichiers.
     Unfaithful,
 }
@@ -81,7 +94,8 @@ pub(in super::super) struct Localized {
 /// des Representations copiées ([`Names::get`]) ; les segments d'un modèle portent ceux de
 /// [`super::super::names::Role::Numbered`] et `Timed` dans leur dossier.
 ///
-/// `room` : octets écrits, relectures et reprises comprises ; au-delà, `ManifestBudget`.
+/// `room` : octets que le MPD réécrit peut prendre, décomptés s'il est rendu ; au-delà,
+/// `ManifestBudget`. Relectures et reprises ne le prennent pas : elles ont [`MAX_KEPT_BYTES`].
 pub(in super::super) fn localize(
     text: &str,
     model: &Mpd,
@@ -99,6 +113,8 @@ pub(in super::super) fn localize(
         return Err(net_error(NetErrorKind::Protocol, base, "MPD lu autrement").into());
     }
     let mut work = Work::new(cancel, base);
+    // Un seul pour toutes les reprises : une longue liste n'est jugée qu'une fois.
+    let mut sg = Segmenter::cancellable(model, base, cancel);
     let mut bad: Vec<(RepRef, Uncopiable)> = Vec::new();
     for _ in 0..MAX_ROUNDS {
         let mut l = Localizer {
@@ -112,16 +128,17 @@ pub(in super::super) fn localize(
             texts: HashMap::new(),
             rep_bases: HashMap::new(),
             edits: Vec::new(),
-            left: *room,
+            left: MAX_KEPT_BYTES,
             written: Seen::default(),
             kept: Vec::new(),
             refused: Vec::new(),
         };
-        l.representations(&places)?;
+        l.representations(&places, &mut sg)?;
         l.uris(&places, &uris)?;
-        let out = l.finish(room)?;
-        let wrong = unfaithful(&out, model, base, fates, names, &mut work)?;
+        let out = l.finish(*room)?;
+        let wrong = unfaithful(&out, base, &mut sg, fates, names, &mut work)?;
         if wrong.is_empty() {
+            *room = room.saturating_sub(out.text.len() as u64);
             return Ok(out);
         }
         bad = out.uncopiable;
@@ -133,7 +150,8 @@ pub(in super::super) fn localize(
 /// Clé d'un dossier (G2) : adresses des segments et de l'init de `rep`, identifiant et débit
 /// remplacés, `$Number$` et `$Time$` laissés. Deux Representations de même clé ont les mêmes
 /// adresses aux mêmes noms ; un modèle à numéro **et** instant, dont le nom ne garde que le numéro,
-/// a une clé par Period. `None` : modèle absent ou invalide. Coût indépendant de la longueur d'une
+/// a une clé par Period. Un fichier entier à init séparé a pour clé cet init : l'init et tous ses
+/// fichiers partagent un dossier, seule place où ils se désignent sans « .. ». `None` : modèle absent ou invalide. Coût indépendant de la longueur d'une
 /// liste ou d'une timeline.
 pub(in super::super) fn pattern(model: &Mpd, base: &Url, rep: RepRef) -> Option<String> {
     let decl = Decl::of(model, rep)?;
@@ -154,6 +172,7 @@ pub(in super::super) fn pattern(model: &Mpd, base: &Url, rep: RepRef) -> Option<
         _ => String::new(),
     };
     let mut key = match decl.sort() {
+        Sort::Base if matches!(decl.init(), Some((_, Some(u))) if u.url.is_some()) => String::new(),
         Sort::Base => at.to_string(),
         Sort::List => url(decl.urls().and_then(|(_, u)| u[0].media.as_deref())),
         Sort::Template => {
@@ -177,6 +196,14 @@ fn scanned<T>(r: Option<Result<T, DashError>>, on: &Url) -> Result<T, CopyError>
         Some(Err(DashError::TooLarge { .. })) => Err(over(BudgetCause::Rewrite, false)),
         Some(Err(e)) => Err(net_error(NetErrorKind::Protocol, on, &e.to_string()).into()),
     }
+}
+
+/// Erreur si la copie est annulée : ce que [`Segmenter`] vient de rendre peut être incomplet.
+fn live(work: &Work<'_>) -> Result<(), CopyError> {
+    if work.cancel.load(Ordering::Relaxed) {
+        return Err(cancelled(work.on));
+    }
+    Ok(())
 }
 
 /// Vrai si `places` décrit les Representations de `model`, et leurs déclarations.
@@ -333,9 +360,9 @@ struct Want {
 enum Side {
     /// Nom fabriqué sans fichier, sauf si l'adresse est celle d'un fichier copié ; `None` :
     /// déclaration partagée, rien n'est cherché.
-    Absent(Option<(Url, Form)>),
+    Absent(Option<(Arc<Url>, Form)>),
     /// Adresse absolue sous cette base, pour cette Representation.
-    Remote(Url, RepRef),
+    Remote(Arc<Url>, RepRef),
     Refused,
 }
 
@@ -349,13 +376,14 @@ enum Form {
 }
 
 impl Form {
-    fn text(&self, name: &str) -> String {
+    /// `None` : le nom est dans un autre dossier.
+    fn text(&self, name: &str) -> Option<String> {
         match self {
-            Form::Root => name.to_owned(),
-            Form::Dir(d) => match name.split_once('/') {
-                Some((here, file)) if here == d => file.to_owned(),
-                _ => format!("../{name}"),
-            },
+            Form::Root => Some(name.to_owned()),
+            Form::Dir(d) => {
+                let (here, file) = name.split_once('/')?;
+                (here == d).then(|| file.to_owned())
+            }
         }
     }
 }
@@ -404,7 +432,7 @@ struct Localizer<'t, 'w, 'c> {
     /// `BaseURL` déjà là d'une Representation, par sa place.
     rep_bases: HashMap<usize, String>,
     edits: Vec<(Range<usize>, String)>,
-    /// Octets que les textes à écrire peuvent encore prendre.
+    /// Octets que les textes et adresses gardés peuvent encore prendre.
     left: u64,
     written: Seen,
     kept: Vec<Url>,
@@ -422,15 +450,22 @@ struct Extra {
 }
 
 /// Une ressource d'une Representation copiée : désignée par sa `BaseURL` seule, ou par un texte ; son
-/// nom complet, ou l'adresse qui n'en a pas (`None` : incalculable).
+/// nom complet, `None` si elle est refusée.
 struct Target<'n> {
     implicit: bool,
-    name: Result<&'n str, Option<Url>>,
+    name: Option<&'n str>,
 }
 
 /// Donne `v` à la place `slot` si elle n'a pas de texte ; vrai si elle a celui-là.
 fn offer<T: PartialEq + Clone>(slot: &mut Option<T>, v: &T) -> bool {
     slot.get_or_insert_with(|| v.clone()) == v
+}
+
+/// Rangs essayés d'une Representation de `n` segments.
+fn sampled(n: u64) -> impl Iterator<Item = u64> {
+    [0, 1, n / 2, n.saturating_sub(1)]
+        .into_iter()
+        .filter(move |k| *k < n)
 }
 
 /// Fin du nom de l'élément dont le `<` est en `tag`.
@@ -460,22 +495,30 @@ fn refused_want(decl: &Decl<'_>) -> Want {
 impl<'t> Localizer<'t, '_, '_> {
     /// Textes et insertions de chaque Representation. Les copiées d'abord : une déclaration partagée
     /// prend le texte de la première qui la lit.
-    fn representations(&mut self, places: &[RepPlace]) -> Result<(), CopyError> {
-        let mut sg = Segmenter::new(self.model, self.base);
+    fn representations(
+        &mut self,
+        places: &[RepPlace],
+        sg: &mut Segmenter<'t>,
+    ) -> Result<(), CopyError> {
         let known: HashSet<RepRef> = self.bad.iter().map(|(r, _)| *r).collect();
         let mut left = Vec::new();
         for p in places {
             self.work.spend(0)?;
             match self.fates.get(&p.rep).unwrap_or(&RepFate::Remote) {
                 RepFate::Local { folder, media } if !known.contains(&p.rep) => {
-                    match sg.segments(p.rep) {
-                        Ok(segs) => {
-                            let decl = self.decl(p.rep)?;
-                            let want = self.local(&decl, &segs, folder, *media)?;
-                            self.place(p, &decl, &want)?;
-                        }
+                    let decl = self.decl(p.rep)?;
+                    let told = self.refused.len();
+                    let segs = sg.segments(p.rep);
+                    live(self.work)?;
+                    let want = match segs {
+                        Ok(segs) => self.local(&decl, &segs, folder, *media)?,
+                        Err(why) => Err(Uncopiable::Addressing(Box::new(why))),
+                    };
+                    match want {
+                        Ok(want) => self.place(p, &decl, want)?,
                         Err(why) => {
-                            let why = Uncopiable::Addressing(Box::new(why));
+                            // Dite une fois, avec sa raison.
+                            self.refused.truncate(told);
                             self.bad.push((p.rep, why));
                             left.push((true, p));
                         }
@@ -491,11 +534,12 @@ impl<'t> Localizer<'t, '_, '_> {
             self.work.spend(0)?;
             let decl = self.decl(p.rep)?;
             let segs = (!refused).then(|| sg.segments(p.rep).ok()).flatten();
+            live(self.work)?;
             let want = match segs {
                 Some(segs) => self.remote(p.rep, &decl, &segs)?,
                 None => refused_want(&decl),
             };
-            self.place(p, &decl, &want)?;
+            self.place(p, &decl, want)?;
         }
         Ok(())
     }
@@ -505,126 +549,219 @@ impl<'t> Localizer<'t, '_, '_> {
             .ok_or_else(|| net_error(NetErrorKind::Protocol, self.base, "MPD lu autrement").into())
     }
 
-    /// Nom complet de l'adresse `url`.
-    fn named(&self, url: Option<Url>) -> Result<&'t str, Option<Url>> {
-        let url = url.ok_or(None)?;
-        let name = if web(&url) {
-            self.names.get(&url)
-        } else {
-            None
-        };
-        name.map(LocalName::as_str).ok_or(Some(url))
+    /// Compte un texte ou une adresse de `n` octets, gardé jusqu'à la fin de la réécriture.
+    fn keep(&mut self, n: usize) -> Result<(), CopyError> {
+        self.left = self
+            .left
+            .checked_sub((n + KEPT_ENTRY) as u64)
+            .ok_or_else(|| over(BudgetCause::Rewrite, false))?;
+        Ok(())
     }
 
-    /// Textes d'une Representation copiée dans `folder`.
-    fn local(
+    /// Dit `url` refusée ; trop longue, son début seul.
+    fn refuse(&mut self, url: Url) -> Result<(), CopyError> {
+        let url = if url.as_str().len() > MAX_URI_BYTES {
+            refused_url(url.as_str())
+        } else {
+            url
+        };
+        self.keep(url.as_str().len())?;
+        self.refused.push(url);
+        Ok(())
+    }
+
+    /// Nom complet de l'adresse `url`.
+    fn named(&self, url: &Url) -> Option<&'t str> {
+        let name = self.names.get(url).filter(|_| web(url));
+        name.map(LocalName::as_str)
+    }
+
+    /// Nom complet de l'adresse `url` ; à défaut, elle est refusée et dite.
+    fn target(&mut self, implicit: bool, url: Url) -> Result<Target<'t>, CopyError> {
+        self.work.spend(ENTRY_WORK + url.as_str().len())?;
+        let name = self.named(&url);
+        if name.is_none() {
+            self.refuse(url)?;
+        }
+        Ok(Target { implicit, name })
+    }
+
+    /// Entrées de la liste d'une Representation copiée.
+    fn entries(
+        &mut self,
+        decl: &Decl<'t>,
+        segs: &SegmentIter,
+    ) -> Result<Result<Vec<Target<'t>>, Uncopiable>, CopyError> {
+        let mut out = Vec::new();
+        for (k, u) in (0u64..).zip(decl.urls().map_or(&[][..], |(_, u)| u)) {
+            let implicit = u.media.is_none();
+            if k >= segs.len() {
+                // Hors de la timeline : aucun lecteur n'y va.
+                out.push(Target {
+                    implicit,
+                    name: None,
+                });
+                continue;
+            }
+            match segs.get(k) {
+                Some(s) if !s.invalid => out.push(self.target(implicit, s.uri)?),
+                _ => return Ok(Err(Uncopiable::Segment(k))),
+            }
+        }
+        Ok(Ok(out))
+    }
+
+    /// Ce que désigne `SegmentTemplate@media` d'une Representation copiée dans `folder`.
+    fn template(
         &mut self,
         decl: &Decl<'t>,
         segs: &SegmentIter,
         folder: &str,
         media: Media,
-    ) -> Result<Want, CopyError> {
-        let sort = decl.sort();
-        let init = decl.init().map(|(_, element)| Target {
-            implicit: element.is_some_and(|u| u.url.is_none()),
-            name: self.named(segs.init().map(|(u, _)| u)),
-        });
-        let mut urls = Vec::new();
-        for (k, u) in (0u64..).zip(decl.urls().map_or(&[][..], |(_, u)| u)) {
-            if sort != Sort::List {
-                break;
-            }
-            // Entrées hors de la timeline : aucun lecteur n'y va.
-            let at = segs
-                .get(k)
-                .map_or_else(|| Some(refused_url("")), |s| Some(s.uri));
-            self.work
-                .spend(at.as_ref().map_or(0, |u| u.as_str().len()))?;
-            urls.push(Target {
-                implicit: u.media.is_none(),
-                name: self.named(at),
-            });
+    ) -> Result<Result<Option<Cow<'t, str>>, Uncopiable>, CopyError> {
+        if let Some(k) = sampled(segs.len()).find(|k| segs.get(*k).is_none()) {
+            return Ok(Err(Uncopiable::Segment(k)));
         }
         let variable = if segs.uses_number() {
             Some("$Number%05d$")
         } else {
             segs.uses_time().then_some("$Time$")
         };
-        let pattern = variable.map(|v| format!("{folder}/seg-{v}.{}", media.ext()));
-        let template = match (decl.media(), &pattern) {
-            (_, Some(p)) => Some(Ok(p.as_str())),
-            (Some((_, raw)), None) if sort == Sort::Template => {
-                let one = Template::parse(raw)
-                    .ok()
-                    .and_then(|t| t.expand(&decl.id, 0, decl.bandwidth, 0));
-                Some(self.named(one.and_then(|v| segs.base_url().join(v.trim()).ok())))
-            }
-            _ => None,
-        };
-        let template = template.map(|name| Target {
-            implicit: false,
-            name,
+        if let Some(v) = variable {
+            let v = format!("{folder}/seg-{v}.{}", media.ext());
+            return Ok(Ok(Some(v.into())));
+        }
+        let one = decl.media().and_then(|(_, raw)| {
+            let one = Template::parse(raw)
+                .ok()?
+                .expand(&decl.id, 0, decl.bandwidth, 0)?;
+            segs.base_url().join(one.trim()).ok()
         });
-        let targets = || init.iter().chain(&template).chain(&urls);
-        // Toutes les ressources nommées sont-elles dans `d` ?
-        let all_in = |d: &str| {
-            targets()
-                .filter(|t| !t.implicit)
-                .all(|t| t.name.as_ref().is_ok_and(|n| dir(n) == d) || t.name.is_err())
+        let Some(one) = one else {
+            return Ok(Err(Uncopiable::Segment(0)));
         };
-        let file = self.named(Some(segs.base_url().clone()));
-        let (base, form) = if sort == Sort::Base {
-            match &file {
-                Ok(f) => ((*f).to_owned(), Form::Dir(dir(f).to_owned())),
-                Err(_) => (REFUSED_URI.to_owned(), Form::Root),
+        Ok(Ok(self.target(false, one)?.name.map(Cow::Borrowed)))
+    }
+
+    /// Textes d'une Representation copiée dans `folder`, ou ce qui empêche de la copier.
+    fn local(
+        &mut self,
+        decl: &Decl<'t>,
+        segs: &SegmentIter,
+        folder: &str,
+        media: Media,
+    ) -> Result<Result<Want, Uncopiable>, CopyError> {
+        let sort = decl.sort();
+        let mut init = None;
+        if let Some((_, element)) = decl.init() {
+            let url = segs.init().map(|(u, _)| u);
+            let Some(url) = url.filter(|u| u.scheme() != ma_dash::INVALID_SCHEME) else {
+                return Ok(Err(Uncopiable::Init));
+            };
+            init = Some(self.target(element.is_some_and(|u| u.url.is_none()), url)?);
+        }
+        let mut urls = Vec::new();
+        let mut template = None;
+        match sort {
+            Sort::Base => {}
+            Sort::List => match self.entries(decl, segs)? {
+                Ok(all) => urls = all,
+                Err(why) => return Ok(Err(why)),
+            },
+            Sort::Template => match self.template(decl, segs, folder, media)? {
+                Ok(text) => template = Some(text),
+                Err(why) => return Ok(Err(why)),
+            },
+        }
+        let implicit = init.iter().chain(&urls).any(|t| t.implicit);
+        let explicit = init.iter().chain(&urls).any(|t| !t.implicit) || template.is_some();
+        // Une liste ou un init hérité se lit aussi sans la `BaseURL` de la Representation (VLC) : ses
+        // noms sont alors complets. Un modèle est, lui, redit dans la Representation.
+        let inherited = sort == Sort::List
+            && [decl.urls().map(|(i, _)| i), decl.init().map(|(i, _)| i)]
+                .into_iter()
+                .flatten()
+                .any(|i| i < 2);
+        let named = init.iter().chain(&urls).filter_map(|t| t.name);
+        let named = named.chain(template.iter().flatten().map(|t| &**t));
+        let (base, form) = if sort == Sort::Base || (implicit && !explicit) {
+            let file = segs.base_url();
+            if let Some(f) = self.named(file) {
+                // Un nom relatif au fichier : il n'atteint que son dossier.
+                let away = |t: &Target<'_>| !t.implicit && t.name.is_some_and(|n| dir(n) != dir(f));
+                if init.iter().any(away) {
+                    return Ok(Err(Uncopiable::InitElsewhere));
+                }
+                (f.to_owned(), Form::Dir(dir(f).to_owned()))
+            } else {
+                self.refuse(file.clone())?;
+                (REFUSED_URI.to_owned(), Form::Root)
             }
-        } else if targets().any(|t| t.implicit) {
-            match &file {
-                Ok(f) if all_in(dir(f)) => ((*f).to_owned(), Form::Dir(dir(f).to_owned())),
-                _ => ("./".to_owned(), Form::Root),
-            }
-        } else if all_in(folder) {
+        } else if !implicit && !inherited && named.into_iter().all(|n| dir(n) == folder) {
             (format!("{folder}/"), Form::Dir(folder.to_owned()))
         } else {
             ("./".to_owned(), Form::Root)
         };
-        let mut refused = Vec::new();
-        if sort == Sort::Base {
-            refused.extend(file.err().map(|u| u.unwrap_or_else(|| refused_url(""))));
-        }
-        let by_base = !matches!(form, Form::Root) || base == REFUSED_URI;
-        let mut text = |t: &Target<'_>| -> Written {
-            match &t.name {
-                _ if t.implicit && by_base => None,
-                Ok(n) => Some(form.text(n)),
-                Err(url) => {
-                    refused.push(url.clone().unwrap_or_else(|| refused_url("")));
-                    Some(REFUSED_URI.to_owned())
-                }
+        let by_base = base != "./";
+        let refused = || REFUSED_URI.to_owned();
+        let text = |t: &Target<'_>| -> Written {
+            if t.implicit && by_base {
+                return None;
             }
+            Some(t.name.and_then(|n| form.text(n)).unwrap_or_else(refused))
         };
-        let want = Want {
+        let init = init.as_ref().map(text);
+        let media = template.map(|t| t.and_then(|n| form.text(&n)).unwrap_or_else(refused));
+        let mut texts = Vec::with_capacity(urls.len());
+        for t in &urls {
+            let v = text(t);
+            self.keep(v.as_ref().map_or(0, String::len))?;
+            self.work.spend(0)?;
+            texts.push(v);
+        }
+        self.keep(segs.base_url().as_str().len())?;
+        Ok(Ok(Want {
             refused: false,
             base,
-            media: template.as_ref().and_then(&mut text),
-            init: init.as_ref().map(&mut text),
-            urls: urls.iter().map(&mut text).collect(),
-            side: Side::Absent(Some((segs.base_url().clone(), form.clone()))),
-        };
-        self.refused.append(&mut refused);
-        Ok(want)
+            media,
+            init,
+            urls: texts,
+            side: Side::Absent(Some((Arc::new(segs.base_url().clone()), form))),
+        }))
     }
 
-    /// Adresse absolue de `url` ; à défaut, refusée et dite.
-    fn absolute(&mut self, url: Option<Url>) -> String {
+    /// Adresse absolue de `url` ; à défaut (`None` : `raw` ne se résout pas), refusée et dite.
+    fn absolute(&mut self, url: Option<Url>, raw: &str) -> Result<String, CopyError> {
         let ok = |u: &Url| u.as_str().len() <= MAX_URI_BYTES && canonical(u.as_str());
         match url {
-            Some(u) if ok(&u) => u.into(),
+            Some(u) if ok(&u) => {
+                self.keep(u.as_str().len())?;
+                Ok(u.into())
+            }
             other => {
-                self.refused.push(other.unwrap_or_else(|| refused_url("")));
-                REFUSED_URI.to_owned()
+                self.refuse(other.unwrap_or_else(|| refused_url(raw)))?;
+                Ok(REFUSED_URI.to_owned())
             }
         }
+    }
+
+    /// Modèle absolu de `raw` ; à défaut, refusé et dit.
+    fn absolute_template(
+        &mut self,
+        decl: &Decl<'t>,
+        raw: &str,
+        base: &Url,
+    ) -> Result<String, CopyError> {
+        self.work.spend(ENTRY_WORK + base.as_str().len())?;
+        let v = Template::parse(raw)
+            .ok()
+            .and_then(|t| decl.absolute(&t, base));
+        if let Some(v) = v {
+            self.keep(v.len())?;
+            return Ok(v);
+        }
+        self.refuse(refused_url(raw))?;
+        Ok(REFUSED_URI.to_owned())
     }
 
     /// Textes d'une Representation laissée en ligne : ses adresses d'origine.
@@ -635,62 +772,64 @@ impl<'t> Localizer<'t, '_, '_> {
         segs: &SegmentIter,
     ) -> Result<Want, CopyError> {
         let at = segs.base_url();
-        let template = |l: &mut Self, raw: &str| {
-            let v = Template::parse(raw)
-                .ok()
-                .and_then(|t| decl.absolute(&t, at));
-            v.unwrap_or_else(|| {
-                l.refused.push(refused_url(raw));
-                REFUSED_URI.to_owned()
-            })
-        };
         let sort = decl.sort();
         let media = match decl.media() {
-            Some((_, raw)) if sort == Sort::Template => Some(template(self, raw)),
+            Some((_, raw)) if sort == Sort::Template => {
+                Some(self.absolute_template(decl, raw, at)?)
+            }
             _ => None,
         };
         let init = match (decl.init(), decl.init_template()) {
             (None, _) => None,
-            (_, Some(raw)) => Some(Some(template(self, raw))),
-            (Some((_, Some(u))), _) if u.url.is_none() => Some(None),
-            _ => Some(Some(self.absolute(segs.init().map(|(u, _)| u)))),
+            (_, Some(raw)) => Some(Some(self.absolute_template(decl, raw, at)?)),
+            // Sans adresse, c'est le fichier de la `BaseURL` : dite, elle cache celle d'un init hérité.
+            (Some((_, u)), _) => {
+                let raw = u.and_then(|u| u.url.as_deref()).unwrap_or("init");
+                Some(Some(self.absolute(segs.init().map(|(u, _)| u), raw)?))
+            }
         };
         let mut urls = Vec::new();
-        for (k, u) in (0u64..).zip(decl.urls().map_or(&[][..], |(_, u)| u)) {
-            if sort != Sort::List {
-                break;
+        if sort == Sort::List {
+            for (k, u) in (0u64..).zip(decl.urls().map_or(&[][..], |(_, u)| u)) {
+                self.work.spend(ENTRY_WORK + at.as_str().len())?;
+                urls.push(match &u.media {
+                    None => {
+                        self.keep(0)?;
+                        None
+                    }
+                    // Hors de la timeline : rien n'est attendu.
+                    Some(_) if k >= segs.len() => {
+                        self.keep(REFUSED_URI.len())?;
+                        Some(REFUSED_URI.to_owned())
+                    }
+                    Some(raw) => {
+                        let s = segs.get(k).filter(|s| !s.invalid);
+                        Some(self.absolute(s.map(|s| s.uri), raw)?)
+                    }
+                });
             }
-            self.work.spend(ENTRY_WORK + at.as_str().len())?;
-            urls.push(match &u.media {
-                None => None,
-                // Hors de la timeline : rien n'est attendu.
-                Some(_) if k >= segs.len() => Some(REFUSED_URI.to_owned()),
-                Some(_) => Some(self.absolute(segs.get(k).map(|s| s.uri))),
-            });
         }
+        self.keep(at.as_str().len())?;
         Ok(Want {
             refused: false,
-            base: self.absolute(Some(at.clone())),
+            base: self.absolute(Some(at.clone()), "")?,
             media,
             init,
             urls,
-            side: Side::Remote(at.clone(), rep),
+            side: Side::Remote(Arc::new(at.clone()), rep),
         })
     }
 
     fn edit(&mut self, range: Range<usize>, by: String) -> Result<(), CopyError> {
         self.work.spend(by.len())?;
-        self.left = self
-            .left
-            .checked_sub(by.len() as u64)
-            .ok_or_else(|| over(BudgetCause::Rewrite, false))?;
+        self.keep(by.len())?;
         self.edits.push((range, by));
         Ok(())
     }
 
     /// Écrit `want` à la place de la Representation `p` : dans les déclarations qu'elle lit, sinon chez
     /// elle.
-    fn place(&mut self, p: &RepPlace, decl: &Decl<'t>, want: &Want) -> Result<(), CopyError> {
+    fn place(&mut self, p: &RepPlace, decl: &Decl<'t>, want: Want) -> Result<(), CopyError> {
         let sort = decl.sort();
         let levels = sort.places(p);
         for (i, info) in levels.iter().enumerate() {
@@ -704,6 +843,8 @@ impl<'t> Localizer<'t, '_, '_> {
                 _ => *side = Some(Side::Refused),
             }
         }
+        // Copiée : son modèle est lu chez elle, jamais au niveau hérité sans sa `BaseURL` (VLC).
+        let own = sort == Sort::Template && matches!(want.side, Side::Absent(_));
         let mut extra = Extra::default();
         let source = |i: usize| levels[i].as_ref();
         let prefix = source(2).map_or(&*p.prefix, |own| {
@@ -714,7 +855,7 @@ impl<'t> Localizer<'t, '_, '_> {
             && let (Some(info), Some(v)) = (source(i), &want.media)
         {
             let slot = &mut self.texts.entry(info.open.start).or_default().media;
-            if !offer(slot, v) {
+            if !offer(slot, v) || (own && i < 2) {
                 extra.attrs += &attribute("media", v);
                 self.written.add(v);
             }
@@ -722,25 +863,26 @@ impl<'t> Localizer<'t, '_, '_> {
         if let Some((i, element)) = decl.init()
             && let (Some(info), Some(v)) = (source(i), &want.init)
         {
-            self.init(info, element, v, prefix, sort, &mut extra)?;
+            self.init(info, element, v, prefix, (sort, own && i < 2), &mut extra)?;
         }
         if sort == Sort::List
             && let Some((i, urls)) = decl.urls()
             && let Some(info) = source(i)
         {
-            self.urls(info, urls, want, prefix, &mut extra)?;
+            self.urls(info, urls, (want.refused, want.urls), prefix, &mut extra)?;
         }
         self.representation(p, sort, source(2), extra, &want.base)
     }
 
-    /// Init `v` de la déclaration `info`, ou de la Representation seule.
+    /// Init `v` de la déclaration `info` de cette sorte, ou de la Representation seule ; vrai avec la
+    /// sorte : redit chez elle dans tous les cas.
     fn init(
         &mut self,
         info: &InfoPlace,
         element: Option<&UrlRange>,
         v: &Written,
         prefix: &str,
-        sort: Sort,
+        (sort, own): (Sort, bool),
         extra: &mut Extra,
     ) -> Result<(), CopyError> {
         let slot = &mut self.texts.entry(info.open.start).or_default().init;
@@ -754,7 +896,9 @@ impl<'t> Localizer<'t, '_, '_> {
                 let at = after_name(self.text, tag);
                 self.edit(at..at, attribute("sourceURL", v))?;
             }
-            return Ok(());
+            if !own {
+                return Ok(());
+            }
         }
         if let Some(v) = v {
             self.written.add(v);
@@ -778,17 +922,18 @@ impl<'t> Localizer<'t, '_, '_> {
         Ok(())
     }
 
-    /// Entrées de la liste `info`, ou de la Representation seule : la liste entière y est redite.
+    /// Entrées `want` de la liste `info`, ou de la Representation seule : la liste entière y est
+    /// redite, ou une seule entrée refusée.
     fn urls(
         &mut self,
         info: &InfoPlace,
         urls: &[SegmentUrl],
-        want: &Want,
+        (refused, want): (bool, Vec<Written>),
         prefix: &str,
         extra: &mut Extra,
     ) -> Result<(), CopyError> {
         let slot = &mut self.texts.entry(info.open.start).or_default().urls;
-        if want.refused {
+        if refused {
             if slot.is_some() {
                 let _ = write!(extra.tail, "<{prefix}SegmentURL");
                 extra.tail += &attribute("media", REFUSED_URI);
@@ -796,18 +941,22 @@ impl<'t> Localizer<'t, '_, '_> {
             }
             return Ok(());
         }
-        let new = slot.is_none();
-        if offer(slot, &want.urls) {
-            for ((u, v), &tag) in urls.iter().zip(&want.urls).zip(&info.urls) {
-                if new && let (None, Some(v)) = (&u.media, v) {
+        let Some(shared) = slot else {
+            for ((u, v), &tag) in urls.iter().zip(&want).zip(&info.urls) {
+                if let (None, Some(v)) = (&u.media, v) {
                     self.written.add(v);
                     let at = after_name(self.text, tag);
                     self.edit(at..at, attribute("media", v))?;
                 }
             }
+            self.texts.entry(info.open.start).or_default().urls = Some(want);
+            return Ok(());
+        };
+        if *shared == want {
             return Ok(());
         }
-        for (u, v) in urls.iter().zip(&want.urls) {
+        let before = extra.tail.len();
+        for (u, v) in urls.iter().zip(&want) {
             let _ = write!(extra.tail, "<{prefix}SegmentURL");
             if let Some(v) = v {
                 self.written.add(v);
@@ -819,7 +968,7 @@ impl<'t> Localizer<'t, '_, '_> {
             extra.tail += "/>";
             self.work.spend(0)?;
         }
-        Ok(())
+        self.keep(extra.tail.len() - before)
     }
 
     /// `BaseURL` et ajouts de la Representation `p`, dont `own` est la déclaration propre.
@@ -891,25 +1040,37 @@ impl<'t> Localizer<'t, '_, '_> {
         let mut infos: Vec<&InfoPlace> = infos.into_values().collect();
         infos.sort_unstable_by_key(|i| i.open.start);
         let mut seen: HashSet<Url> = HashSet::new();
+        // Representations copiées avant chaque rang.
+        let bad: HashSet<RepRef> = self.bad.iter().map(|(r, _)| *r).collect();
+        let mut copied = vec![0usize];
+        for p in places {
+            let is = matches!(self.fates.get(&p.rep), Some(RepFate::Local { .. }));
+            copied.push(copied[copied.len() - 1] + usize::from(is && !bad.contains(&p.rep)));
+        }
+        let copied = |r: &Range<usize>| copied.get(r.end) != copied.get(r.start);
         for same in uris.chunk_by(|a, b| a.range == b.range) {
             let u = &same[0];
             self.work.spend(u.range.len())?;
             let v = ma_dash::uri_value(&self.text[u.range.clone()], u.attr.is_some());
             let v = v.unwrap_or_default();
             let v = v.trim();
-            let by = if u.remote || u.alternate {
+            let by = if u.alternate && copied(&u.under) {
+                // Un lecteur peut la préférer à la première : elle reste dans la copie.
+                "./".to_owned()
+            } else if u.remote || u.alternate {
                 match self.online(u, v) {
                     Ok(url) => {
                         let text = url.to_string();
                         let mut address = url.clone();
                         address.set_fragment(None);
                         if seen.insert(address) {
+                            self.keep(2 * text.len())?;
                             self.kept.push(url);
                         }
                         text
                     }
                     Err(url) => {
-                        self.refused.push(url);
+                        self.refuse(url)?;
                         REFUSED_URI.to_owned()
                     }
                 }
@@ -918,11 +1079,12 @@ impl<'t> Localizer<'t, '_, '_> {
                 own.map_or("./", String::as_str).to_owned()
             } else if u.element == "InitializationSet" {
                 let at = join(&self.chain(&u.base_chain), v);
-                self.named(at).unwrap_or(ABSENT).to_owned()
+                let name = at.and_then(|u| self.named(&u));
+                name.unwrap_or(ABSENT).to_owned()
             } else {
                 let i = infos.partition_point(|i| i.open.start <= u.tag);
                 let info = i.checked_sub(1).map(|i| infos[i]);
-                self.declared(info.filter(|i| u.tag < i.end), u, v)
+                self.declared(info.filter(|i| u.tag < i.end), u, v)?
             };
             self.written.add(&by);
             self.edit(u.range.clone(), written("", &by))?;
@@ -931,11 +1093,16 @@ impl<'t> Localizer<'t, '_, '_> {
     }
 
     /// Texte de l'URI `u`, de valeur `v`, dans la déclaration `info` (`None` : le modèle ne la lit pas).
-    fn declared(&mut self, info: Option<&InfoPlace>, u: &MpdUri, v: &str) -> String {
+    fn declared(
+        &mut self,
+        info: Option<&InfoPlace>,
+        u: &MpdUri,
+        v: &str,
+    ) -> Result<String, CopyError> {
         let refused = || REFUSED_URI.to_owned();
         let Some((info, texts)) = info.and_then(|i| Some((i, self.texts.get(&i.open.start)?)))
         else {
-            return refused();
+            return Ok(refused());
         };
         let init = || texts.init.clone().flatten();
         let text = match (u.element, u.attr) {
@@ -949,21 +1116,22 @@ impl<'t> Localizer<'t, '_, '_> {
             _ => match texts.side.clone() {
                 None | Some(Side::Refused) => None,
                 Some(Side::Absent(at)) => {
-                    let file = at.filter(|_| !u.template).and_then(|(base, form)| {
-                        let name = self.named(join(&base, v)).ok()?;
-                        Some(form.text(name))
-                    });
+                    let file = at
+                        .filter(|_| !u.template)
+                        .and_then(|(base, form)| form.text(self.named(&join(&base, v)?)?));
                     Some(file.unwrap_or_else(|| ABSENT.to_owned()))
                 }
                 Some(Side::Remote(base, rep)) if u.template => {
-                    let decl = Decl::of(self.model, rep);
-                    let t = Template::parse(v).ok();
-                    decl.zip(t).and_then(|(d, t)| d.absolute(&t, &base))
+                    let decl = self.decl(rep)?;
+                    Some(self.absolute_template(&decl, v, &base)?)
                 }
-                Some(Side::Remote(base, _)) => Some(self.absolute(join(&base, v))),
+                Some(Side::Remote(base, _)) => {
+                    self.work.spend(ENTRY_WORK + base.as_str().len())?;
+                    Some(self.absolute(join(&base, v), v)?)
+                }
             },
         };
-        text.unwrap_or_else(refused)
+        Ok(text.unwrap_or_else(refused))
     }
 
     /// Adresse d'une URI qui reste en ligne ; erreur : celle qui est refusée.
@@ -993,10 +1161,12 @@ impl<'t> Localizer<'t, '_, '_> {
     }
 
     /// Écrit le MPD, puis le relit : seuls les textes écrits ici y restent.
-    fn finish(mut self, room: &mut u64) -> Result<Localized, CopyError> {
+    fn finish(mut self, room: u64) -> Result<Localized, CopyError> {
         // Stable : deux insertions au même endroit gardent leur ordre.
         self.edits.sort_by_key(|(r, _)| r.start);
-        let mut out = Output::new(self.text, room);
+        // Chaque passage a toute la place : seul le dernier texte est gardé.
+        let mut left = room;
+        let mut out = Output::new(self.text, &mut left);
         for (range, by) in &self.edits {
             self.work.spend(0)?;
             out.replace(range, by)?;
@@ -1006,13 +1176,14 @@ impl<'t> Localizer<'t, '_, '_> {
         let stop = &mut || self.work.cancel.load(Ordering::Relaxed);
         let uris = scanned(ma_dash::mpd_uris_cancellable(&text, stop), self.base)?;
         self.written.add(REFUSED_URI);
-        let mut out = Output::new(&text, room);
+        let mut left = room;
+        let mut out = Output::new(&text, &mut left);
         for same in uris.chunk_by(|a, b| a.range == b.range) {
             let r = &same[0].range;
             self.work.spend(r.len())?;
             let v = ma_dash::uri_value(&text[r.clone()], same[0].attr.is_some());
             if !v.as_deref().is_some_and(|v| self.written.has(v)) {
-                self.refused.push(refused_url(v.as_deref().unwrap_or("")));
+                self.refuse(refused_url(v.as_deref().unwrap_or(&text[r.clone()])))?;
                 out.replace(r, REFUSED_URI)?;
             }
         }
@@ -1032,8 +1203,8 @@ impl<'t> Localizer<'t, '_, '_> {
 /// premiers, milieu et dernier segments, leur nombre et leurs instants.
 fn unfaithful(
     out: &Localized,
-    model: &Mpd,
     base: &Url,
+    old: &mut Segmenter<'_>,
     fates: &HashMap<RepRef, RepFate>,
     names: &Names,
     work: &mut Work<'_>,
@@ -1043,7 +1214,7 @@ fn unfaithful(
     let new = ma_dash::parse_str_cancellable(&out.text, &probe, stop);
     let (new, _) = scanned(new, base)?;
     let bad: HashSet<RepRef> = out.uncopiable.iter().map(|(r, _)| *r).collect();
-    let (mut old, mut new) = (Segmenter::new(model, base), Segmenter::new(&new, &probe));
+    let mut new = Segmenter::cancellable(&new, &probe, work.cancel);
     let mut wrong = Vec::new();
     for (&rep, fate) in fates {
         work.spend(0)?;
@@ -1053,8 +1224,10 @@ fn unfaithful(
         if bad.contains(&rep) {
             continue;
         }
-        let Ok(was) = old.segments(rep) else { continue };
-        let same = new.segments(rep).is_ok_and(|is| {
+        let (was, is) = (old.segments(rep), new.segments(rep));
+        live(work)?;
+        let Ok(was) = was else { continue };
+        let same = is.is_ok_and(|is| {
             // Une adresse sans nom est refusée : rien à comparer.
             let designates = |was: &Url, is: &Url| match names.get(was).filter(|_| web(was)) {
                 Some(n) => probe.join(n.as_str()).is_ok_and(|u| u == *is),
@@ -1082,9 +1255,11 @@ fn unfaithful(
                         a.time.filter(|_| was.uses_time()).map(|t| t.to_string())
                     };
                     let at = match value {
-                        Some(v) => probe
-                            .join(&format!("{folder}/seg-{v}.{}", media.ext()))
-                            .is_ok_and(|u| u == b.uri),
+                        Some(v) => {
+                            let name = format!("{folder}/seg-{v}.{}", media.ext());
+                            !names.taken(&name, &a.uri)
+                                && probe.join(&name).is_ok_and(|u| u == b.uri)
+                        }
                         None => designates(&a.uri, &b.uri),
                     };
                     at && (a.start, a.duration, a.time) == (b.start, b.duration, b.time)
@@ -1094,12 +1269,7 @@ fn unfaithful(
                 (Some(_), None) => false,
             };
             let n = was.len();
-            init && is.kind() == was.kind()
-                && is.len() == n
-                && [0, 1, n / 2, n.saturating_sub(1)]
-                    .into_iter()
-                    .filter(|k| *k < n)
-                    .all(segment)
+            init && is.kind() == was.kind() && is.len() == n && sampled(n).all(segment)
         });
         if !same {
             wrong.push(rep);
