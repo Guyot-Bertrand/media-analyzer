@@ -628,6 +628,17 @@ fn random_playlists_stay_inside() {
         "#EXTINF:2,",
         "\n",
         "\n",
+        "#EXTINF:",
+        "#EXT-X-MEDIA:",
+        "#EXTALBUMARTURL:",
+        "#EXT",
+        "2",
+        "=",
+        "U",
+        "RI=",
+        "xURI=",
+        "A=\"x\"",
+        "\u{85}",
         ":",
         "http://h.test/",
         "crypto:",
@@ -726,14 +737,19 @@ fn localized_inside(text: &str, draw: impl Fn(&Url) -> usize) {
             .collect::<Vec<_>>()
     });
     // `FFmpeg` perd la fin d'une adresse au-delà de 4095 octets : elle reste en ligne.
-    for v in strict.chain(naive_uris(out.text.trim_start_matches('\u{feff}'))) {
+    let bare = out.text.trim_start_matches('\u{feff}');
+    let others = naive_uris(bare)
+        .into_iter()
+        .chain(hls_js_uris(bare))
+        .chain(vlc_uris(bare));
+    for v in strict.chain(others) {
         assert!(
             given.contains(&format!("v1/{v}"))
                 || v == REFUSED_URI
                 || v.starts_with("http://")
                 || v.starts_with("https://")
                 // Clé d'un autre schéma (`skd:`…) : dite en ligne.
-                || out.remote.iter().any(|r| super::absolute(r) == v),
+                || out.kept.iter().any(|r| super::absolute(r, false) == v || super::absolute(r, true) == v),
             "{v:?} : {text:?} ⇒ {:?}",
             out.text
         );
@@ -769,7 +785,10 @@ fn every_copied_uri_is_a_local_name() {
             "#EXTINF:2,\r\nseg-00001.m4s\r\n#EXT-X-ENDLIST\r\n",
         )
     );
-    assert_eq!((out.remote, out.refused), (vec![], vec![]));
+    assert_eq!(
+        (out.kept, out.unchosen, out.refused),
+        (vec![], vec![], vec![])
+    );
 }
 
 /// Tout ce qui n'est pas une URI reste, octet pour octet : LF, CRLF, BOM, lignes vides, dernière
@@ -803,11 +822,9 @@ fn lines_and_endings_unchanged() {
     // Un blanc hors ASCII seul sur sa ligne y serait une URI pour un autre lecteur.
     let blank = localized("#EXTM3U\n \t\n\u{2028}\n\u{a0} \r\n", "index.m3u8", &[]);
     assert_eq!(blank.text, "#EXTM3U\n \t\n\n\r\n");
-    let hidden = localized("#EXTM3U\n#n\r\u{2028}\n#n\r \u{b}\n", "index.m3u8", &[]);
-    assert_eq!(
-        hidden.text,
-        format!("#EXTM3U\n#{REFUSED_URI}\n#n\r \u{b}\n")
-    );
+    let hidden = "#EXTM3U\n#EXT-X-GAP\r\u{a0}\0\n#EXT-X-GAP\r \u{b}\n";
+    let hidden = localized(hidden, "index.m3u8", &[]);
+    assert_eq!(hidden.text, "#EXTM3U\n#EXT-X-GAP\n#EXT-X-GAP\n");
     let bare = "#EXTM3U\r\n#EXT-X-ENDLIST";
     assert_eq!(localized(bare, "index.m3u8", &[]).text, bare);
 }
@@ -850,9 +867,9 @@ fn keys_steering_interstitials_stay_absolute() {
             "#EXTINF:2,\nseg-00001.ts\n",
         )
     );
-    let remote: Vec<&str> = out.remote.iter().map(Url::as_str).collect();
+    let kept: Vec<&str> = out.kept.iter().map(Url::as_str).collect();
     assert_eq!(
-        remote,
+        kept,
         [
             "https://b.invalid/steer?v=1",
             "https://b.invalid/x/y/d.json",
@@ -864,7 +881,224 @@ fn keys_steering_interstitials_stay_absolute() {
             "https://b.invalid/x/y/a.ts",
         ]
     );
-    assert_eq!(out.refused, []);
+    assert_eq!((out.unchosen, out.refused), (vec![], vec![]));
+}
+
+/// Clés et variantes non choisies : deux listes, sans doublon au fragment près ; une adresse citée
+/// des deux façons est dans les deux.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn keys_and_unchosen_variants_are_told_apart() {
+    let text = concat!(
+        "#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"a#1\"\n",
+        "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"a#2\"\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=1\na#3\n#EXT-X-STREAM-INF:BANDWIDTH=2\nb\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=3\nb#1\n",
+    );
+    let known = [
+        ("https://b.invalid/x/y/a", Fate::Remote),
+        ("https://b.invalid/x/y/b", Fate::Remote),
+    ];
+    let out = localized(text, "master.m3u8", &known);
+    assert_eq!(out.kept, [u("https://b.invalid/x/y/a#1")]);
+    let unchosen = ["https://b.invalid/x/y/a#3", "https://b.invalid/x/y/b"];
+    assert_eq!(out.unchosen, unchosen.map(u));
+}
+
+/// Valeur sans guillemets : une virgule de l'adresse y finirait la valeur.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn unquoted_addresses_keep_their_commas_encoded() {
+    let text = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=k\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n";
+    let (mut room, cancel) = (u64::MAX, AtomicBool::new(false));
+    let (base, at) = (u("https://b.invalid/x,y/p.m3u8"), local("v1/index.m3u8"));
+    let out = localize(text, &base, &at, &|_| Fate::Refused, &mut room, &cancel).unwrap();
+    assert_eq!(
+        out.text,
+        concat!(
+            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=https://b.invalid/x%2Cy/k\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://b.invalid/x,y/k\"\n",
+        )
+    );
+    assert_eq!(
+        (out.kept, out.refused),
+        (vec![u("https://b.invalid/x,y/k")], vec![])
+    );
+}
+
+/// Lignes que `hls.js` ou VLC lisent autrement que nous : aucune ne garde d'adresse du serveur. Un
+/// commentaire ou une balise d'ornement disparaît sans être dit absent ; une balise ambiguë qui cite
+/// une ressource est refusée.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn unchanged_lines_name_nothing_for_other_players() {
+    let refused = format!("#{REFUSED_URI}");
+    for (line, want) in [
+        ("#EXTINF:file:///etc/passwd", "#EXTINF:0,"),
+        ("#EXTINF:2 ../../secret.ts", "#EXTINF:2,"),
+        ("#EXTINF:5.,t", "#EXTINF:5,"),
+        ("#EXTINF:-1 tvg-logo=\"file:///x\",Nom", "#EXTINF:0,"),
+        ("#EXTINF:2 ,Titre", "#EXTINF:2,Titre"),
+        ("#EXTINF", "#EXTINF:0"),
+        (
+            "#EXTINF:2,t\u{2028}../../secret.ts",
+            "#EXTINF:2,t ../../secret.ts",
+        ),
+        ("#EXTINF:2.5,un titre", "#EXTINF:2.5,un titre"),
+        ("#EXTINF:2", "#EXTINF:2"),
+        ("#n\u{2028}../../secret.ts", "#n ../../secret.ts"),
+        ("#n\u{85}../../secret.ts", "#n ../../secret.ts"),
+        ("# c #EXT-X-MEDIA:TYPE=AUDIO,URI=\"file:///etc/x\"", "#"),
+        ("# EXTVLCOPT:input-slave=file:///x", "#"),
+        ("##extalbumarturl:file:///x", "#"),
+        ("#EXTALBUMARTURL:file:///x", "#"),
+        ("#EXT-X-PREFETCH:../../secret.ts", "#"),
+        ("#EXTM3U url-tvg=\"file:///x\"", "#EXTM3U"),
+        (
+            "#EXT-X-SESSION-DATA:DATA-ID=\"#EXT-X-MEDIA:URI=../x\"",
+            "#EXT-X-SESSION-DATA:DATA-ID=\"_EXT-X-MEDIA:URI=../x\"",
+        ),
+        ("# une note", "# une note"),
+        ("#n\r../../secret.ts", "#"),
+        ("#EXTINF:2,t\r../../secret.ts", "#EXTINF:2,"),
+    ] {
+        let out = localized(&format!("#EXTM3U\n{line}\n"), "index.m3u8", &[]);
+        assert_eq!(out.text, format!("#EXTM3U\n{want}\n"), "{line:?}");
+        assert_eq!(out.refused, [], "{line:?}");
+    }
+    for line in [
+        "#EXT-X-MAP:A=\"x,URI=../../secret.mp4",
+        "#EXT-X-MAP:xURI=\"file:///etc/passwd\"",
+        "#EXT-X-MAP:\u{feff}URI=\"file:///etc/passwd\"",
+        "#EXT-X-MAP:URI= ../../secret.mp4",
+        "#EXT-X-MAP:U,RI=\"file:///etc/passwd\"",
+        "#EXT-X-MAP:A= \"x,URI=../../secret.mp4\"",
+        "#EXT-X-MAP:A=\"x\"U,RI=../../secret.mp4",
+        "#EXT-X-DATERANGE:ID=\"1\",aX-ASSET-LIST=\"file:///x\"",
+        "#EXT-X-STREAM-INF:BANDWIDTH=1,NAME=\"x",
+    ] {
+        let out = localized(&format!("#EXTM3U\n{line}\n"), "index.m3u8", &[]);
+        assert_eq!(out.text, format!("#EXTM3U\n{refused}\n"), "{line:?}");
+        assert_eq!(out.refused.len(), 1, "{line:?}");
+    }
+    // Dernière ligne sans fin : `hls.js` y prend le titre pour une adresse.
+    let out = localized("#EXTM3U\n#EXTINF:2,t ../../secret.ts", "index.m3u8", &[]);
+    assert_eq!(out.text, "#EXTM3U\n#EXTINF:2");
+    // Fragment d'une adresse en ligne.
+    let out = localized(
+        "#EXTM3U\nv#EXT-X-MEDIA:URI=../x\n",
+        "index.m3u8",
+        &[("https://b.invalid/x/y/v", Fate::Remote)],
+    );
+    assert_eq!(
+        out.text,
+        "#EXTM3U\nhttps://b.invalid/x/y/v#%45XT-X-MEDIA:URI=../x\n"
+    );
+}
+
+/// Adresses que `hls.js` 1.6 lit dans `text`, comme playlist maître ou média : ses expressions
+/// cherchent partout dans le texte, « . » y finit aussi à U+2028 et U+2029, et un `EXTINF` mal formé
+/// laisse la suite de sa ligne lue comme une adresse.
+fn hls_js_uris(text: &str) -> Vec<String> {
+    let eol = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    let blank = |c: char| c.is_whitespace() && c != '\u{85}' || c == '\u{feff}';
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(inf) = rest.strip_prefix("#EXTINF:") {
+            let digits =
+                |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            rest = inf.trim_start_matches(blank);
+            rest = &rest[digits(rest)..];
+            if let Some(frac) = rest.strip_prefix('.').filter(|f| digits(f) > 0) {
+                rest = &frac[digits(frac)..];
+            }
+            if let Some(title) = rest.strip_prefix(',') {
+                if let Some(end) = title.find(eol) {
+                    rest = title[end..].trim_start_matches(blank);
+                } else if let Some((_, after)) = title.rsplit_once(blank) {
+                    rest = after;
+                }
+            }
+        } else if c == '#' {
+            rest = &rest[rest.find(eol).unwrap_or(rest.len())..];
+        } else if blank(c) && c != ' ' {
+            rest = &rest[c.len_utf8()..];
+        } else {
+            let uri = rest.trim_start_matches(' ');
+            let end = uri.find(['\n', '\r']).unwrap_or(uri.len());
+            if !uri.starts_with(blank) && end > 0 {
+                out.push(uri[..end].to_owned());
+                rest = &uri[end..];
+            } else {
+                rest = uri;
+            }
+        }
+    }
+    for (at, _) in text.match_indices("#EXT-X-") {
+        let line = &text[at..];
+        let line = &line[..line.find(eol).unwrap_or(line.len())];
+        let mut list = line.split_once(':').map_or("", |(_, l)| l);
+        // `/(.+?)=(".*?"|.*?)(?:,|$)/g`
+        while let Some(eq) = list.char_indices().skip(1).find(|(_, c)| *c == '=') {
+            let (name, value) = (&list[..eq.0], &list[eq.0 + 1..]);
+            let quoted = value.strip_prefix('"').and_then(|q| {
+                let mut ends = q.match_indices('"').map(|(i, _)| i);
+                ends.find(|i| matches!(q.as_bytes().get(i + 1), None | Some(b',')))
+            });
+            let (v, end) = if let Some(i) = quoted {
+                (&value[1..=i], i + 2)
+            } else {
+                let end = value.find(',').unwrap_or(value.len());
+                (&value[..end], end)
+            };
+            if URI_NAMES.contains(&name.trim_matches(blank)) && !v.is_empty() {
+                out.push(v.to_owned());
+            }
+            list = value.get(end + 1..).unwrap_or("");
+        }
+    }
+    out
+}
+
+const URI_NAMES: [&str; 4] = ["URI", "SERVER-URI", "X-ASSET-URI", "X-ASSET-LIST"];
+
+/// Adresses que VLC lit dans `text` : d'un nom d'attribut il ne garde que A-Z et « - », virgules et
+/// guillemets sautés ; lu comme un M3U simple, une directive suit « # », même après des blancs et sans
+/// casse.
+fn vlc_uris(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("#EXT-X-") {
+            let mut list = line.split_once(':').map_or("", |(_, l)| l);
+            while let Some((name, value)) = list.split_once('=') {
+                let name: String = name
+                    .chars()
+                    .filter(|c| c.is_ascii_uppercase() || *c == '-')
+                    .collect();
+                let (v, after) = match value.strip_prefix('"') {
+                    Some(q) => q.split_once('"').unwrap_or((q, "")),
+                    None => value.split_once(',').unwrap_or((value, "")),
+                };
+                if URI_NAMES.contains(&&*name) && !v.is_empty() {
+                    out.push(v.to_owned());
+                }
+                list = after;
+            }
+        } else if line.starts_with('#') {
+            let directive = line
+                .trim_start_matches([' ', '\t', '#'])
+                .to_ascii_uppercase();
+            if directive.starts_with("EXT")
+                && !directive.starts_with("EXTINF:")
+                && directive != "EXTM3U"
+                && let Some((_, v)) = directive.split_once(':')
+            {
+                out.push(v.to_owned());
+            }
+        }
+    }
+    out
 }
 
 #[ma_trace::covers("COPY.PLAY.01")]
@@ -893,8 +1127,8 @@ fn unchosen_variant_is_absolute() {
         )
     );
     // L'adresse dite est celle du serveur, que l'application demanderait.
-    assert_eq!(out.remote, [u(known[1].0), u(known[2].0)]);
-    assert_eq!(out.refused, []);
+    assert_eq!(out.unchosen, [u(known[1].0), u(known[2].0)]);
+    assert_eq!((out.kept, out.refused), (vec![], vec![]));
 }
 
 /// Fichier local, protocole qui en ouvre un, schéma autre que `http(s)` pour une ressource copiée,
@@ -919,25 +1153,42 @@ fn file_uri_is_refused() {
             let line = |v: &str| media(&format!("#EXT-X-MAP:URI=\"{v}\"\n#EXTINF:2,\n{v}"));
             let out = run(&line(v), fate.clone());
             assert_eq!(out.text, line(REFUSED_URI), "{v}");
-            assert_eq!((out.remote.len(), out.refused.len()), (0, 2), "{v}");
+            assert_eq!(
+                (out.kept.len() + out.unchosen.len(), out.refused.len()),
+                (0, 2),
+                "{v}"
+            );
         }
     }
     let key = |v: &str| media(&format!("#EXT-X-KEY:METHOD=AES-128,URI=\"{v}\""));
     for v in [
         "file:///k",
         "crypto:/k",
+        "c:/k",
+        "C:/k",
+        "v4l2:///dev/video0",
+        "dvd:///dev/sr0",
+        "cdda:///dev/sr0",
+        "zip:///x.zip",
         "skd:x|file:/k",
         "https://b.invalid/?u=file:/k",
     ] {
         let out = run(&key(v), taken.clone());
         assert_eq!(out.text, key(REFUSED_URI), "{v}");
-        assert_eq!((out.remote.len(), out.refused.len()), (0, 1), "{v}");
+        assert_eq!(
+            (out.kept.len() + out.unchosen.len(), out.refused.len()),
+            (0, 1),
+            "{v}"
+        );
     }
     // Trop longue, écrite ou résolue (`é` : un caractère, six octets).
     for v in ["a".repeat(MAX_URI_BYTES + 1), "é".repeat(MAX_URI_BYTES / 4)] {
         let out = run(&media(&format!("#EXTINF:2,\n{v}")), taken.clone());
         assert_eq!(out.text, media(&format!("#EXTINF:2,\n{REFUSED_URI}")));
-        assert_eq!((out.remote.len(), out.refused.len()), (0, 1));
+        assert_eq!(
+            (out.kept.len() + out.unchosen.len(), out.refused.len()),
+            (0, 1)
+        );
     }
     let out = run(&media("#EXTINF:2,\na.ts"), Fate::Refused);
     assert_eq!(out.text, media(&format!("#EXTINF:2,\n{REFUSED_URI}")));
@@ -1010,4 +1261,39 @@ fn bounded_and_cancellable() {
         run(&long, 1 << 20, true),
         Err(CopyError::Net(e)) if e.kind == NetErrorKind::Cancelled
     ));
+}
+
+/// Playlists du corpus : rien n'est refusé, et seules leurs URI changent.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn corpus_playlists_lose_nothing() {
+    let (mut dirs, mut n) = (vec![ma_testkit::corpus_dir()], 0);
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            if p.extension().is_none_or(|x| x != "m3u8") {
+                continue;
+            }
+            n += 1;
+            let text = std::fs::read_to_string(&p).unwrap();
+            let name = local("v1/seg-00001.ts");
+            let (mut room, cancel) = (u64::MAX, AtomicBool::new(false));
+            let fate = |_: &Url| Fate::Local(name.clone());
+            let at = local("v1/index.m3u8");
+            let out = localize(&text, &u(BASE), &at, &fate, &mut room, &cancel).unwrap();
+            assert_eq!(out.refused, [], "{}", p.display());
+            for (a, b) in text.split('\n').zip(out.text.split('\n')) {
+                assert!(
+                    a == b || !a.starts_with('#') || a.contains("URI="),
+                    "{} : {a:?} ⇒ {b:?}",
+                    p.display()
+                );
+            }
+        }
+    }
+    assert!(n >= 10, "{n}");
 }

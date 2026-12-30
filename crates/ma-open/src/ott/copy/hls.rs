@@ -20,18 +20,94 @@
 
 use super::names::LocalName;
 use super::{
-    BudgetCause, CopyError, MAX_CONFINE_PASSES, MAX_URI_BYTES, REFUSED_URI, map_uris, over,
-    percent_decode, refused_url, reserved, web,
+    BudgetCause, CopyError, MAX_CONFINE_PASSES, MAX_URI_BYTES, REFUSED_URI, Ticker, cancelled,
+    map_uris, over, percent_decode, refused_url, reserved, web,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use url::Url;
 
-/// Schémas qui en enveloppent un autre, ou désignent un fichier ou un descripteur de la machine.
+/// Schémas qui en enveloppent un autre, ou désignent un fichier, un descripteur, une archive ou un
+/// périphérique de la machine (`FFmpeg`, VLC, mpv).
 const LOCAL_SCHEMES: &[&str] = &[
-    "async", "bluray", "cache", "concat", "concatf", "crypto", "fd", "file", "hls", "pipe",
-    "subfile", "tee", "unix",
+    "7z",
+    "alsa",
+    "appending",
+    "archive",
+    "async",
+    "attachment",
+    "av",
+    "avdevice",
+    "avfoundation",
+    "bd",
+    "bluray",
+    "br",
+    "bzip2",
+    "cache",
+    "cdda",
+    "chrome",
+    "concat",
+    "concatf",
+    "content",
+    "crypto",
+    "dir",
+    "directory",
+    "dshow",
+    "dv",
+    "dvb",
+    "dvb-c",
+    "dvb-s",
+    "dvb-t",
+    "dvb-t2",
+    "dvd",
+    "dvdnav",
+    "dvdread",
+    "dvdsimple",
+    "edl",
+    "fbdev",
+    "fd",
+    "fdclose",
+    "fifo",
+    "file",
+    "folder",
+    "gdigrab",
+    "gzip",
+    "hls",
+    "imem",
+    "inflate",
+    "jack",
+    "jar",
+    "lavf",
+    "lzma",
+    "memory",
+    "mf",
+    "oss",
+    "pipe",
+    "pulse",
+    "qtcapture",
+    "rar",
+    "res",
+    "resource",
+    "saf",
+    "screen",
+    "shm",
+    "slice",
+    "subfile",
+    "svcd",
+    "tar",
+    "tee",
+    "unix",
+    "unrar",
+    "unzip",
+    "v4l",
+    "v4l2",
+    "vcd",
+    "vlc",
+    "window",
+    "x11grab",
+    "xz",
+    "zip",
 ];
 
 /// Octets d'une ligne que lit `FFmpeg` (`MAX_URL_SIZE`, NUL final compris) ; la suite est perdue.
@@ -85,7 +161,8 @@ pub(super) enum Remote {
 pub(super) fn stays_remote(v: &str) -> Remote {
     let local = Url::parse(v).is_ok_and(|u| {
         let outer = u.scheme().split('+').next().unwrap_or_default();
-        LOCAL_SCHEMES.contains(&outer)
+        // Une lettre seule : un lecteur de Windows.
+        outer.len() == 1 || LOCAL_SCHEMES.contains(&outer)
     });
     if local || ma_dash::reads_as_file(v) {
         Remote::Refused
@@ -111,19 +188,13 @@ pub(super) enum Fate {
 #[cfg_attr(not(test), expect(dead_code))]
 pub(super) struct Localized {
     pub text: String,
-    /// Adresses que le texte laisse en ligne, chacune une fois, dans l'ordre du texte : clés et
-    /// semblables, et ressources au sort [`Fate::Remote`].
-    pub remote: Vec<Url>,
+    /// Adresses toujours en ligne (clés, données de session, pilotage, intercalaires), chacune une
+    /// fois, fragment à part, dans l'ordre du texte.
+    pub kept: Vec<Url>,
+    /// De même, celles des ressources au sort [`Fate::Remote`] : une adresse peut être des deux.
+    pub unchosen: Vec<Url>,
     /// Une entrée par URI ou ligne remplacée par [`REFUSED_URI`].
     pub refused: Vec<Url>,
-}
-
-/// Une adresse écrite par [`localize`].
-struct Written {
-    /// Adresse laissée en ligne ; `None` : nom local.
-    remote: Option<Url>,
-    /// Dernier passage qui l'a relue.
-    pass: u32,
 }
 
 /// Réécrit la playlist `text`, rangée sous le nom `at` : aucune URI du serveur n'y reste telle
@@ -132,7 +203,8 @@ struct Written {
 /// soumises, quel que soit leur schéma (`skd:`…) s'il n'ouvre pas de fichier. Une ressource copiée
 /// n'est jamais qu'en `http(s)`. Même nombre de lignes, mêmes fins de ligne.
 ///
-/// Le texte est ensuite relu jusqu'à ne plus changer : seules y passent les adresses écrites ici, et
+/// Les lignes sans URI sont d'abord débarrassées de ce que d'autres lecteurs y prendraient pour une
+/// adresse ([`plainly`]). Le texte est ensuite relu jusqu'à ne plus changer : seules y passent les adresses écrites ici, et
 /// une ligne qu'un autre lecteur lirait autrement est refusée ([`line`]). Chaque passage, deux au
 /// moins, est décompté de `room` ; au-delà, ou après [`MAX_CONFINE_PASSES`] relectures,
 /// `ManifestBudget`.
@@ -145,41 +217,44 @@ pub(super) fn localize(
     room: &mut u64,
     cancel: &AtomicBool,
 ) -> Result<Localized, CopyError> {
-    let mut written: HashMap<String, Written> = HashMap::new();
+    // Textes écrits, et l'adresse de ceux qui restent en ligne.
+    let mut written: HashMap<String, Option<Url>> = HashMap::new();
     let mut refused = Vec::new();
-    let first = map_uris(text, room, cancel, base, |uri, stays| {
+    let text = plainly(text, base, cancel, &mut refused)?;
+    let first = map_uris(&text, room, cancel, base, |uri, stays, bare| {
         let (by, remote) = match target(uri, base, stays, fate) {
             Ok((_, Some(name))) => (name.from(at), None),
-            Ok((url, None)) => (absolute(&url), Some(url)),
+            Ok((url, None)) => (absolute(&url, bare), Some(url)),
             Err(url) => {
                 refused.push(url);
                 return Some(REFUSED_URI.to_owned());
             }
         };
-        let known = Written { remote, pass: 0 };
-        written.entry(by.clone()).or_insert(known);
+        written.entry(by.clone()).or_insert(remote);
         Some(by)
     })?;
     refused.extend(first.refused);
-    let mut text = first.text.unwrap_or_else(|| text.to_owned());
-    for pass in 1..=MAX_CONFINE_PASSES {
+    let mut text = first.text.unwrap_or(text);
+    for _ in 0..MAX_CONFINE_PASSES {
         // Relevées au dernier passage : une adresse refusée entre-temps n'est plus en ligne.
-        let mut remote = Vec::new();
-        let check = map_uris(&text, room, cancel, base, |uri, stays| {
+        let (mut kept, mut unchosen, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
+        let check = map_uris(&text, room, cancel, base, |uri, stays, _| {
             if uri == REFUSED_URI {
                 return None;
             }
-            let known = written.get_mut(uri).filter(|w| match &w.remote {
-                Some(url) => stays_remote(uri) == Remote::Keep && (stays || web(url)),
-                None => !stays,
-            });
-            let Some(known) = known else {
-                refused.push(refused_url(uri));
-                return Some(REFUSED_URI.to_owned());
-            };
-            if known.pass != pass {
-                known.pass = pass;
-                remote.extend(known.remote.clone());
+            match written.get(uri) {
+                Some(None) if !stays => {}
+                Some(Some(url)) if stays_remote(uri) == Remote::Keep && (stays || web(url)) => {
+                    let mut address = url.clone();
+                    address.set_fragment(None);
+                    if seen.insert((stays, address)) {
+                        if stays { &mut kept } else { &mut unchosen }.push(url.clone());
+                    }
+                }
+                _ => {
+                    refused.push(refused_url(uri));
+                    return Some(REFUSED_URI.to_owned());
+                }
             }
             None
         })?;
@@ -189,7 +264,8 @@ pub(super) fn localize(
             None => {
                 return Ok(Localized {
                     text,
-                    remote,
+                    kept,
+                    unchosen,
                     refused,
                 });
             }
@@ -220,7 +296,7 @@ fn target(
             Fate::Refused => return Err(url),
         }
     }
-    if stays_remote(&absolute(&url)) == Remote::Keep {
+    if stays_remote(&absolute(&url, false)) == Remote::Keep {
         Ok((url, None))
     } else {
         Err(url)
@@ -228,9 +304,177 @@ fn target(
 }
 
 /// Adresse `url` telle qu'elle s'écrit dans une playlist : sans guillemet ni « \ », qui y ferment ou
-/// protègent (un schéma opaque et une requête les gardent).
-fn absolute(url: &Url) -> String {
-    url.as_str().replace('"', "%22").replace('\\', "%5C")
+/// protègent (un schéma opaque et une requête les gardent), ni « #EXT », que `hls.js` lit au milieu
+/// d'une ligne. `bare` : valeur sans guillemets, qu'une virgule finirait.
+fn absolute(url: &Url, bare: bool) -> String {
+    let s = url
+        .as_str()
+        .replace('"', "%22")
+        .replace('\\', "%5C")
+        .replace("#EXT", "#%45XT");
+    if bare { s.replace(',', "%2C") } else { s }
+}
+
+/// Attributs dont la valeur est une URI, pour un lecteur ou un autre.
+const URI_NAMES: [&str; 4] = ["URI", "SERVER-URI", "X-ASSET-URI", "X-ASSET-LIST"];
+
+/// Ce que devient une balise ou un commentaire avant la recherche de ses URI.
+enum Plain {
+    Text(String),
+    /// Ambiguë : une URI que nous n'y lisons pas pourrait y être lue.
+    Refused,
+}
+
+/// `text`, dont les balises et les commentaires sont écrits sans rien que d'autres lecteurs
+/// (`hls.js` 1.6, VLC) prendraient pour une adresse ([`plain_tag`]) ; mêmes lignes, à peine plus
+/// longues. Nos analyses lisent la playlist reçue : l'ornement ôté ici ne leur manque pas. Seules les
+/// balises refusées vont dans `refused`.
+fn plainly(
+    text: &str,
+    base: &Url,
+    cancel: &AtomicBool,
+    refused: &mut Vec<Url>,
+) -> Result<String, CopyError> {
+    let mut ticker = Ticker { n: 0, cancel };
+    let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut out = String::with_capacity(text.len() + 64);
+    out.push_str(&text[..bom]);
+    for line in text[bom..].split_inclusive('\n') {
+        if ticker.tick() {
+            return Err(cancelled(base));
+        }
+        let body = line.trim_end_matches(['\n', '\r']);
+        let end = &line[body.len()..];
+        // Un NUL en fin de ligne y ferait une ligne de plus.
+        let tag = body.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        if tag.starts_with('#') {
+            match plain_tag(tag, !end.is_empty()) {
+                Plain::Text(s) => out.push_str(&s),
+                Plain::Refused => {
+                    refused.push(refused_url(tag));
+                    out.push('#');
+                    out.push_str(REFUSED_URI);
+                }
+            }
+        } else {
+            out.push_str(body);
+        }
+        out.push_str(end);
+    }
+    Ok(out)
+}
+
+/// La balise ou le commentaire `tag` (sans blanc autour), lu de même par tous ; `ended` : sa ligne a
+/// une fin.
+///
+/// - Fins de ligne d'Unicode (U+2028…) et de Python (VT, FF, U+0085…) : un blanc.
+/// - Commentaire où « ext », un CR ou un NUL apparaît, balise hors `#EXT-X-`, `EXTINF` et `EXTM3U`, segment annoncé
+///   (`EXT-X-PREFETCH`) : « # ». `hls.js` cherche ses balises partout, VLC après des blancs et sans
+///   casse (`#EXTALBUMARTURL:file:…`).
+/// - « #EXT » au milieu d'une balise : « _EXT ».
+/// - `EXTINF` : [`plain_extinf`]. Listes d'attributs : [`ambiguous`].
+fn plain_tag(tag: &str, ended: bool) -> Plain {
+    let breaks = |c: char| {
+        matches!(
+            c,
+            '\x0b' | '\x0c' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    let tag = tag.replace(breaks, " ");
+    let (name, list) = tag[1..].split_once(':').unwrap_or((&tag[1..], ""));
+    let gone = Plain::Text("#".to_owned());
+    if !name.starts_with("EXT") {
+        return if tag.to_ascii_uppercase().contains("EXT") || tag.contains(['\r', '\0']) {
+            gone
+        } else {
+            Plain::Text(tag)
+        };
+    }
+    let inner = |s: &str| s.replace("#EXT", "_EXT");
+    if name == "EXTINF" {
+        Plain::Text(plain_extinf(&inner(list), ended))
+    } else if name.starts_with("EXTM3U") {
+        Plain::Text("#EXTM3U".to_owned())
+    } else if !name.starts_with("EXT-X-") || name == "EXT-X-PREFETCH" {
+        gone
+    } else if ambiguous(list) {
+        Plain::Refused
+    } else {
+        Plain::Text(format!("#{}", inner(&tag[1..])))
+    }
+}
+
+/// `EXTINF` de valeur `list` : une durée décimale, puis rien ou une virgule et le titre. `hls.js`
+/// prend pour une adresse ce qui suit une durée mal formée, ou le titre d'une dernière ligne sans fin.
+fn plain_extinf(list: &str, ended: bool) -> String {
+    let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let list = list.trim_start();
+    let mut n = digits(list);
+    if list[n..].starts_with('.') {
+        let frac = digits(&list[n + 1..]);
+        n += if frac > 0 { 1 + frac } else { 0 };
+    }
+    let (secs, rest) = list.split_at(n);
+    let secs = if secs.is_empty() { "0" } else { secs };
+    let rest = rest.trim_start_matches([' ', '\t']);
+    // Un CR ou un NUL finit la ligne pour d'autres.
+    let title = if rest.is_empty() || rest.starts_with(',') && !rest.contains(['\r', '\0']) {
+        rest
+    } else {
+        ","
+    };
+    format!("#EXTINF:{secs}{}", if ended { title } else { "" })
+}
+
+/// Vrai si la liste d'attributs `list` ne se lit pas de même partout alors qu'une URI peut y être
+/// citée : morceau sans « = », valeur précédée ou suivie d'un blanc ou d'autre chose, guillemet dans
+/// une valeur qui n'en a pas, ou nom à guillemet, ou qui se lit `URI` une fois réduit à A-Z et « - » (VLC). Un
+/// guillemet non fermé suffit, même sans URI.
+fn ambiguous(list: &str) -> bool {
+    let reduced = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_uppercase() || *c == '-')
+            .collect()
+    };
+    if !list.matches('"').count().is_multiple_of(2) {
+        return true;
+    }
+    let all = reduced(list);
+    if !URI_NAMES.iter().any(|n| all.contains(n)) {
+        return false;
+    }
+    let mut rest = list;
+    while !rest.is_empty() {
+        let (piece, after) = rest.split_once(',').unwrap_or((rest, ""));
+        let Some((name, value)) = piece.split_once('=') else {
+            if !piece.trim().is_empty() {
+                return true;
+            }
+            rest = after;
+            continue;
+        };
+        let name = name.trim();
+        let disguised = URI_NAMES.contains(&&*reduced(name)) && !URI_NAMES.contains(&name);
+        if disguised || name.contains('"') {
+            return true;
+        }
+        if value.starts_with('"') {
+            let open = rest.find('"').map_or(0, |i| i + 1);
+            let Some((_, after)) = rest[open..].split_once('"') else {
+                return true;
+            };
+            rest = match after.strip_prefix(',') {
+                Some(next) => next,
+                None if after.is_empty() => after,
+                None => return true,
+            };
+        } else if piece.contains('"') || value.trim() != value {
+            return true;
+        } else {
+            rest = after;
+        }
+    }
+    false
 }
 
 /// Ce que deviendrait une ligne avant l'examen de ses URI.

@@ -1076,8 +1076,9 @@ impl<'t, 'r> Output<'t, 'r> {
 }
 
 /// Remplace, ligne à ligne, chaque URI de la playlist HLS `text` par ce que `decide` rend
-/// (`None` : gardée), et chaque ligne que d'autres lecteurs liraient autrement ([`hls::line`]) ; rend
-/// ces lignes comme refusées ; texte `None` si rien ne change. Sortie bornée par `room` ([`Output`]),
+/// (`None` : gardée ; ses booléens : URI qui reste distante, valeur d'attribut sans guillemets), et
+/// chaque ligne que d'autres lecteurs liraient autrement ([`hls::line`]) ; rend ces lignes comme
+/// refusées ; texte `None` si rien ne change. Sortie bornée par `room` ([`Output`]),
 /// `ManifestBudget` au-delà de [`MAX_URI_SPANS`] URI sur une ligne ; `cancel` observé toutes les
 /// [`CANCEL_EVERY`] lignes ou URI. Un MPD passe par [`mpd::rewrite`] et [`mpd::confine`].
 fn map_uris(
@@ -1085,7 +1086,7 @@ fn map_uris(
     room: &mut u64,
     cancel: &AtomicBool,
     on_cancel: &Url,
-    mut decide: impl FnMut(&str, bool) -> Option<String>,
+    mut decide: impl FnMut(&str, bool, bool) -> Option<String>,
 ) -> Result<Rewritten, CopyError> {
     let mut out = Output::new(text, room);
     let mut refused = Vec::new();
@@ -1116,7 +1117,8 @@ fn map_uris(
             }
             let written = &body[span.range.clone()];
             let uri_line = !body.trim_start().starts_with('#');
-            let by = decide(written, span.remote).or_else(|| {
+            let bare = !uri_line && !body[..span.range.start].ends_with('"');
+            let by = decide(written, span.remote, bare).or_else(|| {
                 // Un blanc devant une adresse absolue en cache le schéma.
                 (uri_line && span.range.start > 0 && Url::parse(written).is_ok())
                     .then(|| written.to_owned())
@@ -1193,7 +1195,7 @@ fn rewrite_at(
         return mpd::rewrite(text, base, stored, planned, room, cancel);
     }
     let mut refused = Vec::new();
-    let mut out = map_uris(text, room, cancel, stored, |written, remote| {
+    let mut out = map_uris(text, room, cancel, stored, |written, remote, _| {
         let (class, resolved) = classify(written, base, stored, remote);
         let in_plan = |p: Planned<'_>| {
             safe_rel(&resolved)
@@ -1292,7 +1294,7 @@ fn confine_once(
         return mpd::confine(text, &base, allowed, room, cancel, origin);
     }
     let mut refused = Vec::new();
-    let mut out = map_uris(text, room, cancel, origin, |written, _| {
+    let mut out = map_uris(text, room, cancel, origin, |written, _, _| {
         let Ok(r) = base.join(written) else {
             return apply(Class::Refused, refused_url(written), &mut refused);
         };
@@ -3687,7 +3689,7 @@ mod tests {
         let mut at = None;
         let mut calls = 0u32;
         let mut room = u64::MAX;
-        let r = map_uris(&text, &mut room, &cancel, &base, |w, _| {
+        let r = map_uris(&text, &mut room, &cancel, &base, |w, _, _| {
             calls += 1;
             if calls == 10_000 {
                 cancel.store(true, Ordering::SeqCst);
@@ -3709,15 +3711,23 @@ mod tests {
         // Plus de `MAX_URI_SPANS` URI sur une ligne : hors budget, sans rien construire.
         let line = format!("#EXT-X-FOO:{}\n", "URI=\"a\",".repeat(MAX_URI_SPANS + 1));
         let mut room = u64::MAX;
-        let r = map_uris(&line, &mut room, &AtomicBool::new(false), &base, |_, _| {
-            Some(String::new())
-        });
+        let r = map_uris(
+            &line,
+            &mut room,
+            &AtomicBool::new(false),
+            &base,
+            |_, _, _| Some(String::new()),
+        );
         assert!(matches!(r, Err(CopyError::ManifestBudget { .. })));
         // Le budget est décompté avant chaque ajout.
         let mut room = 10;
-        let r = map_uris("a\n", &mut room, &AtomicBool::new(false), &base, |_, _| {
-            Some("x".repeat(100))
-        });
+        let r = map_uris(
+            "a\n",
+            &mut room,
+            &AtomicBool::new(false),
+            &base,
+            |_, _, _| Some("x".repeat(100)),
+        );
         assert!(matches!(r, Err(CopyError::ManifestBudget { .. })));
     }
 
