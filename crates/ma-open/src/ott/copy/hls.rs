@@ -240,6 +240,35 @@ pub(super) fn localize(
     Err(over(BudgetCause::Rewrite, false))
 }
 
+/// Playlist réécrite `text` d'un direct, finie : la copie n'en aura pas la suite, qu'un lecteur attendrait.
+/// `EXT-X-ENDLIST` s'ajoute à la fin s'il manque, le type `EVENT` devient `VOD` ; aucune ligne ne bouge.
+pub(super) fn ended(mut text: String) -> String {
+    const KIND: &str = "#EXT-X-PLAYLIST-TYPE:";
+    let mut done = false;
+    let mut events = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        done |= line.trim_end() == "#EXT-X-ENDLIST";
+        if let Some(kind) = line.strip_prefix(KIND)
+            && kind.trim() == "EVENT"
+        {
+            let from = at + line.len() - kind.trim_start().len();
+            events.push(from..from + "EVENT".len());
+        }
+        at += line.len();
+    }
+    for event in events.into_iter().rev() {
+        text.replace_range(event, "VOD");
+    }
+    if !done {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("#EXT-X-ENDLIST\n");
+    }
+    text
+}
+
 /// Ce que désigne l'URI `uri` lue avec la base `base` : son adresse et son nom local (`None` : elle
 /// reste en ligne). `stays` : URI qui reste toujours en ligne. Erreur : l'adresse refusée.
 fn target(

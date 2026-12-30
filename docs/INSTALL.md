@@ -267,6 +267,10 @@ MPD, un autre « & » ou « $$ » donne un avertissement : FFmpeg peut lire un d
 - Les variantes HLS non choisies gardent leur adresse sur le serveur : un autre lecteur peut les y demander.
 - Les Representations DASH non choisies ne figurent pas dans le MPD réécrit : la copie se lit sans le
   serveur. Si une Period n'a rien de copié, elle disparaît et les suivantes prennent sa place.
+- La copie d'un direct se lit comme un contenu fini : les segments pris au moment de la copie, du premier au
+  dernier. Exception : un MPD dont une durée est inconnue reste en direct, et un lecteur peut en attendre
+  la suite.
+- FFmpeg ne lit qu'une Period d'un MPD, en ligne comme dans une copie, et s'arrête avec le premier flux fini.
 - VLC ne lit pas une Representation à `SegmentBase` dont le segment d'initialisation est un fichier à part.
 - Les clés et les licences ne sont pas copiées : leurs adresses restent celles du serveur.
 

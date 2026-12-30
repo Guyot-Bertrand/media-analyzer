@@ -1090,6 +1090,29 @@ impl SegmentIter {
             .filter(|_| self.kind == AddressingKind::TemplateTimeline)
     }
 
+    /// Suites (instant, durée, nombre) des segments d'un modèle dont le nombre dépend de la fin de la
+    /// Period ou de l'heure (durée fixe, `S` sans fin) ; `None` : tout autre adressage.
+    pub(crate) fn unfixed_runs(&self) -> Option<Vec<(u64, u64, u64)>> {
+        if !matches!(self.source, Source::Template(_)) || self.len == 0 {
+            return None;
+        }
+        if self.runs.is_empty() && self.open.is_none() {
+            let (t, d) = self.time(0)?;
+            return (d > 0).then(|| vec![(t, d, self.len)]);
+        }
+        let open = self.open?;
+        let mut left = self.len;
+        let mut out = Vec::new();
+        for r in self.runs.iter().chain([&open]) {
+            let n = r.count.min(left);
+            if n > 0 {
+                out.push((r.t, r.d, n));
+            }
+            left -= n;
+        }
+        Some(out)
+    }
+
     /// `@startNumber`.
     pub(crate) fn start_number(&self) -> u64 {
         self.start_number

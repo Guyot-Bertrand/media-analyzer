@@ -47,7 +47,7 @@
     - "Une variante ou un rendu qui n'a pas été copié est dit par une information (hls-playlist-not-copied) à l'ouverture de la copie : aucune requête ne part vers le serveur, et ce n'est pas une erreur."
     - "EXT-X-BYTERANGE : la ressource est téléchargée une seule fois, entière ; les plages de la playlist ne changent pas."
     - "Contenu chiffré : segments copiés tels quels, jamais déchiffrés ; les URI de clé (EXT-X-KEY, EXT-X-SESSION-KEY) restent distantes et ne sont pas téléchargées."
-    - "Playlist en direct (sans EXT-X-ENDLIST ou PLAYLIST-TYPE:EVENT) : instantané de ce qui est listé au moment du téléchargement, avec un avertissement (le direct relève de M14)."
+    - "Playlist en direct (sans EXT-X-ENDLIST ou PLAYLIST-TYPE:EVENT) : instantané de ce qui est listé au moment du téléchargement, avec un avertissement (le direct relève de M14) ; playlist réécrite comme un contenu fini (COPY.PLAY.01)."
     - Un segment absent n'arrête pas le téléchargement ; la liste des absents est donnée à la fin ; la copie les garde absents.
     - La progression montre fichiers et octets (faits / total estimé) et le débit ; « Annuler » arrête et garde les fichiers complets ; relancer le même téléchargement saute les fichiers déjà complets (taille connue identique).
     - "Reprise ou nouvelle copie, fichiers étrangers : COPY.RESUME.01 et COPY.SAFE.01. La taille d'un fichier déjà présent est comparée à celle qu'annonce le serveur (une requête HEAD par fichier présent). Fichier listé d'une autre taille : remplacé, quelle que soit la destination. Longueur 0 ou non donnée : gardé, compté non vérifié. Retiré seulement si le serveur répond 404 ou 410. Un fichier que la copie n'a pas écrit, ou qui a changé depuis, n'est ni remplacé ni retiré : il est nommé. Le bilan compte les fichiers remplacés et ceux gardés sans vérification. Limite : un contenu remplacé par un autre de même taille n'est pas vu."
@@ -74,7 +74,7 @@
     - "SegmentBase avec sidx : la ressource est téléchargée une seule fois, entière ; les plages du MPD ne changent pas."
     - "Réécriture de BaseURL, SegmentTemplate, SegmentList et SegmentBase, ligne de chaque élément conservée, retrait de ce qui n'est pas copié : COPY.PLAY.01 ; MPD reçu : COPY.NAME.01."
     - "Éléments xlink : non résolus ni téléchargés (M14) ; un message l'indique."
-    - "MPD dynamique : instantané avec avertissement (M14) ; ContentProtection : segments copiés chiffrés, jamais déchiffrés."
+    - "MPD dynamique : instantané avec avertissement (M14), réécrit comme un contenu fini (COPY.PLAY.01) ; ContentProtection : segments copiés chiffrés, jamais déchiffrés."
     - Segments absents, progression, annulation, reprise, parallélisme, délais et règle « une ressource distante ne désigne jamais un fichier local » suivent NET.DL.02.
     - "Absent, non copié, distant. Une ressource choisie mais non reçue est dite absente, avec sa cause : c'est une erreur. Une Representation non choisie est dite « non copiée » par un seul message d'information, sans requête au serveur ; la fenêtre le dit avant la copie. Distantes : les seules adresses que la copie laisse volontairement en ligne."
     - Une requête qui change à chaque segment est copiée comme une autre (COPY.PLAY.01).

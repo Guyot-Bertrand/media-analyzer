@@ -1,10 +1,16 @@
-//! MPD d'une copie locale, réduit à ce qu'elle contient (`COPY.PLAY.01`) : [`offline_mpd`].
+//! MPD d'une copie locale, réduit à ce qu'elle contient et fini (`COPY.PLAY.01`) : [`offline_mpd`].
 //!
 //! - **Retirés** : les Representations que la copie n'a pas, puis l'`AdaptationSet` et la Period qui n'en
 //!   ont plus, et ce qui les citait (`@dependencyId`, `@associationId`, `Preselection`, `Subset`,
 //!   descripteurs de bascule, de lecture rapide et de continuité). Une Period retirée ne laisse pas de
 //!   trou : les autres se suivent, chacune avec sa durée écrite.
-//! - **Fidélité** : le résultat est relu ; s'il ne désigne pas les mêmes segments, le MPD est rendu entier.
+//! - **Direct** : `type="static"`, sans les attributs du seul direct. Les segments de la fenêtre sont
+//!   écrits en `SegmentTimeline`, avec leur numéro et leur instant ; chaque Period commence à son
+//!   premier segment copié (`@presentationTimeOffset`, celui des `EventStream` compris) et finit avec
+//!   le dernier. Adressé par `$Time$` ou par une liste, `@startNumber` devient 0 : aucune adresse n'en
+//!   dépend, et `FFmpeg` s'en sert comme d'un rang (de 1 il saute le premier segment ; de plus, tous). Une Representation sans aucun segment dans la fenêtre est retirée.
+//! - **Fidélité** : le résultat est relu ; s'il ne désigne pas les mêmes segments, ou si une durée est
+//!   inconnue, le MPD reste en direct : jamais écrit faux.
 //! - **Lignes** : autant qu'avant chaque élément gardé.
 
 use std::collections::{HashMap, HashSet};
@@ -23,9 +29,25 @@ use crate::{
 
 /// Emplacement fictif où le MPD est lu : ses adresses sont comparées, jamais demandées.
 const PROBE: &str = "http://copie.invalid/manifest.mpd";
+/// `S` ajoutés au plus ; au-delà, le MPD reste en direct.
+const MAX_ADDED_S: usize = 200_000;
 /// Pas d'observation de l'annulation.
 const CANCEL_EVERY: u32 = 1024;
+const NS: u128 = 1_000_000_000;
 
+/// Attributs du `MPD` propres au direct.
+const LIVE_MPD: &[&str] = &[
+    "availabilityStartTime",
+    "availabilityEndTime",
+    "minimumUpdatePeriod",
+    "timeShiftBufferDepth",
+    "suggestedPresentationDelay",
+];
+/// Éléments du `MPD` propres au direct : où le relire, et l'heure.
+const LIVE_ELEMENTS: &[&str] = &["Location", "PatchLocation", "UTCTiming"];
+const LIVE_AVAILABILITY: &[&str] = &["availabilityTimeOffset", "availabilityTimeComplete"];
+/// Attributs d'un `SegmentTemplate` que remplacent les segments écrits.
+const LIVE_TEMPLATE: &[&str] = &["duration", "endNumber", "eptDelta", "pdDelta"];
 /// Bornes d'un `AdaptationSet`, qui ne valent plus quand une Representation s'en va.
 const SET_BOUNDS: &[&str] = &[
     "minBandwidth",
@@ -42,12 +64,12 @@ const SET_BOUNDS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfflineMpd {
     pub text: String,
-    /// Vrai si le MPD est en direct.
+    /// Vrai si le MPD, en direct, l'est resté : aucune forme finie ne désignerait ses segments.
     pub live: bool,
 }
 
-/// Réduit le MPD `text`, déjà resérialisé ([`crate::plain_mpd`]), aux Representations `kept` ;
-/// `now` : heure de sa fenêtre ([`live_segments`]). Rendu tel quel si `kept` n'en
+/// Réduit le MPD `text`, déjà resérialisé ([`crate::plain_mpd`]), aux Representations `kept`, et le finit
+/// s'il est en direct ; `now` : heure de sa fenêtre ([`live_segments`]). Rendu tel quel si `kept` n'en
 /// désigne aucune. `None` : `cancel` est levé.
 ///
 /// # Errors
@@ -71,7 +93,7 @@ pub fn offline_mpd<S: std::hash::BuildHasher>(
     };
     let all: Vec<RepRef> = refs(&model).collect();
     let kept: HashSet<RepRef> = all.iter().filter(|r| kept.contains(r)).copied().collect();
-    if kept.is_empty() || kept.len() == all.len() {
+    if kept.is_empty() || (!live && kept.len() == all.len()) {
         return whole(live);
     }
     let was = Was {
@@ -80,13 +102,30 @@ pub fn offline_mpd<S: std::hash::BuildHasher>(
         now,
         cancel,
     };
-    let lost = Lost::new(&model, &kept);
+    if live {
+        let ended = was.ended(&kept);
+        if stop() {
+            return None;
+        }
+        if let Some((some, times)) = ended {
+            let out = written(text, &Lost::new(&model, &some, true), &times, stop)?;
+            if let Ok(out) = out
+                && was.same(&out, &some, &times)?
+            {
+                return Some(Ok(OfflineMpd {
+                    text: out,
+                    live: false,
+                }));
+            }
+        }
+    }
+    let lost = Lost::new(&model, &kept, false);
     let times = was.reduced(&lost);
     let out = match written(text, &lost, &times, stop)? {
         Ok(out) => out,
         Err(e) => return Some(Err(e)),
     };
-    if was.same(&out, &kept)? {
+    if was.same(&out, &kept, &times)? {
         Some(Ok(OfflineMpd { text: out, live }))
     } else {
         whole(live)
@@ -103,6 +142,9 @@ fn refs(m: &Mpd) -> impl Iterator<Item = RepRef> {
     })
 }
 
+/// Déclaration de segments : celle d'une Period, d'un `AdaptationSet` ou d'une Representation.
+type Site = (u32, Option<u32>, Option<u32>);
+
 /// Temps d'une Period.
 #[derive(Debug, Default, Clone)]
 struct PeriodTimes {
@@ -110,15 +152,30 @@ struct PeriodTimes {
     start: Option<Nanos>,
     /// `None` : `@duration` inchangé.
     duration: Option<Nanos>,
+    /// Début retiré, en fraction de seconde : numérateur et échelle.
+    cut: (u64, u64),
+}
+
+/// Segments écrits d'une Representation : premier numéro, et suites (instant, durée, nombre).
+#[derive(Debug, Clone)]
+struct Listed {
+    first: u64,
+    runs: Vec<(u64, u64, u64)>,
 }
 
 /// Temps du MPD écrit.
 #[derive(Debug, Default)]
 struct Times {
+    /// Vrai : le direct devient un contenu fini.
+    ended: bool,
     /// Vrai : `mediaPresentationDuration` devient `lasts` (`None` : retiré).
     retimed: bool,
     lasts: Option<Nanos>,
     periods: HashMap<u32, PeriodTimes>,
+    offsets: HashMap<Site, u64>,
+    listed: HashMap<RepRef, Listed>,
+    /// Modèles dont aucune adresse ne dépend du numéro.
+    unnumbered: HashSet<RepRef>,
 }
 
 /// Le MPD de départ, à l'heure de sa fenêtre.
@@ -129,6 +186,19 @@ struct Was<'a> {
     cancel: &'a AtomicBool,
 }
 
+/// `(a, b)` et `(c, d)` lues comme des fractions : la première est la plus petite.
+fn less((a, b): (u64, u64), (c, d): (u64, u64)) -> bool {
+    u128::from(a) * u128::from(d) < u128::from(c) * u128::from(b)
+}
+
+/// `num / den` secondes en ticks d'échelle `scale`, par défaut.
+fn ticks((num, den): (u64, u64), scale: u64) -> Option<u64> {
+    u64::try_from(u128::from(num) * u128::from(scale) / u128::from(den.max(1))).ok()
+}
+
+/// Une Representation gardée d'une Period, et ses segments de la fenêtre.
+type Here = (RepRef, SegmentIter);
+
 impl<'a> Was<'a> {
     fn segmenter(&self) -> Segmenter<'a> {
         Segmenter::cancellable(self.model, self.probe, self.cancel)
@@ -138,6 +208,124 @@ impl<'a> Was<'a> {
     fn segments(&self, sg: &mut Segmenter<'_>, rep: RepRef) -> Option<SegmentIter> {
         let segs = sg.segments(rep).ok()?;
         Some(live_segments(self.model, rep, segs, self.now).0)
+    }
+
+    /// Representations de `kept` qui ont un segment, et les temps du contenu fini ; `None` : il ne peut
+    /// pas l'être sans mentir (durée inconnue, adressage incalculable), ou il n'a plus rien.
+    fn ended(&self, kept: &HashSet<RepRef>) -> Option<(HashSet<RepRef>, Times)> {
+        let mut sg = self.segmenter();
+        let mut by_period: HashMap<u32, Vec<Here>> = HashMap::new();
+        for rep in refs(self.model).filter(|r| kept.contains(r)) {
+            let segs = self.segments(&mut sg, rep)?;
+            if segs.kind() == AddressingKind::Base || !segs.is_empty() {
+                by_period.entry(rep.period).or_default().push((rep, segs));
+            }
+        }
+        let mut times = Times {
+            ended: true,
+            ..Times::default()
+        };
+        let mut some = HashSet::new();
+        let (mut total, mut added) = (0u64, 0usize);
+        for (&period, here) in &by_period {
+            let last = self.model.periods.get(period as usize)?.resolved_duration;
+            let one = self.period(here, last, &mut times.offsets)?;
+            total = total.checked_add(one.duration?.0)?;
+            times.periods.insert(period, one);
+            for (rep, segs) in here {
+                some.insert(*rep);
+                let unnumbered = segs.uses_time() && !segs.uses_number();
+                if unnumbered {
+                    times.unnumbered.insert(*rep);
+                }
+                if let Some(runs) = segs.unfixed_runs() {
+                    added += runs.len();
+                    if added > MAX_ADDED_S {
+                        return None;
+                    }
+                    let first = if unnumbered {
+                        0
+                    } else {
+                        segs.first_value(false)?
+                    };
+                    times.listed.insert(*rep, Listed { first, runs });
+                }
+            }
+        }
+        times.retimed = true;
+        times.lasts = Some(Nanos(total));
+        (!some.is_empty()).then_some((some, times))
+    }
+
+    /// Temps de la Period de durée `lasts` dont la copie a `here`, et décalages de ses déclarations.
+    fn period(
+        &self,
+        here: &[Here],
+        lasts: Option<Nanos>,
+        offsets: &mut HashMap<Site, u64>,
+    ) -> Option<PeriodTimes> {
+        // Début, puis fin en nanosecondes, depuis celui de la Period ; fin inconnue : `None`.
+        let start = |segs: &SegmentIter| {
+            let (pto, scale) = segs.presentation_offset();
+            let at = segs.time(0).map_or(0, |(t, _)| t.saturating_sub(pto));
+            (at, scale)
+        };
+        let end = |segs: &SegmentIter| {
+            let (pto, scale) = segs.presentation_offset();
+            let (t, d) = segs.time(segs.len().checked_sub(1)?)?;
+            let end = (u128::from(t) + u128::from(d)).saturating_sub(u128::from(pto));
+            (d > 0).then(|| (end * NS).div_ceil(u128::from(scale)))
+        };
+        let lasts = lasts.map(|d| u128::from(d.0));
+        let ends = here.iter().filter_map(|(_, s)| end(s).or(lasts)).max()?;
+        let ends = lasts.map_or(ends, |d| ends.min(d));
+        let mut cut = here
+            .iter()
+            .map(|(_, s)| start(s))
+            .reduce(|a, b| if less(b, a) { b } else { a })?;
+        let mut moved: HashMap<Site, u64> = HashMap::new();
+        if cut.0 > 0 {
+            for (rep, segs) in here {
+                let (pto, scale) = segs.presentation_offset();
+                let to = pto.checked_add(ticks(cut, scale)?)?;
+                let site = self.site(*rep, segs.kind())?;
+                if *moved.entry(site).or_insert(to) != to {
+                    // Une déclaration partagée ne peut pas porter deux décalages : rien n'est retiré.
+                    moved.clear();
+                    cut = (0, 1);
+                    break;
+                }
+            }
+        }
+        let from = u128::from(cut.0) * NS / u128::from(cut.1);
+        let duration = ends.checked_sub(from).filter(|d| *d > 0)?;
+        offsets.extend(moved);
+        Some(PeriodTimes {
+            start: None,
+            duration: Some(Nanos(u64::try_from(duration).ok()?)),
+            cut,
+        })
+    }
+
+    /// Déclaration la plus basse que lit `rep` : un attribut y vaut pour elle.
+    fn site(&self, rep: RepRef, kind: AddressingKind) -> Option<Site> {
+        let p = self.model.periods.get(rep.period as usize)?;
+        let a = p.adaptation_sets.get(rep.set as usize)?;
+        let r = a.representations.get(rep.rep as usize)?;
+        let has = |d: &crate::SegmentInfoDecl| match kind {
+            AddressingKind::List => d.list.is_some(),
+            AddressingKind::Base => d.base.is_some(),
+            AddressingKind::TemplateNumber | AddressingKind::TemplateTimeline => {
+                d.template.is_some()
+            }
+        };
+        if has(&r.segment_info) {
+            Some((rep.period, Some(rep.set), Some(rep.rep)))
+        } else if has(&a.segment_info) {
+            Some((rep.period, Some(rep.set), None))
+        } else {
+            has(&p.segment_info).then_some((rep.period, None, None))
+        }
     }
 
     /// Temps du MPD réduit sans changer sa nature : inchangés, sauf si une Period s'en va.
@@ -159,6 +347,7 @@ impl<'a> Was<'a> {
                 // En direct, l'heure de ses segments en dépend.
                 start: live.then_some(p.resolved_start),
                 duration: p.resolved_duration,
+                cut: (0, 1),
             };
             times.periods.insert(i, one);
         }
@@ -170,16 +359,21 @@ impl<'a> Was<'a> {
     }
 
     /// Le MPD `out`, relu, désigne pour chaque Representation de `kept` les mêmes segments, aux mêmes
-    /// instants. `None` : annulé.
-    fn same(&self, out: &str, kept: &HashSet<RepRef>) -> Option<bool> {
+    /// instants, au début retiré près. `None` : annulé.
+    fn same(&self, out: &str, kept: &HashSet<RepRef>, times: &Times) -> Option<bool> {
         let stop = &mut || self.cancel.load(Ordering::Relaxed);
         let Ok((new, _)) = parse_str_cancellable(out, self.probe, stop)? else {
             return Some(false);
         };
+        let nature = if times.ended {
+            MpdType::Static
+        } else {
+            self.model.kind
+        };
         let mut old: Vec<RepRef> = kept.iter().copied().collect();
         old.sort_unstable();
         let now: Vec<RepRef> = refs(&new).collect();
-        if new.kind != self.model.kind || old.len() != now.len() {
+        if new.kind != nature || old.len() != now.len() {
             return Some(false);
         }
         let is = Was {
@@ -189,12 +383,17 @@ impl<'a> Was<'a> {
         let (mut a, mut b) = (self.segmenter(), is.segmenter());
         let mut same = true;
         for (was, now) in old.into_iter().zip(now) {
-            let pair = (self.segments(&mut a, was), is.segments(&mut b, now));
+            let cut = times.periods.get(&was.period).map_or((0, 1), |p| p.cut);
+            let pair = (
+                self.segments(&mut a, was),
+                // Fini, il n'a plus de fenêtre.
+                is.segments(&mut b, now),
+            );
             if stop() {
                 return None;
             }
             same &= match pair {
-                (Some(was), Some(now)) => alike(&was, &now),
+                (Some(was), Some(now)) => alike(&was, &now, cut),
                 (was, now) => was.is_none() && now.is_none(),
             };
         }
@@ -202,23 +401,32 @@ impl<'a> Was<'a> {
     }
 }
 
-/// `was` et `now` désignent les mêmes ressources, aux mêmes instants.
-fn alike(was: &SegmentIter, now: &SegmentIter) -> bool {
+/// `was` et `now` désignent les mêmes ressources ; `now` commence `cut` plus tôt.
+fn alike(was: &SegmentIter, now: &SegmentIter, cut: (u64, u64)) -> bool {
+    let template = |k| !matches!(k, AddressingKind::List | AddressingKind::Base);
+    if was.init() != now.init()
+        || was.len() != now.len()
+        || (was.kind() != now.kind() && !(template(was.kind()) && template(now.kind())))
+        || (was.kind() == AddressingKind::Base && was.base_url() != now.base_url())
+    {
+        return false;
+    }
+    let cut = u128::from(cut.0) * NS / u128::from(cut.1.max(1));
+    // Un tick, arrondi compris.
+    let slack = NS / u128::from(now.presentation_offset().1) + 2;
     let n = was.len();
-    was.init() == now.init()
-        && n == now.len()
-        && was.kind() == now.kind()
-        && (was.kind() != AddressingKind::Base || was.base_url() == now.base_url())
-        && [0, 1, n / 2, n.saturating_sub(1)]
-            .into_iter()
-            .filter(|k| *k < n)
-            .all(|k| match (was.get(k), now.get(k)) {
-                (Some(a), Some(b)) => {
-                    (a.uri, a.range, a.number, a.time, a.start)
-                        == (b.uri, b.range, b.number, b.time, b.start)
-                }
-                (a, b) => a.is_none() && b.is_none(),
-            })
+    [0, 1, n / 2, n.saturating_sub(1)]
+        .into_iter()
+        .filter(|k| *k < n)
+        .all(|k| match (was.get(k), now.get(k)) {
+            (Some(a), Some(b)) => {
+                let at = u128::from(a.start.0).saturating_sub(cut);
+                (!was.uses_number() || a.number == b.number)
+                    && (a.uri, a.range, a.time) == (b.uri, b.range, b.time)
+                    && at.abs_diff(u128::from(b.start.0)) <= slack
+            }
+            (a, b) => a.is_none() && b.is_none(),
+        })
 }
 
 /// Ce que le MPD perd.
@@ -237,7 +445,8 @@ struct Lost {
 }
 
 impl Lost {
-    fn new(model: &Mpd, kept: &HashSet<RepRef>) -> Lost {
+    /// `ended` : une Period sans aucun segment copié s'en va, même vide dès le départ.
+    fn new(model: &Mpd, kept: &HashSet<RepRef>, ended: bool) -> Lost {
         let mut lost = Lost {
             periods: HashSet::new(),
             sets: HashSet::new(),
@@ -284,7 +493,7 @@ impl Lost {
             if let Some(ids) = lost.rep_ids.get_mut(&period) {
                 ids.retain(|id| !rep_ids.contains(id.as_str()));
             }
-            if !any && had {
+            if !any && (had || ended) {
                 lost.periods.insert(period);
                 lost.period_ids.extend(p.id.clone());
             } else {
@@ -316,6 +525,8 @@ enum Frame {
     Period(u32),
     Set(u32, u32),
     Rep(RepRef),
+    /// `SegmentTemplate` d'une Representation ; vrai tant que ses segments restent à écrire.
+    Own(RepRef, bool),
     Other,
 }
 
@@ -372,8 +583,8 @@ fn written(
             Event::Eof => return Some(Ok(w.out)),
             Event::Start(e) => w.open(ns, e, raw, false),
             Event::Empty(e) => w.open(ns, e, raw, true),
-            Event::End(_) => {
-                w.close(raw);
+            Event::End(e) => {
+                w.close(raw, e.name().as_ref());
                 Some(())
             }
             _ => {
@@ -458,28 +669,73 @@ impl Writer<'_> {
             self.lines(raw);
             return Some(());
         }
+        let name = e.name();
+        let name: &str = name.as_ref();
+        let prefix = &name[..name.len() - local.len()];
+        if local == "BitstreamSwitching" {
+            // Après les segments, selon l'ordre du schéma.
+            self.segments(prefix);
+        }
         self.tag(e, raw, &changes)?;
         if !empty {
             self.stack.push(frame);
+        } else if matches!(frame, Frame::Own(_, true)) {
+            self.out.truncate(self.out.len() - 2);
+            self.out.push('>');
+            self.stack.push(frame);
+            self.segments(prefix);
+            self.stack.pop();
+            let _ = write!(self.out, "</{name}>");
         }
         Some(())
     }
 
-    fn close(&mut self, raw: &str) {
+    fn close(&mut self, raw: &str, name: &str) {
         if self.dropped > 0 {
             self.dropped -= 1;
             self.lines(raw);
             return;
         }
+        let prefix = name.split_once(':').map_or("", |(p, _)| &name[..=p.len()]);
+        self.segments(prefix);
         self.stack.pop();
         self.out.push_str(raw);
     }
 
+    /// Écrit les segments que doit le `SegmentTemplate` ouvert.
+    fn segments(&mut self, prefix: &str) {
+        let Some(Frame::Own(rep, due @ true)) = self.stack.last_mut() else {
+            return;
+        };
+        *due = false;
+        let Some(listed) = self.times.listed.get(rep) else {
+            return;
+        };
+        let _ = write!(self.out, "<{prefix}SegmentTimeline>");
+        for (t, d, n) in &listed.runs {
+            let _ = write!(self.out, "<{prefix}S t=\"{t}\" d=\"{d}\"");
+            if *n > 1 {
+                let _ = write!(self.out, " r=\"{}\"", n - 1);
+            }
+            self.out.push_str("/>");
+        }
+        let _ = write!(self.out, "</{prefix}SegmentTimeline>");
+    }
+
     /// Ce que devient l'élément DASH `local` ; faux : retiré.
     fn judge(&mut self, e: &BytesStart<'_>, local: &str, changes: &mut Changes) -> (Frame, bool) {
+        let ended = self.times.ended;
         let parent = self.stack.last().copied();
+        if ended && local == "BaseURL" {
+            changes.extend(LIVE_AVAILABILITY.iter().map(|n| (*n, None)));
+        }
+        let gone = (Frame::Other, false);
         match (parent, local) {
             (None, "MPD") => {
+                if ended {
+                    changes.extend(LIVE_MPD.iter().map(|n| (*n, None)));
+                    changes.push(("type", Some("static".to_owned())));
+                }
                 if self.times.retimed {
                     changes.push(("mediaPresentationDuration", self.times.lasts.map(duration)));
                 }
@@ -497,6 +753,7 @@ impl Writer<'_> {
                 }
                 (Frame::Period(at), !self.lost.periods.contains(&at))
             }
+            (Some(Frame::Mpd), n) if ended && LIVE_ELEMENTS.contains(&n) => gone,
             (Some(Frame::Period(p)), "AdaptationSet") => {
                 let at = self.sets;
                 self.sets += 1;
@@ -529,8 +786,54 @@ impl Writer<'_> {
                 Some(Frame::Period(p) | Frame::Set(p, _) | Frame::Rep(RepRef { period: p, .. })),
                 "SupplementalProperty" | "EssentialProperty",
             ) => (Frame::Other, self.property(e, p, changes)),
+            (Some(Frame::Period(p) | Frame::Set(p, _)), "EventStream") => {
+                self.events(e, p, changes);
+                (Frame::Other, true)
+            }
+            (
+                Some(at @ (Frame::Period(_) | Frame::Set(..) | Frame::Rep(_))),
+                "SegmentTemplate" | "SegmentList" | "SegmentBase",
+            ) => (self.declaration(at, local, changes), true),
+            // Remplacés par ceux de la fenêtre.
+            (Some(Frame::Own(..)), "SegmentTimeline") => gone,
             _ => (Frame::Other, true),
         }
+    }
+
+    /// Declaration de segments `local` sous `at`.
+    fn declaration(&self, at: Frame, local: &str, changes: &mut Changes) -> Frame {
+        let site = match at {
+            Frame::Period(p) => (p, None, None),
+            Frame::Set(p, s) => (p, Some(s), None),
+            Frame::Rep(r) => (r.period, Some(r.set), Some(r.rep)),
+            _ => return Frame::Other,
+        };
+        if let Some(to) = self.times.offsets.get(&site) {
+            changes.push(("presentationTimeOffset", Some(to.to_string())));
+        }
+        if !self.times.ended {
+            return Frame::Other;
+        }
+        changes.extend(LIVE_AVAILABILITY.iter().map(|n| (*n, None)));
+        if local == "SegmentList" {
+            changes.push(("startNumber", Some("0".to_owned())));
+        }
+        if local != "SegmentTemplate" {
+            return Frame::Other;
+        }
+        changes.extend(LIVE_TEMPLATE.iter().map(|n| (*n, None)));
+        if let Frame::Rep(rep) = at
+            && let Some(listed) = self.times.listed.get(&rep)
+        {
+            changes.push(("startNumber", Some(listed.first.to_string())));
+            return Frame::Own(rep, true);
+        }
+        if let Frame::Rep(rep) = at
+            && self.times.unnumbered.contains(&rep)
+        {
+            changes.push(("startNumber", Some("0".to_owned())));
+        }
+        Frame::Other
     }
 
     /// Representations perdues que cite une Representation.
@@ -585,6 +888,19 @@ impl Writer<'_> {
                 !self.lost.period_ids.contains(v.trim())
             }
             _ => true,
+        }
+    }
+
+    /// Événements d'une Period dont le début est retiré.
+    fn events(&self, e: &BytesStart<'_>, period: u32, changes: &mut Changes) {
+        let cut = self.times.periods.get(&period).map_or((0, 1), |p| p.cut);
+        let number = |name| value(e, name).and_then(|v| v.trim().parse::<u64>().ok());
+        let by = ticks(cut, number("timescale").unwrap_or(1).max(1));
+        if let Some(by) = by.filter(|by| *by > 0) {
+            let to = number("presentationTimeOffset")
+                .unwrap_or(0)
+                .saturating_add(by);
+            changes.push(("presentationTimeOffset", Some(to.to_string())));
         }
     }
 

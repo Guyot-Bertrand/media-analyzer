@@ -934,6 +934,8 @@ struct Pending {
     line: ManifestLine,
     text: String,
     received: Option<Vec<u8>>,
+    /// Playlist média en direct : écrite finie ([`hls::ended`]).
+    live: bool,
 }
 
 /// Plan en construction.
@@ -1080,6 +1082,7 @@ impl Builder {
             },
             text,
             received,
+            live: false,
         });
         Ok(())
     }
@@ -1113,8 +1116,11 @@ impl Builder {
         Ok(())
     }
 
-    /// Compte les segments d'une playlist choisie.
+    /// Compte les segments d'une playlist choisie, dont la page vient d'être ajoutée.
     fn listed(&mut self, media: &MediaPlaylist) -> Result<(), CopyError> {
+        if let Some(page) = self.pending.last_mut() {
+            page.live = media.is_live();
+        }
         self.segments = self.segments.saturating_add(media.segments.len() as u64);
         if self.segments > self.limits.segments {
             return Err(over(BudgetCause::Segments, self.master));
@@ -1150,14 +1156,15 @@ impl Builder {
                     cancel,
                 )?
             };
+            let text = if p.live { hls::ended(r.text) } else { r.text };
             left = left
-                .checked_sub(r.text.len() as u64)
+                .checked_sub(text.len() as u64)
                 .ok_or_else(|| over(BudgetCause::Rewrite, false))?;
             for u in r.refused {
                 self.missing.push(u, MissingReason::Refused);
             }
             self.keep_remote(r.kept, &mut kept);
-            out.push(p.rewritten(r.text));
+            out.push(p.rewritten(text));
         }
         Ok(out)
     }

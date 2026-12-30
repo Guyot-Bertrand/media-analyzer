@@ -910,8 +910,6 @@ Dernière étape de M8, en cours sur `feat/m8g`. Conception et plan : `docs/supe
 
 Mesures : `docs/26-mesures-m8g.md`. Limites pour l'utilisateur : `INSTALL.md`, « La copie locale ».
 
-- **À changer en 12c** (décisions du porteur, 2026-12-30), pas encore fait :
-  - Copie d'un direct : écrite comme un contenu fini. Aujourd'hui son manifeste réécrit reste « en direct ».
 - **Comportements retenus** :
   - Nouvelle copie un autre jour : nouvelle date, « -2 » seulement le même jour.
   - Une playlist retirée du serveur empêche de compléter toute copie qui la contient ; sortie : déplacer la copie ou changer de destination.
@@ -925,7 +923,7 @@ Mesures : `docs/26-mesures-m8g.md`. Limites pour l'utilisateur : `INSTALL.md`, �
   - Segment altéré : pas réparé, à supprimer à la main ; de même taille, pas vu.
   - `correspondance.txt` changée par un autre programme pendant la copie : réécrite à la fin.
   - Redirection vers une autre adresse à chaque fois : jamais reprise.
-- **Lecteurs** : VLC ne lit pas un `SegmentBase` dont l'init est un fichier à part (il le cherche à la racine de la copie, sans en sortir).
+- **Lecteurs** : FFmpeg prend `@startNumber` pour un rang dans un modèle à `$Time$` ou une liste, et saute alors le premier segment, en ligne comme dans la copie d'un contenu fini (la copie d'un direct l'évite). Un MPD en direct de durée inconnue reste en direct dans sa copie. VLC ne lit pas un `SegmentBase` dont l'init est un fichier à part (il le cherche à la racine de la copie, sans en sortir).
 - **Bornes** : réécriture d'un MPD limitée à 128 Mio de textes et d'adresses (environ 460 000 entrées).
 - **Interface** : une playlist perdue parce que trop grande est dite « réponse illisible ».
 

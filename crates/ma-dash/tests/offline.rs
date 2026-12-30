@@ -1,10 +1,10 @@
-//! MPD d'une copie, réduit à ce qu'elle a (`offline_mpd`, `COPY.PLAY.01`). Aucun réseau.
+//! MPD d'une copie, réduit à ce qu'elle a et fini (`offline_mpd`, `COPY.PLAY.01`). Aucun réseau.
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
 use ma_dash::{
-    DateTime, Mpd, Nanos, OfflineMpd, RepRef, SegmentIter, Segmenter, Url, live_segments,
+    DateTime, Mpd, MpdType, Nanos, OfflineMpd, RepRef, SegmentIter, Segmenter, Url, live_segments,
     offline_mpd, parse_str, plain_mpd,
 };
 use ma_trace::covers;
@@ -158,10 +158,154 @@ fn no_reference_to_what_is_removed_remains() {
     assert!(!out.contains("id=\"x\"") && out.contains("id=\"y\""));
 }
 
-/// D'un direct, ce qui n'est pas copié part aussi.
+/// Durée fixe : la fenêtre est écrite, numéros gardés, et la Period commence au premier segment copié.
 #[test]
 #[covers("COPY.PLAY.01")]
-fn a_live_is_reduced_too() {
+fn a_live_of_fixed_duration_is_ended() {
+    let r = own(
+        "a",
+        "duration=\"200\" timescale=\"100\" startNumber=\"5\" availabilityTimeOffset=\"1\"",
+        "",
+    );
+    let text = live(
+        "timeShiftBufferDepth=\"PT10S\" suggestedPresentationDelay=\"PT4S\"",
+        &format!(
+            "<Location>http://h.test/new.mpd</Location><Period start=\"PT100S\"><EventStream schemeIdUri=\"u\" timescale=\"10\"/><AdaptationSet>{r}</AdaptationSet></Period>\
+             <UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:http-iso:2014\" value=\"http://h.test/t\"/>"
+        ),
+    );
+    let was = segments(&model(&text), rep(0, 0, 0), 200);
+    let was = listed(&was);
+    assert!(was.len() > 3 && was[0].1 > 0, "{was:?}");
+    let out = offline(&text, &[rep(0, 0, 0)], 200);
+    assert!(!out.live, "{}", out.text);
+    for gone in [
+        "dynamic",
+        "availability",
+        "minimumUpdatePeriod",
+        "timeShiftBufferDepth",
+        "suggestedPresentationDelay",
+        "Location",
+        "UTCTiming",
+    ] {
+        assert!(!out.text.contains(gone), "{gone} : {}", out.text);
+    }
+    let m = model(&out.text);
+    assert_eq!(m.kind, MpdType::Static);
+    let first = was[0].1;
+    let moved: Vec<_> = was.iter().map(|(u, t)| (u.clone(), t - first)).collect();
+    // Bien plus tard : la fenêtre ne bouge plus.
+    assert_eq!(listed(&segments(&m, rep(0, 0, 0), 9_000)), moved);
+    let lasts = was.len() as u64 * 2_000_000_000;
+    assert_eq!(m.periods[0].resolved_start, Nanos(0));
+    assert_eq!(m.periods[0].resolved_duration, Some(Nanos(lasts)));
+    // 1 dixième par 100 ms.
+    let events = format!("presentationTimeOffset=\"{}\"", first / 100);
+    assert!(out.text.contains(&events), "{}", out.text);
+}
+
+/// Timeline sans fin, et timeline close d'une autre échelle : mêmes segments, synchronisés.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn a_live_timeline_is_ended() {
+    let open = own(
+        "a",
+        "timescale=\"10\"",
+        "<SegmentTimeline><S t=\"0\" d=\"20\" r=\"3\"/><S d=\"40\" r=\"-1\"/></SegmentTimeline>",
+    );
+    let closed = own(
+        "b",
+        "timescale=\"1000\" startNumber=\"7\"",
+        "<SegmentTimeline><S t=\"4000\" d=\"2000\" r=\"9\"/></SegmentTimeline>",
+    );
+    let text = live(
+        "",
+        &format!(
+            "<Period start=\"PT0S\"><AdaptationSet>{open}</AdaptationSet><AdaptationSet>{closed}</AdaptationSet></Period>"
+        ),
+    );
+    for kept in [&[rep(0, 0, 0), rep(0, 1, 0)][..], &[rep(0, 1, 0)]] {
+        let out = offline(&text, kept, 24);
+        assert!(!out.live, "{}", out.text);
+        assert!(!out.text.contains("r=\"-1\""));
+        let m = model(&out.text);
+        let was = model(&text);
+        let cut = if kept.len() == 2 { 0 } else { 4_000 };
+        for (set, k) in (0u32..).zip(kept) {
+            let old = listed(&segments(&was, *k, 24));
+            let old: Vec<_> = old.into_iter().map(|(u, t)| (u, t - cut)).collect();
+            assert!(old.len() > 3);
+            assert_eq!(listed(&segments(&m, rep(0, set, 0), 24)), old);
+        }
+        assert_eq!(
+            m.periods[0].resolved_duration,
+            Some(Nanos(24_000_000_000 - cut * 1_000_000))
+        );
+    }
+}
+
+/// Adressé par `$Time$` ou par une liste : `FFmpeg` prend `@startNumber` pour un rang ; écrit 0.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn an_unused_start_number_is_zero() {
+    let timed = |id: &str, inside: &str| {
+        format!(
+            "<Representation id=\"{id}\" bandwidth=\"1\"><SegmentTemplate media=\"{id}-$Time$.m4s\" startNumber=\"40\">{inside}</SegmentTemplate></Representation>"
+        )
+    };
+    let text = live(
+        "",
+        &format!(
+            "<Period start=\"PT0S\"><AdaptationSet>{}{}<Representation id=\"c\" bandwidth=\"1\"><SegmentList duration=\"2\" startNumber=\"40\"><SegmentURL media=\"1\"/><SegmentURL media=\"2\"/></SegmentList></Representation></AdaptationSet></Period>",
+            timed(
+                "a",
+                "<SegmentTimeline><S t=\"0\" d=\"2\" r=\"3\"/></SegmentTimeline>"
+            ),
+            timed(
+                "b",
+                "<SegmentTimeline><S t=\"0\" d=\"2\" r=\"-1\"/></SegmentTimeline>"
+            ),
+        ),
+    );
+    let all = [rep(0, 0, 0), rep(0, 0, 1), rep(0, 0, 2)];
+    let out = offline(&text, &all, 8);
+    assert!(!out.live, "{}", out.text);
+    assert_eq!(out.text.matches("startNumber=\"0\"").count(), 3);
+    let (was, is) = (model(&text), model(&out.text));
+    for r in all {
+        assert_eq!(listed(&segments(&is, r, 8)), listed(&segments(&was, r, 8)));
+    }
+}
+
+/// Une Representation sans segment dans la fenêtre part ; sans aucun segment, le MPD reste en direct.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn an_empty_window_is_not_written_as_ended() {
+    let text = live(
+        "",
+        &format!(
+            "<Period id=\"p\" start=\"PT0S\" duration=\"PT10S\"><AdaptationSet>{}</AdaptationSet></Period>\
+             <Period id=\"later\" start=\"PT10S\"><AdaptationSet>{}</AdaptationSet></Period>",
+            own("a", "duration=\"2\"", ""),
+            own("b", "duration=\"2\"", ""),
+        ),
+    );
+    let both = [rep(0, 0, 0), rep(1, 0, 0)];
+    let out = offline(&text, &both, 8);
+    assert!(!out.live && !out.text.contains("later"), "{}", out.text);
+    assert_eq!(
+        model(&out.text).periods[0].resolved_duration,
+        Some(Nanos(8_000_000_000))
+    );
+    let none = offline(&text, &both, 0);
+    assert!(none.live && none.text.contains("dynamic"));
+}
+
+/// Adresse d'un direct sans durée connue (`SegmentBase`) : aucune fin n'est inventée, mais ce qui n'est
+/// pas copié part quand même.
+#[test]
+#[covers("COPY.PLAY.01")]
+fn a_live_of_unknown_duration_stays_live_but_reduced() {
     let r = |id: &str| {
         format!(
             "<Representation id=\"{id}\" bandwidth=\"1\"><BaseURL>{id}.mp4</BaseURL><SegmentBase indexRange=\"0-9\"/></Representation>"

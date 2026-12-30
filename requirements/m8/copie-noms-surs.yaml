@@ -57,6 +57,7 @@
     - "Les adresses volontairement distantes restent distantes et sont dites ; les URI refusées le restent ; les manifestes réécrits sont en UTF-8."
     - "DASH : une requête qui change à chaque segment est copiée, pas laissée distante."
     - "DASH : une Representation non choisie ou non copiable ne figure pas dans le MPD réécrit, ni l'AdaptationSet ou la Period qui n'en ont plus, ni ce qui les cite (dependencyId, associationId, Preselection, Subset, descripteurs). Une copie partielle se lit avec FFmpeg, serveur arrêté, sans aucune connexion. Si rien n'est copié, le MPD reste entier, chaque adresse de média refusée."
+    - "Copie d'un direct : son manifeste réécrit est celui d'un contenu fini (HLS : EXT-X-ENDLIST ; DASH : type static et durée de ce qui est copié). FFmpeg la lit jusqu'à la fin et s'arrête, du premier au dernier segment copié. Un MPD dont la fin ne peut pas être écrite sans changer ses segments (durée inconnue) reste en direct. L'application dit toujours « copie d'un direct »."
     - "FFmpeg ne lit aucun fichier local hors de la copie et ne contacte que les adresses déclarées distantes."
   levels: [unit]
   source: "conception M8g, « Manifestes »"

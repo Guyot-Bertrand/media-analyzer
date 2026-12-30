@@ -3,7 +3,8 @@
 
 use super::super::names::{LocalName, Media, Names, Role};
 use super::super::*;
-use super::{Fate, Localized, localize};
+use super::{Fate, Localized, ended, localize};
+use ma_trace::covers;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -1147,4 +1148,18 @@ fn corpus_playlists_lose_nothing() {
         }
     }
     assert!(n >= 10, "{n}");
+}
+
+/// Playlist d'un direct : finie, sans qu'aucune ligne ne bouge.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn a_live_playlist_is_ended() {
+    let list = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.ts";
+    assert_eq!(ended(list.to_owned()), format!("{list}\n#EXT-X-ENDLIST\n"));
+    let event = "#EXTM3U\r\n#EXT-X-PLAYLIST-TYPE:EVENT\r\n#EXTINF:2,\r\na.ts\r\n";
+    let vod = event.replace("EVENT", "VOD");
+    assert_eq!(ended(event.to_owned()), format!("{vod}#EXT-X-ENDLIST\n"));
+    // Déjà finie : rien d'ajouté.
+    let whole = format!("{event}#EXT-X-ENDLIST\r\n");
+    assert_eq!(ended(whole), format!("{vod}#EXT-X-ENDLIST\r\n"));
 }

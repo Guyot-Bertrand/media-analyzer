@@ -22,7 +22,8 @@ use ma_trace::covers;
 use tempfile::TempDir;
 use url::Url;
 
-/// Une lecture dure moins d'une seconde ; celle d'un direct HLS, une quinzaine : `FFmpeg` en attend la suite.
+/// Une lecture dure moins d'une seconde ; celle d'un direct HLS en ligne, une quinzaine : `FFmpeg` en attend
+/// la suite.
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// Les deux directs HLS à la fin : pris d'abord.
@@ -44,10 +45,11 @@ const MANIFESTS: [&str; 15] = [
     "hls_ts_window",
 ];
 
-/// Images et trames de `manifest`, et ce que `FFmpeg` a touché. D'un MPD en direct, il attend la suite sans
-/// fin : une seconde de chaque flux suffit.
+/// Images et trames de `manifest`, et ce que `FFmpeg` a touché. D'un MPD en direct en ligne, il attend la
+/// suite sans fin : une seconde de chaque flux suffit.
 fn read_by_ffmpeg(name: &str, manifest: &Path) -> Trace {
-    let limits: &[&str] = if name == "dash_dynamic" {
+    let online = manifest.starts_with("http:");
+    let limits: &[&str] = if name == "dash_dynamic" && online {
         &["-t", "1"]
     } else {
         &[]
@@ -187,8 +189,13 @@ fn ffmpeg_reads_only_the_copy() {
         assert_eq!(local.connected, [], "{name}");
         let asked = server.requests().split_off(before);
         let folder = copy.out.folder.canonicalize().unwrap();
+        if everything(&url).live {
+            // La copie est finie : elle se lit du premier segment, sans rien attendre.
+            assert!(local.frames > online.frames, "{name} : {}", local.frames);
+            return;
+        }
         assert_eq!(local.frames, online.frames, "{name}");
-        // Et par les mêmes fichiers : il en laisse (début d'un direct, seconde Period), en ligne comme ici.
+        // Et par les mêmes fichiers : il en laisse (seconde Period), en ligne comme ici.
         let mut used = 0;
         for e in table(&copy.out.folder).entries {
             let Entry::Copied {
@@ -296,6 +303,80 @@ fn a_partial_copy_contacts_nobody() {
         assert_eq!(count("<Representation "), reps.len(), "{name}\n{text}");
         assert_eq!(count("<AdaptationSet "), reps.len(), "{name}\n{text}");
         assert_eq!(count("<Period "), 1, "{name}\n{text}");
+    });
+}
+
+/// `name` du corpus servi en direct : `edits` appliqués à son MPD, sa Period commencée il y a 11 s, et une
+/// fenêtre de 6 s.
+fn live_mpd(name: &str, edits: &[(&str, &str)]) -> (TestServer, Url, TempDir) {
+    let root = tempfile::tempdir().unwrap();
+    let from = corpus_file(name);
+    twin(from.parent().unwrap(), root.path());
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let start = format!("<Period id=\"0\" start=\"PT{}S\"", now - 11);
+    let mut text = std::fs::read_to_string(from).unwrap();
+    let live = [
+        (
+            "type=\"static\"",
+            "type=\"dynamic\" availabilityStartTime=\"1970-01-01T00:00:00Z\" minimumUpdatePeriod=\"PT2S\" timeShiftBufferDepth=\"PT6S\"",
+        ),
+        ("mediaPresentationDuration=\"PT12.0S\"", ""),
+        ("<Period id=\"0\" start=\"PT0.0S\"", &start),
+    ];
+    for (a, b) in live.iter().chain(edits) {
+        assert!(text.contains(a), "{name} : {a}");
+        text = text.replace(a, b);
+    }
+    std::fs::write(root.path().join("manifest.mpd"), text).unwrap();
+    let server = TestServer::start(root.path().to_owned());
+    let url = server.url("manifest.mpd");
+    (server, url, root)
+}
+
+/// La copie d'un direct est un contenu fini : `FFmpeg` la lit sans le serveur, du premier au dernier segment
+/// copié, et s'arrête.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn the_copy_of_a_live_is_read_to_its_end() {
+    let at = |period, set, rep| RepRef { period, set, rep };
+    let endless = ("d=\"25600\" r=\"5\"", "d=\"25600\" r=\"-1\"");
+    let cases = [
+        ("dash_template_number", vec![at(0, 0, 0), at(0, 1, 0)], None),
+        // Sans l'audio, plus long que la fenêtre : `FFmpeg` s'arrête avec le premier flux fini.
+        ("dash_timeline_number", vec![at(0, 0, 1)], Some(endless)),
+        ("dash_template_time", vec![at(0, 0, 0)], Some(endless)),
+        // Une Period à la fois : `FFmpeg` n'en lit qu'une.
+        ("dash_dynamic", vec![at(0, 0, 2), at(0, 1, 0)], None),
+        ("dash_dynamic", vec![at(1, 0, 0), at(1, 1, 0)], None),
+        ("hls_ts_window", vec![], None),
+    ];
+    each(cases.to_vec(), |(name, reps, edit)| {
+        let (server, url, dir, _tmp) = if name == "dash_dynamic" || reps.is_empty() {
+            let (server, url, dir) = served(name);
+            (server, url, dir, None)
+        } else {
+            let (server, url, tmp) = live_mpd(name, edit.as_slice());
+            (server, url, tmp.path().to_owned(), Some(tmp))
+        };
+        let p = if reps.is_empty() {
+            everything(&url)
+        } else {
+            let choice = DashCopyChoice {
+                reps: Some(reps.clone()),
+                ..DashCopyChoice::default()
+            };
+            plan(&url, &CopyChoice::default(), &choice)
+        };
+        assert!(p.live, "{name}");
+        let started = std::time::Instant::now();
+        let (copy, left, _) = read_without_server(name, &p, server, &dir);
+        assert_eq!(left, Vec::<String>::new(), "{name}");
+        // Il attendrait 15 s la suite d'une playlist sans fin.
+        assert!(started.elapsed() < Duration::from_secs(12), "{name}");
+        let text = std::fs::read_to_string(&copy.out.manifest).unwrap();
+        assert!(!text.contains("dynamic"), "{name}\n{text}");
+        assert!(table(&copy.out.folder).head.live, "{name}");
     });
 }
 
