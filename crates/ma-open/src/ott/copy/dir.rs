@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustix::fs::{
-    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, StatxAttributes, StatxFlags,
-    fstat, linkat, mkdirat, openat, openat2, renameat, renameat_with, statat, statx, unlinkat,
+    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxAttributes,
+    StatxFlags, fstat, linkat, mkdirat, openat, openat2, renameat, renameat_with, statat, statx,
+    unlinkat,
 };
 use rustix::io::{Errno, retry_on_intr};
 
@@ -95,6 +96,9 @@ pub struct CopyDir {
     /// Appelé entre le renommage de [`CopyDir::commit`] et la relecture du nom.
     #[cfg(test)]
     placed_hook: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Appelé juste après un lien dur : les essais y donnent au fichier un autre inœud.
+    #[cfg(test)]
+    linked_hook: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Verrou d'une copie, rendu à sa destruction.
@@ -137,8 +141,8 @@ impl Part {
 
 impl Drop for Part {
     fn drop(&mut self) {
-        if !self.placed && self.named() {
-            let _ = unlinkat(&*self.root, &self.name, AtFlags::empty());
+        if !self.placed {
+            unlink_ours(&self.root, &self.name, &self.file);
         }
     }
 }
@@ -149,6 +153,32 @@ fn same(at: &OwnedFd, name: &str, file: &File) -> bool {
         (Ok(a), Ok(b)) => a.st_dev == b.dev() && a.st_ino == b.ino(),
         _ => false,
     }
+}
+
+/// Supprime `name`, dans `at`, s'il est encore `file`. Un autre programme peut l'échanger entre ce
+/// contrôle et la suppression, et c'est alors son fichier (ou son lien, jamais la cible) qui est
+/// supprimé : le noyau n'offre pas de suppression conditionnelle.
+fn unlink_ours(at: &OwnedFd, name: &str, file: &File) {
+    if same(at, name, file) {
+        let _ = unlinkat(at, name, AtFlags::empty());
+    }
+}
+
+/// Vrai si l'échec `e` d'une relecture dit que le nom ne mène pas au fichier posé.
+/// Une panne (trop de fichiers ouverts, disque) ne le dit pas.
+fn misplaced(e: &DirError) -> bool {
+    match e {
+        DirError::Link { .. } | DirError::Occupied { .. } | DirError::Mount { .. } => true,
+        DirError::Busy { .. } => false,
+        DirError::Io(e) => matches!(Errno::from_io_error(e), Some(Errno::NOENT | Errno::XDEV)),
+    }
+}
+
+/// Système de fichiers et inœud.
+type Identity = (u64, u64);
+
+fn identity(s: &Stat) -> Identity {
+    (s.st_dev, s.st_ino)
 }
 
 /// Nature de `name` dans `at`, lien compris ; `None` : absent.
@@ -313,6 +343,8 @@ impl CopyDir {
             hook: None,
             #[cfg(test)]
             placed_hook: None,
+            #[cfg(test)]
+            linked_hook: None,
         })
     }
 
@@ -407,7 +439,8 @@ impl CopyDir {
 
     /// Donne à `p` son nom final, en créant son sous-dossier. Sans `replace`, rien n'est jamais
     /// remplacé ; avec, seul un fichier ordinaire présent au contrôle l'est. En cas d'échec, `p` est
-    /// supprimé, sauf si son nom désigne désormais autre chose.
+    /// supprimé, sauf si son nom désigne désormais autre chose, ou si une panne empêche de relire le
+    /// fichier déjà posé.
     ///
     /// Limite de `replace` : si un autre programme échange le fichier présent entre le contrôle et le
     /// renommage, c'est le sien (fichier, ou lien lui-même, jamais sa cible) qui est remplacé.
@@ -455,26 +488,34 @@ impl CopyDir {
         };
         placed.map_err(|e| self.why(&at, name, rel, e))?;
         p.placed = true;
+        // Relevée sous le nom final, pas sur `p` : là où un lien dur a remplacé le renommage, des
+        // systèmes de fichiers (sshfs) lui donnent un autre inœud.
+        let id = identity(&statat(&*at, name, AtFlags::SYMLINK_NOFOLLOW)?);
         #[cfg(test)]
         if let Some(hook) = &self.placed_hook {
             hook();
         }
         // Sinon, le fichier est dans un dossier déplacé depuis : retiré, s'il y est encore.
-        self.leads_to(rel, &p.file).inspect_err(|_| {
-            if same(&at, name, &p.file) {
-                let _ = unlinkat(&*at, name, AtFlags::empty());
+        self.leads_to(rel, &at, id).inspect_err(|e| {
+            if misplaced(e) {
+                unlink_ours(&at, name, &p.file);
             }
         })
     }
 
-    /// Vérifie que `rel`, relu depuis la racine, mène à `file` : ni son dossier ni lui n'ont été
-    /// remplacés.
-    fn leads_to(&self, rel: &str, file: &File) -> Result<(), DirError> {
+    /// Vérifie que `rel`, relu depuis la racine, mène au dossier tenu `held` et au fichier `id` qui
+    /// vient d'y être posé : ni l'un ni l'autre n'ont été remplacés.
+    fn leads_to(&self, rel: &str, held: &OwnedFd, id: Identity) -> Result<(), DirError> {
         let (at, name) = self.enter(rel)?;
-        match kind_of(&at, name)? {
-            Some(_) if same(&at, name, file) => Ok(()),
-            Some(kind) => Err(self.taken(rel, kind)),
-            None => Err(Errno::NOENT.into()),
+        let found = statat(&*at, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let kind = FileType::from_raw_mode(found.st_mode);
+        if kind == FileType::RegularFile
+            && identity(&found) == id
+            && identity(&fstat(&at)?) == identity(&fstat(held)?)
+        {
+            Ok(())
+        } else {
+            Err(self.taken(rel, kind))
         }
     }
 
@@ -489,10 +530,12 @@ impl CopyDir {
         if self.naming <= Naming::HardLink {
             match linkat(&*p.root, &p.name, at, name, AtFlags::empty()) {
                 Ok(()) => {
-                    // Le fichier est en place ; un nom partiel resté là sera balayé.
-                    if p.named() {
-                        let _ = unlinkat(&*p.root, &p.name, AtFlags::empty());
+                    #[cfg(test)]
+                    if let Some(hook) = &self.linked_hook {
+                        hook();
                     }
+                    // Le fichier est en place ; un nom partiel resté là sera balayé.
+                    unlink_ours(&p.root, &p.name, &p.file);
                     return Ok(());
                 }
                 Err(

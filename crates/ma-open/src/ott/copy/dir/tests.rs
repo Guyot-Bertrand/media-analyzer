@@ -297,6 +297,94 @@ fn file_replaced_once_placed_is_not_ours() {
     }
 }
 
+/// Système de fichiers sans `RENAME_NOREPLACE` où un lien dur a un autre numéro d'inœud (sshfs) : le
+/// fichier est en place, et les suivants aussi.
+#[test]
+fn a_hard_link_with_another_inode_is_placed() {
+    for how in BOTH {
+        let at = Place::new(how);
+        let target = at.copy().join("v1/x.ts");
+        let mut d = at.open();
+        d.naming = Naming::HardLink;
+        d.linked_hook = Some({
+            let target = target.clone();
+            Box::new(move || {
+                let other = target.with_file_name("autre");
+                fs::copy(&target, &other).unwrap();
+                fs::rename(&other, &target).unwrap();
+            })
+        });
+        let p = part(&d, "a");
+        let inode = p.file().metadata().unwrap().ino();
+        d.commit(p, &name("v1/x.ts"), false).unwrap();
+        assert_ne!(fs::metadata(&target).unwrap().ino(), inode);
+        assert_eq!(text(&d, "v1/x.ts"), "a");
+        assert_eq!(d.files(10).unwrap(), ["v1/x.ts"]);
+        // Remplacé ensuite par un autre programme : vu, malgré l'inœud différent.
+        d.placed_hook = Some({
+            let target = target.clone();
+            Box::new(move || {
+                let other = target.with_file_name("autre");
+                fs::write(&other, "autre").unwrap();
+                fs::rename(&other, &target).unwrap();
+            })
+        });
+        fs::remove_file(&target).unwrap();
+        assert_occupied(
+            d.commit(part(&d, "a"), &name("v1/x.ts"), false),
+            &target,
+            false,
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "autre");
+    }
+}
+
+/// Le dossier remplacé par un autre où le même fichier porte le même nom : ce n'est pas le nôtre.
+#[test]
+fn the_same_file_in_another_folder_is_not_in_place() {
+    for how in BOTH {
+        let at = Place::new(how);
+        let v1 = at.copy().join("v1");
+        let mut d = at.open();
+        d.placed_hook = Some({
+            let v1 = v1.clone();
+            Box::new(move || {
+                let v9 = v1.with_file_name("v9");
+                fs::rename(&v1, &v9).unwrap();
+                fs::create_dir(&v1).unwrap();
+                fs::hard_link(v9.join("x.ts"), v1.join("x.ts")).unwrap();
+            })
+        });
+        let done = d.commit(part(&d, "a"), &name("v1/x.ts"), false);
+        assert_occupied(done, &v1.join("x.ts"), false);
+    }
+}
+
+/// Le fichier posé n'est retiré que si le nom mène ailleurs, pas sur une panne passagère.
+#[test]
+fn only_a_misplaced_file_is_removed() {
+    let path = PathBuf::from("x.ts");
+    let folder = false;
+    for e in [
+        DirError::Link {
+            path: path.clone(),
+            outside: true,
+        },
+        DirError::Occupied {
+            path: path.clone(),
+            folder,
+        },
+        DirError::Mount { path },
+        Errno::NOENT.into(),
+        Errno::XDEV.into(),
+    ] {
+        assert!(misplaced(&e), "{e:?}");
+    }
+    for e in [Errno::MFILE, Errno::NFILE, Errno::IO, Errno::ACCESS] {
+        assert!(!misplaced(&e.into()), "{e:?}");
+    }
+}
+
 /// Montage dans le dossier ouvert : `/proc` sous la racine du système, lue seulement.
 #[covers("COPY.SAFE.01")]
 #[test]
