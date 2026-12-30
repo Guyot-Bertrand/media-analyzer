@@ -339,6 +339,21 @@ fn a_hard_link_with_another_inode_is_placed() {
     }
 }
 
+/// Un fichier à la place d'un sous-dossier est nommé et gardé (docs/05, m4 du lot 1).
+#[ma_trace::covers("COPY.SAFE.01")]
+#[test]
+fn a_file_in_place_of_a_folder_is_named() {
+    for how in BOTH {
+        let at = Place::new(how);
+        let v1 = at.copy().join("v1");
+        fs::write(&v1, "autre").unwrap();
+        let d = at.open();
+        let done = d.commit(part(&d, "a"), &name("v1/x.ts"), true);
+        assert_occupied(done, &v1, false);
+        assert_eq!(fs::read_to_string(&v1).unwrap(), "autre");
+    }
+}
+
 /// Le dossier remplacé par un autre où le même fichier porte le même nom : ce n'est pas le nôtre.
 #[test]
 fn the_same_file_in_another_folder_is_not_in_place() {
