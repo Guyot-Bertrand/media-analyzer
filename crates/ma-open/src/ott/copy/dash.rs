@@ -1,22 +1,24 @@
-//! Plan de la copie locale d'un MPD (`NET.DL.03`) : [`plan_dash`]. Le MPD est lu une fois ; les
-//! segments des Representations choisies sont calculés, jamais demandés ici.
+//! Plan de la copie locale d'un MPD (`NET.DL.03`, `COPY.NAME.01`) : [`plan_dash`]. Le MPD est lu une
+//! fois ; les segments des Representations choisies sont calculés, jamais demandés ici.
 //!
-//! - **Bornes** : [`PlanLimits`] (texte, Representations du MPD, segments en tout, taille du plan, dossiers) et
-//!   [`ma_dash::MAX_SEGMENTS_PER_REPRESENTATION`] segments par Representation ; au-delà,
+//! - **Bornes** : [`PlanLimits`] (texte, Representations du MPD, segments en tout, taille du plan,
+//!   dossiers) et [`ma_dash::MAX_SEGMENTS_PER_REPRESENTATION`] segments par Representation ; au-delà,
 //!   `ManifestBudget` : jamais une copie coupée en silence.
-//! - **Encodage** : un MPD UTF-16 ou ISO-8859-1 est copié en UTF-8, sa déclaration corrigée avant
-//!   toute réécriture et tout contrôle ; ses octets d'origine vont dans `.orig`
-//!   ([`CopyPlan::raw`]).
-//! - **Direct** : les segments listés, ou ceux de la fenêtre à l'heure de la copie, gardée avec
-//!   l'origine ([`CopyPlan::at`]).
-//! - **Hors ligne ou non** : le MPD réécrit est relu. Une Representation choisie dont une adresse y
-//!   reste distante (requête variable, « & » dans un chemin, segment de chemin vide) est comptée
-//!   ([`CopyPlan::online`]) ; un fichier dont l'adresse y est refusée n'est pas téléchargé.
+//! - **Noms** : un dossier par modèle développé, à son rang dans le MPD quel que soit le choix ; un
+//!   segment de modèle porte son numéro ou son instant, ce que le modèle réécrit désigne.
+//! - **Encodage** : un MPD UTF-16 ou ISO-8859-1 est réécrit en UTF-8, sa déclaration corrigée avant
+//!   toute réécriture ; ses octets d'origine vont dans `origine/`.
+//! - **Direct** : les segments listés, ou ceux de la fenêtre à l'heure de la copie ([`CopyPlan::at`]).
+//! - **Representation non copiable** : adressage incalculable, modèle qui n'est pas en `http(s)`, ou que
+//!   le MPD réécrit ne désignerait pas ([`uris::Uncopiable`]). Rien n'en est copié, et elle est dite
+//!   absente avec sa raison. Une entrée refusée d'une liste ne coûte qu'elle-même.
 
+use super::names::{Group, LocalName, Media, Names, Role};
+use super::table::{TableChoice, Why};
 use super::{
-    BudgetCause, Builder, CopyError, CopyItem, CopyKind, CopyPlan, ManifestKind, MissingReason,
-    PlanLimits, Ticker, WATCH, cancelled, estimate, mpd as uris, net_error, over, refused_url,
-    remote_only, safe_rel, web,
+    BudgetCause, Builder, CopyError, CopyKind, CopyPlan, MAX_URI_BYTES, ManifestKind,
+    MissingReason, PlanLimits, Ticker, WATCH, cancelled, estimate, fabricated, mpd as uris,
+    net_error, over, probed, refused_url, web,
 };
 use crate::ott::dash::{DashClock, SystemClock, rep_kind};
 use crate::ott::{MpdTime, NET_CONNECTIONS};
@@ -28,11 +30,13 @@ use ma_io::NetErrorKind;
 use ma_net::{HttpClient, MAX_TEXT_BYTES};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use url::Url;
+
+/// Têtes demandées au plus par un plan, pour des Representations sans type ni extension connus.
+const MAX_PROBES: u32 = 16;
 
 /// Choix de l'utilisateur pour un MPD.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -63,24 +67,22 @@ pub struct CopyRep {
     pub chosen: bool,
 }
 
-/// Dossier fictif sous lequel le MPD réécrit est relu.
-const PROBE_ROOT: &str = "/media-analyzer-copy";
-
 /// Lit le MPD (une requête, annulable) et forme le plan de sa copie : chaque ressource des
 /// Representations choisies une fois, `SegmentBase` compris (fichier entier). `xlink` ni résolu ni
-/// copié ; segments chiffrés copiés tels quels.
+/// copié ; segments chiffrés copiés tels quels. `names` : noms déjà donnés, ceux d'une copie à
+/// reprendre.
 ///
 /// # Errors
 /// `Net` : lecture de `mpd` (`Cancelled` si `cancel` est levé), `Refused` si ce n'est pas une URL
-/// `http(s)` sûre, `Protocol` si ce n'est pas un MPD lisible ; `ManifestBudget` ; `Location`, avant
-/// toute requête, si des lecteurs liraient son dossier autrement.
+/// `http(s)`, `Protocol` si ce n'est pas un MPD lisible ; `ManifestBudget`.
 pub fn plan_dash(
     client: &HttpClient,
     mpd: &Url,
     choice: &DashCopyChoice,
+    names: Names,
     cancel: &AtomicBool,
 ) -> Result<CopyPlan, CopyError> {
-    plan_dash_with(client, mpd, choice, cancel, &PlanLimits::default())
+    plan_dash_with(client, mpd, choice, names, cancel, &PlanLimits::default())
 }
 
 /// [`plan_dash`] sous le budget de lecture `limits` (essais à petites bornes).
@@ -91,10 +93,12 @@ pub fn plan_dash_with(
     client: &HttpClient,
     mpd: &Url,
     choice: &DashCopyChoice,
+    names: Names,
     cancel: &AtomicBool,
     limits: &PlanLimits,
 ) -> Result<CopyPlan, CopyError> {
-    plan_dash_sized(client, mpd, choice, cancel, limits, &FileSizes::default())
+    let sizes = FileSizes::default();
+    plan_dash_sized(client, mpd, choice, names, cancel, limits, &sizes)
 }
 
 /// [`plan_dash_with`], sans redemander les tailles de `sizes`, qui reçoit les nouvelles (fenêtre de
@@ -102,20 +106,19 @@ pub fn plan_dash_with(
 ///
 /// # Errors
 /// Celles de [`plan_dash`].
-#[allow(clippy::too_many_lines)] // lecture, Representations, puis relecture
+#[allow(clippy::too_many_lines)] // lecture, Representations, puis réécriture
 pub fn plan_dash_sized(
     client: &HttpClient,
     mpd: &Url,
     choice: &DashCopyChoice,
+    names: Names,
     cancel: &AtomicBool,
     limits: &PlanLimits,
     sizes: &FileSizes,
 ) -> Result<CopyPlan, CopyError> {
-    let Some(manifest) = safe_rel(mpd) else {
+    if !web(mpd) {
         return Err(net_error(NetErrorKind::Refused, mpd, "URL hors http(s)").into());
-    };
-    // Dossiers venus de l'adresse seule ; avec la destination : `check_plan_location`.
-    uris::check_location(&manifest, None, mpd)?;
+    }
     let (base, bytes) = client.get_final(mpd, None, MAX_TEXT_BYTES, cancel)?;
     if bytes.len() as u64 > limits.text_bytes {
         return Err(over(BudgetCause::Text, false));
@@ -132,12 +135,11 @@ pub fn plan_dash_sized(
     }
     let live = model.kind == MpdType::Dynamic;
 
-    let mut b = Builder::new(*limits);
-    b.format = ManifestKind::Dash;
+    let mut b = Builder::new(*limits, names);
     b.live = live;
     // Un budget cumulé peut tenir avec moins de Representations.
     b.master = all_reps(&model).nth(1).is_some();
-    b.playlist(mpd, &base, (text, raw))?;
+    b.page(mpd, &base, fabricated("manifest.mpd"), (text, raw))?;
     let served = Segments {
         model: &model,
         base: &base,
@@ -147,17 +149,26 @@ pub fn plan_dash_sized(
     let mut ticker = Ticker { n: 0, cancel };
     let mut total = 0u64;
     let mut reps = Vec::new();
-    let named: Option<HashSet<RepRef>> = choice.reps.as_ref().map(|v| v.iter().copied().collect());
+    let wanted: Option<HashSet<RepRef>> = choice.reps.as_ref().map(|v| v.iter().copied().collect());
     // Fichiers entiers (`SegmentBase`), et leur taille d'après le débit déclaré.
     let mut files: Vec<(Url, u64)> = Vec::new();
     let mut seen: HashSet<Url> = HashSet::new();
     let mut estimate_bytes = 0u64;
+    // Dossier de chaque modèle, choisi ou non : un autre choix ne décale rien.
+    let mut folders: HashMap<String, String> = HashMap::new();
+    let mut fates: HashMap<RepRef, uris::RepFate> = HashMap::new();
+    let mut probes = 0u32;
     for (rep, a, r, period) in all_reps(&model) {
         if ticker.tick() {
             return Err(cancelled(mpd));
         }
         let kind = rep_kind(a, r);
-        let chosen = is_chosen(choice, named.as_ref(), rep, kind);
+        let chosen = is_chosen(choice, wanted.as_ref(), rep, kind);
+        let pattern = uris::pattern(&model, &base, rep);
+        let folder = folders
+            .entry(pattern.unwrap_or_else(|| format!("{rep:?}")))
+            .or_insert_with(|| b.names.folder(group(kind), 1))
+            .clone();
         let mut duration = period.unwrap_or(0);
         if chosen && let Ok(segs) = served.of(&mut sg, rep) {
             total = total.saturating_add(segs.len());
@@ -167,31 +178,27 @@ pub fn plan_dash_sized(
             if live || period.is_none() {
                 duration = span(&segs).unwrap_or(duration);
             }
+            let media = media(client, r, &segs, &mut probes, cancel);
             let bytes = estimate(r.bandwidth.unwrap_or(0), secs(duration));
-            let mut copied = false;
-            for k in 0..count(&segs) {
-                if ticker.tick() {
-                    return Err(cancelled(mpd));
-                }
-                if let Some(r) = resource(&segs, k) {
-                    let segment = matches!(r.kind, CopyKind::Segment);
-                    copied |= add(&mut b, r)? && segment;
-                }
-            }
-            // Ce qui reste sur le serveur, ou est refusé, ne prend pas de place.
-            if copied && segs.kind() == AddressingKind::Base {
+            let whole = named_all(&mut b, &segs, &folder, media, &mut ticker, mpd)?;
+            if !whole {
+                fates.insert(rep, uris::RepFate::Refused);
+            } else if segs.kind() == AddressingKind::Base {
                 let f = segs.base_url();
                 // Sans `BaseURL` ni adressage, l'adresse est celle du MPD.
                 if *f != base && web(f) && seen.insert(f.clone()) {
                     files.push((f.clone(), bytes));
                 }
-            } else if copied {
+            } else {
                 estimate_bytes = estimate_bytes.saturating_add(bytes);
             }
+            let local = uris::RepFate::Local { folder, media };
+            fates.entry(rep).or_insert(local);
         } else if chosen {
             // Adressage incalculable : dit à l'ouverture.
             let at = ma_dash::resolve_base(&model, rep, &base);
-            b.missing(at, MissingReason::Refused);
+            b.missing.push(at, MissingReason::Refused);
+            fates.insert(rep, uris::RepFate::Refused);
         }
         reps.push(CopyRep {
             rep,
@@ -211,38 +218,166 @@ pub fn plan_dash_sized(
         return Err(cancelled(mpd));
     }
 
-    let rewrites = b.finish(cancel)?;
-    let copied: Vec<RepRef> = reps.iter().filter(|r| r.chosen).map(|r| r.rep).collect();
-    let mut kept = Kept::default();
-    if let Some((_, text, _)) = rewrites.first() {
-        kept = reread(text, &manifest, &served, &copied, cancel, mpd)?;
-    }
-    let mut items = std::mem::take(&mut b.items);
-    items.retain(|i| {
-        let refused = i.kind != CopyKind::Manifest && kept.refused.contains(&i.rel);
-        if refused {
-            b.missing(i.url.clone(), MissingReason::Refused);
+    let mut room = limits.rewrite_bytes;
+    let mut pages = Vec::new();
+    for page in std::mem::take(&mut b.pending) {
+        let out = uris::localize(
+            &page.text, &model, &base, &fates, &b.names, &mut room, cancel,
+        )?;
+        for (rep, why) in out.uncopiable {
+            fates.insert(rep, uris::RepFate::Refused);
+            let at = served.witness(&mut sg, rep);
+            b.missing.push(at, not_copied(&why));
         }
-        !refused
-    });
+        for u in out.refused {
+            b.missing.push(u, MissingReason::Refused);
+        }
+        b.keep_remote(out.kept, &mut HashSet::new());
+        pages.push(page.rewritten(out.text));
+    }
+    if fates.values().any(|f| *f == uris::RepFate::Refused) {
+        only_copied(&mut b, &served, &mut sg, &fates, &mut ticker, mpd)?;
+    }
     Ok(CopyPlan {
         format: ManifestKind::Dash,
-        items,
-        rewrites,
+        absent: b.absents(),
+        items: b.items,
+        pages,
+        choice: TableChoice::Dash(choice.clone()),
+        remote: b.remote,
         estimate_bytes,
         live,
-        manifest,
         origin: mpd.clone(),
         missing: b.missing.list,
         missing_more: b.missing.more,
         variants: Vec::new(),
         reps,
-        online: kept.online,
+        online: 0,
         xlinks: u32::try_from(model.xlinks.len()).unwrap_or(u32::MAX),
-        raw: b.raw,
         at: live.then_some(now),
-        replace: false,
     })
+}
+
+fn group(kind: ContentKind) -> Group {
+    match kind {
+        ContentKind::Video => Group::Video,
+        ContentKind::Audio => Group::Audio,
+        ContentKind::Text => Group::Text,
+        ContentKind::Image => Group::Image,
+        ContentKind::Other => Group::Other,
+    }
+}
+
+/// Raison, dite à l'utilisateur, d'une Representation que le MPD réécrit ne peut pas désigner.
+fn not_copied(why: &uris::Uncopiable) -> MissingReason {
+    match why {
+        uris::Uncopiable::Addressing(_) | uris::Uncopiable::Init | uris::Uncopiable::Segment(_) => {
+            MissingReason::Refused
+        }
+        uris::Uncopiable::InitElsewhere | uris::Uncopiable::Unfaithful => MissingReason::Uncopiable,
+    }
+}
+
+/// Type des segments de `r` : celui du MPD, sinon l'extension de leur adresse, sinon leur tête.
+fn media(
+    client: &HttpClient,
+    r: &Representation,
+    segs: &SegmentIter,
+    probes: &mut u32,
+    cancel: &AtomicBool,
+) -> Media {
+    let whole = segs.kind() == AddressingKind::Base;
+    let found = match Media::of_mime(r.mime_type.as_deref(), r.codecs.as_deref()) {
+        Media::Other => {
+            let first = resource(segs, 1).map(|r| r.url).filter(web);
+            first.and_then(|u| {
+                Media::of_url(&u).or_else(|| {
+                    *probes += 1;
+                    let ask = *probes <= MAX_PROBES;
+                    ask.then(|| probed(client, &(u, 0), cancel)).flatten()
+                })
+            })
+        }
+        known => Some(known),
+    };
+    match found.unwrap_or(Media::Other) {
+        // Un fichier entier n'est pas un segment.
+        Media::Segment if whole => Media::Mp4,
+        m => m,
+    }
+}
+
+/// Nomme chaque ressource de `segs` et l'ajoute au plan ; refusée, elle est comptée absente. Faux si le
+/// modèle réécrit ne pourrait pas toutes les désigner.
+fn named_all(
+    b: &mut Builder,
+    segs: &SegmentIter,
+    folder: &str,
+    media: Media,
+    ticker: &mut Ticker<'_>,
+    on: &Url,
+) -> Result<bool, CopyError> {
+    let template = !matches!(segs.kind(), AddressingKind::Base | AddressingKind::List);
+    let mut whole = true;
+    for k in 0..count(segs) {
+        if ticker.tick() {
+            return Err(cancelled(on));
+        }
+        // Une adresse qui ne se calcule pas est dite par la réécriture.
+        let Some(r) = resource(segs, k) else { continue };
+        let long = r.url.as_str().len() > MAX_URI_BYTES;
+        let url = if long {
+            refused_url(r.url.as_str())
+        } else {
+            r.url
+        };
+        let segment = r.kind == CopyKind::Segment;
+        match b.names.name(folder, r.role, media, &url) {
+            None => {
+                b.missing.push(url, MissingReason::NameCollision);
+                whole = false;
+            }
+            Some(name) if web(&url) => b.push(url, name, r.kind, r.ranged)?,
+            Some(name) => {
+                b.missing.push(url.clone(), MissingReason::Refused);
+                b.absent(url, name, Why::Net(NetErrorKind::Refused))?;
+                whole &= !(template && segment);
+            }
+        }
+    }
+    Ok(whole)
+}
+
+/// Retire du plan ce que seules des Representations non copiables demandaient.
+fn only_copied(
+    b: &mut Builder,
+    served: &Segments<'_>,
+    sg: &mut Segmenter<'_>,
+    fates: &HashMap<RepRef, uris::RepFate>,
+    ticker: &mut Ticker<'_>,
+    on: &Url,
+) -> Result<(), CopyError> {
+    let mut used: HashSet<LocalName> = HashSet::new();
+    for (rep, fate) in fates {
+        let uris::RepFate::Local { folder, media } = fate else {
+            continue;
+        };
+        let Ok(segs) = served.of(sg, *rep) else {
+            continue;
+        };
+        for k in 0..count(&segs) {
+            if ticker.tick() {
+                return Err(cancelled(on));
+            }
+            // Le nom déjà donné.
+            let name =
+                resource(&segs, k).and_then(|r| b.names.name(folder, r.role, *media, &r.url));
+            used.extend(name);
+        }
+    }
+    b.items.retain(|i| used.contains(&i.name));
+    b.at.retain(|name, _| used.contains(name));
+    Ok(())
 }
 
 fn unreadable(mpd: &Url, e: &DashError) -> CopyError {
@@ -327,12 +462,20 @@ impl<'a> Segments<'a> {
         let segs = sg.segments(rep).map_err(|_| ())?;
         Ok(ma_dash::live_segments(self.model, rep, segs, self.now).0)
     }
+
+    /// Adresse qui désigne `rep` à l'utilisateur : celle de son premier segment, à défaut sa base.
+    fn witness(&self, sg: &mut Segmenter<'_>, rep: RepRef) -> Url {
+        let first = self.of(sg, rep).ok().and_then(|s| resource(&s, 1));
+        let first = first.map(|r| r.url).filter(web);
+        first.unwrap_or_else(|| ma_dash::resolve_base(self.model, rep, self.base))
+    }
 }
 
 /// Ressource d'une Representation.
 struct Resource {
     url: Url,
     kind: CopyKind,
+    role: Role,
     ranged: bool,
 }
 
@@ -342,50 +485,37 @@ fn count(segs: &SegmentIter) -> u64 {
     1 + if whole { 1 } else { segs.len() }
 }
 
-/// Ressource de rang `k` ; `None` : pas d'init. Une adresse qui ne se calcule pas a le schéma de
-/// [`super::REFUSED_URI`] ou de [`ma_dash::INVALID_SCHEME`].
+/// Ressource de rang `k` ; `None` : pas d'init, ou adresse incalculable. Une entrée de liste illisible a
+/// le schéma [`ma_dash::INVALID_SCHEME`].
 fn resource(segs: &SegmentIter, k: u64) -> Option<Resource> {
     let whole = segs.kind() == AddressingKind::Base;
     let Some(rank) = k.checked_sub(1) else {
         return segs.init().map(|(url, range)| Resource {
             url,
             kind: CopyKind::Init,
+            role: Role::Init,
             ranged: whole || range.is_some(),
         });
     };
-    let (url, ranged) = if whole {
-        (segs.base_url().clone(), true)
+    let (url, role, ranged) = if whole {
+        (segs.base_url().clone(), Role::Whole, true)
     } else {
-        segs.get(rank)
-            .map_or_else(|| (refused_url(""), false), |s| (s.uri, s.range.is_some()))
+        let s = segs.get(rank)?;
+        let template = segs.kind() != AddressingKind::List;
+        let role = match (s.number, s.time) {
+            (Some(n), _) if template && segs.uses_number() => Role::Numbered(n),
+            (_, Some(t)) if template && segs.uses_time() => Role::Timed(t),
+            _ if template || s.uri == *segs.base_url() => Role::Whole,
+            _ => Role::Segment,
+        };
+        (s.uri, role, s.range.is_some())
     };
     Some(Resource {
         url,
         kind: CopyKind::Segment,
+        role,
         ranged,
     })
-}
-
-/// Ajoute `r` au plan ; refusée : comptée absente ; à segment de chemin vide : laissée distante.
-/// Rend vrai si elle a un nom local.
-fn add(b: &mut Builder, r: Resource) -> Result<bool, CopyError> {
-    let Resource { url, kind, ranged } = r;
-    let Some(rel) = safe_rel(&url) else {
-        if !remote_only(&url) {
-            b.missing(url, MissingReason::Refused);
-        }
-        return Ok(false);
-    };
-    if !b.taken(&url, &rel, ranged) {
-        b.push(CopyItem {
-            url,
-            rel,
-            expected_len: None,
-            kind,
-            ranged,
-        })?;
-    }
-    Ok(true)
 }
 
 /// Tailles déjà demandées par `HEAD` ([`plan_dash_sized`]) ; `None` : le serveur a répondu sans en
@@ -452,65 +582,4 @@ fn lengths(
     let size =
         |(url, estimate): &(Url, u64)| known.get(url).copied().flatten().unwrap_or(*estimate);
     files.iter().map(size).collect()
-}
-
-/// Ce que désigne le MPD réécrit.
-#[derive(Default)]
-struct Kept {
-    /// Representations choisies dont une adresse reste distante.
-    online: u32,
-    /// Noms locaux de ressources dont l'adresse est refusée partout.
-    refused: HashSet<PathBuf>,
-}
-
-/// Relit le MPD réécrit `text`, rangé en `manifest`, et compare chaque ressource des Representations
-/// `copied` à celle du MPD reçu (`served`).
-fn reread(
-    text: &str,
-    manifest: &Path,
-    served: &Segments<'_>,
-    copied: &[RepRef],
-    cancel: &AtomicBool,
-    on: &Url,
-) -> Result<Kept, CopyError> {
-    let at = Path::new(PROBE_ROOT).join(manifest);
-    let base = Url::from_file_path(at).map_err(|()| cancelled(on))?;
-    let model = parsed(text, &base).map_err(|e| unreadable(on, &e))?;
-    let written = Segments {
-        model: &model,
-        base: &base,
-        now: served.now,
-    };
-    let (mut old, mut new) = (served.segmenter(), written.segmenter());
-    let mut ticker = Ticker { n: 0, cancel };
-    let mut kept = Kept::default();
-    let mut local: HashSet<PathBuf> = HashSet::new();
-    for &rep in copied {
-        let Ok(segs) = served.of(&mut old, rep) else {
-            continue;
-        };
-        let now = written.of(&mut new, rep).ok();
-        let mut remote = false;
-        for k in 0..count(&segs) {
-            if ticker.tick() {
-                return Err(cancelled(on));
-            }
-            let Some(was) = resource(&segs, k) else {
-                continue;
-            };
-            let is = now.as_ref().and_then(|s| resource(s, k)).map(|r| r.url);
-            if is.as_ref().is_some_and(web) {
-                remote = true;
-            } else if let Some(rel) = safe_rel(&was.url) {
-                if is.is_some_and(|u| u.scheme() == "file") {
-                    local.insert(rel);
-                } else {
-                    kept.refused.insert(rel);
-                }
-            }
-        }
-        kept.online += u32::from(remote);
-    }
-    kept.refused.retain(|r| !local.contains(r));
-    Ok(kept)
 }

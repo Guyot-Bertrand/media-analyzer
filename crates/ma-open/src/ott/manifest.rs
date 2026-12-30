@@ -82,18 +82,11 @@ pub struct OttManifest {
     /// Texte de chaque playlist lue (`"master"`, `"variant:<n>"`, `"rendition:<n>"`), tel que
     /// reçu (`manifest_text` du moteur) ; borné par le budget de lecture du manifeste.
     pub(crate) texts: HashMap<String, Arc<str>>,
-    /// Origine d'une copie locale (`NET.DL.02`) : lue à côté d'un manifeste ouvert en fichier
-    /// ([`super::copy::read_origin`]) ; `None` pour un manifeste distant ou sans origine.
+    /// Origine d'une copie locale (`NET.DL.02`), tirée de sa table ; `None` pour tout autre
+    /// manifeste.
     pub local_copy: Option<super::copy::CopyOrigin>,
     /// Copie locale ouverte par sa table (`COPY.OPEN.01`) : les textes lus sont ceux d'origine.
     pub(crate) copy: Option<Arc<super::copy::open::LocalCopy>>,
-    /// Playlists d'une copie locale qui ont un texte d'origine (`<nom>.orig`, `NET.DL.02`), par
-    /// clé de [`Self::texts`] : chemin de la playlist locale. Seule l'existence est relevée à
-    /// l'ouverture ; le texte est lu à la demande ([`Self::original_text`], revue I1/S17).
-    pub(crate) originals: HashMap<String, std::path::PathBuf>,
-    /// Dossier de la copie locale ouverte (celui du manifeste) : un original n'est lu que
-    /// dedans.
-    pub(crate) copy_root: Option<std::path::PathBuf>,
     /// Copie locale d'un MPD sans aucun fichier de la variante qui s'ouvrirait d'office, relevé à
     /// l'ouverture.
     pub(crate) first_absent: bool,
@@ -233,21 +226,6 @@ impl OttManifest {
     #[must_use]
     pub fn text(&self, playlist: &str) -> Option<&Arc<str>> {
         self.texts.get(playlist)
-    }
-
-    /// La playlist `playlist` d'une copie locale a un texte d'origine (relevé à l'ouverture).
-    #[must_use]
-    pub fn has_original(&self, playlist: &str) -> bool {
-        self.originals.contains_key(playlist)
-    }
-
-    /// Texte d'origine (`<nom>.orig`) de la playlist `playlist` d'une copie locale, lu
-    /// maintenant (un fichier, au plus `MAX_TEXT_BYTES`, dans le dossier de la copie) ; `None`
-    /// s'il n'existe pas, plus, ou sort de la copie (vue Manifeste, « Voir l'original »).
-    #[must_use]
-    pub fn original_text(&self, playlist: &str) -> Option<String> {
-        let root = self.copy_root.as_deref()?;
-        super::copy::read_original(self.originals.get(playlist)?, root)
     }
 
     /// Variante ouverte d'office : HLS, celle d'une playlist média ouverte directement, ou la

@@ -8,6 +8,8 @@
 
 #[path = "common/copies.rs"]
 mod copies;
+#[path = "common/copying.rs"]
+mod copying;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -19,8 +21,10 @@ use copies::Made;
 use ma_core::{Param, Severity};
 use ma_io::{IoError, NetErrorKind, NotCopied};
 use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::copy::names::Names;
 use ma_open::ott::copy::open::{CopyResolver, Found, LocalCopy, State, find};
 use ma_open::ott::copy::table::{Entry, TableFault, Why};
+use ma_open::ott::copy::{CopyChoice, CopyPlan, DashCopyChoice, plan_dash, plan_hls};
 use ma_open::ott::{
     ControlEvent, ControlOptions, DashClock, DashControl, DashIndexes, Lacking, ManifestControl,
     MpdTime, NetResolver, OttFormat, OttManifest, RepRef, SegmentState, VariantRef, live_window,
@@ -32,7 +36,7 @@ use ma_open::{
 use ma_store::{MessageFilter, PageFrom, StoreOptions, Workspace};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
-use ma_testkit::http::TestServer;
+use ma_testkit::http::{Fault, TestServer};
 use ma_trace::covers;
 use url::Url;
 
@@ -272,6 +276,40 @@ fn dash_server(edits: Vec<MpdEdit>) -> (TestServer, DashFixture) {
     (TestServer::start(fx.dir.path().to_path_buf()), fx)
 }
 
+/// La copie `root` donne, sans aucune requête, les messages et les images du manifeste `url`.
+fn like_online(root: PathBuf, server: &TestServer, url: &Url) {
+    let before = server.requests().len();
+    let (m, r) = opened(&root).expect("copie ouverte");
+    assert_eq!(m.location, Location::File(root), "emplacement montré");
+    let msgs = control(&m, &r);
+    let media: Vec<_> = (0..u32::try_from(m.variants.len()).unwrap())
+        .map(|v| variant(&m, VariantRef::Variant(v), &r).expect("variante"))
+        .collect();
+    assert_eq!(server.requests().len(), before, "requête au serveur");
+
+    let online: Arc<dyn Resolver> = Arc::new(net());
+    let is_dash = m.format == OttFormat::Dash;
+    let o = read(&Location::Url(url.clone()), is_dash, &online).expect("en ligne");
+    assert_eq!(m.variants, o.variants);
+    // La copie DASH n'a pas pris l'audio.
+    let mut own = texts(&msgs);
+    own.retain(|t| !t.contains("dash-rep-not-copied"));
+    let mut there = texts(&control(&o, &online));
+    there.retain(|t| !is_dash || !t.contains("rendition"));
+    assert_eq!(own, there);
+    for (v, media) in media.iter().enumerate() {
+        let which = VariantRef::Variant(u32::try_from(v).unwrap());
+        let other = variant(&o, which, &online).expect("en ligne");
+        assert_eq!(pictures(media.as_ref()), pictures(other.as_ref()));
+        assert_eq!(
+            texts(&stored(media.as_ref())),
+            texts(&stored(other.as_ref()))
+        );
+        let locality = |m: &dyn MediaFile| m.ott().unwrap().table.as_ref().unwrap().len();
+        assert_eq!(locality(media.as_ref()), locality(other.as_ref()));
+    }
+}
+
 /// Mêmes messages et mêmes images qu'en ligne, sans aucune requête ; les manifestes réécrits, qui
 /// décrivent autre chose, ne sont pas ceux que l'analyse lit.
 #[covers("COPY.OPEN.01")]
@@ -295,36 +333,63 @@ fn copy_opens_without_any_request() {
     let copy = copies::dash(fx, &[0, 1], 1..=6, 0, |p| server.url(p));
     made.push((copy, server, server.url("manifest.mpd")));
     for (copy, server, url) in &made {
-        let root = copy.done();
-        let (m, r) = opened(&root).expect("copie ouverte");
-        assert_eq!(m.location, Location::File(root), "emplacement montré");
-        let msgs = control(&m, &r);
-        let media: Vec<_> = (0..u32::try_from(m.variants.len()).unwrap())
-            .map(|v| variant(&m, VariantRef::Variant(v), &r).expect("variante"))
-            .collect();
-        assert_eq!(server.requests(), [], "requête au serveur");
+        like_online(copy.done(), server, url);
+    }
+}
 
-        let online: Arc<dyn Resolver> = Arc::new(net());
-        let is_dash = m.format == OttFormat::Dash;
-        let o = read(&Location::Url(url.clone()), is_dash, &online).expect("en ligne");
-        assert_eq!(m.variants, o.variants);
-        // La copie DASH n'a pas pris l'audio.
-        let mut own = texts(&msgs);
-        own.retain(|t| !t.contains("dash-rep-not-copied"));
-        let mut there = texts(&control(&o, &online));
-        there.retain(|t| !is_dash || !t.contains("rendition"));
-        assert_eq!(own, there);
-        for (v, media) in media.iter().enumerate() {
-            let which = VariantRef::Variant(u32::try_from(v).unwrap());
-            let other = variant(&o, which, &online).expect("en ligne");
-            assert_eq!(pictures(media.as_ref()), pictures(other.as_ref()));
-            assert_eq!(
-                texts(&stored(media.as_ref())),
-                texts(&stored(other.as_ref()))
-            );
-            let locality = |m: &dyn MediaFile| m.ott().unwrap().table.as_ref().unwrap().len();
-            assert_eq!(locality(media.as_ref()), locality(other.as_ref()));
-        }
+/// Copies écrites par `run_copy` : ouvertes, elles donnent ce que donne le serveur. Une ressource
+/// absente s'y dit, avec sa cause ; ce n'est jamais une copie sans erreur.
+#[covers("COPY.OPEN.01", "NET.DL.02", "NET.DL.03")]
+#[test]
+fn a_run_copy_opens_like_online() {
+    let hls: Vec<Hls> = [
+        HlsSpec::new("ts_ref", 2, 3),
+        HlsSpec::fmp4("hls_cmaf", 1, 3),
+    ]
+    .iter()
+    .map(hls)
+    .collect();
+    let (server, _fx) = dash_server(Vec::new());
+    let video = DashCopyChoice::default();
+    let no = AtomicBool::new(false);
+    let mut plans: Vec<(CopyPlan, &TestServer, String)> = Vec::new();
+    for h in &hls {
+        let url = h.server.url(h.fx.master());
+        let all = CopyChoice::default();
+        let p = plan_hls(&copying::client(), &url, &all, Names::new(), true, &no);
+        plans.push((p.unwrap(), &h.server, h.fx.segment(0, 1)));
+    }
+    let url = server.url("manifest.mpd");
+    let p = plan_dash(&copying::client(), &url, &video, Names::new(), &no);
+    plans.push((p.unwrap(), &server, "seg-0-2.m4s".to_owned()));
+    for (p, server, segment) in &plans {
+        let dest = tempfile::tempdir().unwrap();
+        let out = copying::copy(p, dest.path());
+        assert_eq!(out.missing, []);
+        like_online(out.manifest, server, &p.origin);
+
+        server.fault(segment, Fault::NotFound);
+        let out = copying::copy(p, dest.path());
+        assert_eq!(out.missing.len(), 1, "{:?}", out.missing);
+        let (m, r) = opened(&out.manifest).expect("copie ouverte");
+        let before = server.requests().len();
+        let msgs = control(&m, &r);
+        let at = server.url(segment);
+        let errors: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.severity == Severity::Error)
+            .collect();
+        assert!(
+            !errors.is_empty(),
+            "copie incomplète sans erreur : {msgs:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|m| format!("{m:?}").contains(at.as_str())),
+            "{errors:?}"
+        );
+        assert_eq!(server.requests().len(), before, "requête au serveur");
     }
 }
 
@@ -1022,10 +1087,6 @@ fn manifest_view_shows_the_original() {
     ] {
         let received = std::fs::read_to_string(h.fx.dir().join(&path)).unwrap();
         assert_eq!(m.text(key).unwrap().as_ref(), received, "{key}");
-        assert!(
-            !m.has_original(key) && m.original_text(key).is_none(),
-            "{key}"
-        );
     }
     assert_eq!(m.variants[0].uri, h.server.url(&h.fx.media(0)).as_str());
     let msgs = findings(&m);
@@ -1038,7 +1099,6 @@ fn manifest_view_shows_the_original() {
     let (m, _) = opened(&made.done()).unwrap();
     let received = std::fs::read_to_string(&fx.mpd).unwrap();
     assert_eq!(m.text("master").unwrap().as_ref(), received);
-    assert!(!m.has_original("master"));
     assert_eq!(server.requests(), []);
 }
 

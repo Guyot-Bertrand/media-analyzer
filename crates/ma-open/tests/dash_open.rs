@@ -11,7 +11,11 @@
     clippy::assert_is_empty
 )]
 
-use std::path::Path;
+#[path = "common/copies.rs"]
+mod copies;
+#[path = "common/copying.rs"]
+mod copying;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -20,11 +24,12 @@ use ma_io::{IoError, NetErrorKind, Source};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
     Container, DASH_READER, NetResolver, OttFormat, OttManifest, REFUSED_SCHEME, VariantRef,
-    open_dash_manifest, open_dash_manifest_bytes, open_manifest, sniff_mpd,
+    open_dash_manifest, open_dash_manifest_bytes, sniff_mpd,
 };
 use ma_open::{FormatKind, FsResolver, Location, OpenError, Registry, Resolver};
 use ma_store::{StoreOptions, Workspace};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
+use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use ma_trace::covers;
 
@@ -408,8 +413,14 @@ fn dash_messages_family() {
         "dash_template_number",
         &[(r#" bandwidth="400000""#, "")],
     ));
-    write_origin(&fx.mpd);
-    let m = open(Location::File(fx.mpd.clone()), &local());
+    let at = |p: &str| {
+        url::Url::parse("http://exemple.invalid/")
+            .unwrap()
+            .join(p)
+            .unwrap()
+    };
+    let made = copies::dash(&fx, &[0, 1], 1..=6, 0, at);
+    let (m, _) = copying::opened(&made.done()).unwrap();
     let msgs = m.finding_messages();
     assert!(
         msgs.iter().any(|x| x.id == "dash-missing-attribute"),
@@ -437,26 +448,14 @@ fn dash_messages_family() {
             .any(|(n, v)| *n == "variant" && *v == Param::UInt(1))
     );
 
-    let dir = tempfile::tempdir().unwrap();
-    let hls = dir.path().join("index.m3u8");
-    std::fs::write(
-        &hls,
-        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.5,\nseg0.ts\n#EXT-X-ENDLIST\n",
-    )
-    .unwrap();
-    write_origin(&hls);
-    let m = open_manifest(&Location::File(hls), &local(), &AtomicBool::new(false)).unwrap();
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let made = copies::hls(&fx, &[0], at);
+    let (m, _) = copying::opened(&made.done()).unwrap();
     let msgs = m.finding_messages();
     assert!(msgs.iter().any(|x| x.id == "ott-local-copy"));
     for x in &msgs {
         assert_eq!(x.family, Family::Hls, "{}", x.id);
     }
-}
-
-fn write_origin(manifest: &Path) {
-    let mut p = manifest.as_os_str().to_owned();
-    p.push(ma_open::ott::copy::ORIGIN_SUFFIX);
-    std::fs::write(p, "http://example.invalid/m\nvod\n").unwrap();
 }
 
 #[test]

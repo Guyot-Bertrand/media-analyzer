@@ -418,6 +418,24 @@ fn forms() -> Vec<(&'static str, String)> {
 
 const ALL: &dyn Fn(RepRef) -> bool = &|_| true;
 
+/// Réécrit le MPD hostile `text`, chaque Representation choisie, puis une, puis aucune : la copie ne
+/// garde rien du serveur, reste fidèle, et le lecteur naïf n'en sort pas.
+pub(super) fn assert_mpd_stays_inside(text: &str, from: &str) {
+    for chosen in [ALL, &|r| r.rep == 0, &|_| false] {
+        let p = plan(text, AT, chosen);
+        let out = run(&p, text);
+        assert_no_server_text(&p, &out.text, from);
+        assert_faithful(&p, &out.text, from);
+        assert_naive_inside(&out.text, "manifest.mpd", from);
+    }
+}
+
+/// `text` réécrit, chaque Representation choisie.
+pub(super) fn try_all(text: &str) -> Result<String, CopyError> {
+    let p = plan(text, AT, ALL);
+    try_run(&p, text, 256 << 20, false).map(|out| out.text)
+}
+
 #[covers("COPY.PLAY.01")]
 #[test]
 fn rewritten_mpd_designates_the_planned_files() {
@@ -1007,8 +1025,8 @@ fn ornaments_never_open_a_file() {
 }
 
 /// Tirage au hasard ([`random_mpd`]) : le lecteur naïf ne sort jamais de la copie, quel que soit le
-/// choix, et ce qui est copié est désigné. `MA_MPD_RANDOM_SECS`, `MA_MPD_RANDOM_SEED` comme
-/// [`random_copies_stay_inside`].
+/// choix, et ce qui est copié est désigné. `MA_MPD_RANDOM_SECS` : durée du tirage (à défaut, un nombre
+/// fixe de tirages) ; `MA_MPD_RANDOM_SEED` : graine.
 #[covers("COPY.PLAY.01")]
 #[covers("COPY.NAME.01")]
 #[test]

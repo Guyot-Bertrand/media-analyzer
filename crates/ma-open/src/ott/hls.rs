@@ -338,30 +338,18 @@ fn read_manifest(
             m
         }
         Playlist::Master(master) => {
-            // Copie locale partielle : ce qui n'a pas été copié garde son URL distante (T-I4).
-            let copied = matches!(loc, Location::File(p) if super::copy::read_origin(p).is_some());
-            let mut m = from_master((loc, copied), &master, findings, resolver, cancel)?;
+            let mut m = from_master(loc, &master, findings, resolver, cancel)?;
             m.texts.insert("master".to_string(), text);
             m
         }
     };
-    attach_local_copy(&mut manifest, loc, copy, cancel)?;
+    attach_local_copy(&mut manifest, copy);
     Ok(Arc::new(manifest))
 }
 
-/// Copie locale ouverte par sa table (`copy`), dont les textes sont déjà ceux d'origine ; sinon
-/// (`NET.DL.02`, `NET.DL.03`) origine lue à côté du manifeste ouvert en fichier
-/// (playlist HLS ou MPD), puis ses textes d'origine (`local_copy`, `originals`, `copy_root`,
-/// R26). Rien pour un manifeste distant.
-///
-/// # Errors
-/// `Abandoned` si `cancel` est levé pendant le relevé des originaux.
-pub(super) fn attach_local_copy(
-    manifest: &mut OttManifest,
-    loc: &Location,
-    copy: Option<&Arc<LocalCopy>>,
-    cancel: &AtomicBool,
-) -> Result<(), OpenError> {
+/// Copie locale ouverte par sa table (`copy`), dont les textes sont déjà ceux d'origine : son origine
+/// (`NET.DL.02`, `NET.DL.03`). Rien sinon.
+pub(super) fn attach_local_copy(manifest: &mut OttManifest, copy: Option<&Arc<LocalCopy>>) {
     if let Some(copy) = copy {
         manifest.local_copy = Some(CopyOrigin {
             url: copy.head.url.clone(),
@@ -369,65 +357,7 @@ pub(super) fn attach_local_copy(
             at: Some(copy.head.at),
         });
         manifest.copy = Some(Arc::clone(copy));
-    } else if let Location::File(p) = loc {
-        manifest.local_copy = super::copy::read_origin(p);
-        if manifest.local_copy.is_some()
-            && let Some(root) = p.parent()
-        {
-            manifest.originals = local_originals(manifest, p, root, cancel)?;
-            manifest.copy_root = Some(root.to_path_buf());
-        }
     }
-    Ok(())
-}
-
-/// Playlists lues d'une copie locale (`NET.DL.02`) qui ont un texte d'origine (`<nom>.orig`) :
-/// celles que la copie a réécrites. Existence seulement (un `symlink_metadata` par playlist
-/// lue, annulation vue à chacune) ; fichiers dans le dossier `root` de la copie seulement ; le
-/// texte est lu à la demande (revue I1/S17).
-fn local_originals(
-    m: &OttManifest,
-    manifest: &std::path::Path,
-    root: &std::path::Path,
-    cancel: &AtomicBool,
-) -> Result<HashMap<String, std::path::PathBuf>, OpenError> {
-    let file = |uri: &str| {
-        Url::parse(uri)
-            .ok()
-            .filter(|u| u.scheme() == "file")
-            .and_then(|u| u.to_file_path().ok())
-    };
-    let mut wanted: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
-    if m.format == OttFormat::Dash {
-        // Un MPD est un seul texte (`"master"`).
-        wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
-    } else if m.media_only {
-        wanted.push(("variant:0".to_owned(), Some(manifest.to_path_buf())));
-    } else {
-        wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
-        for v in &m.variants {
-            wanted.push((format!("variant:{}", v.id), file(&v.uri)));
-        }
-        for r in &m.renditions {
-            wanted.push((
-                format!("rendition:{}", r.id),
-                r.uri.as_deref().and_then(file),
-            ));
-        }
-    }
-    let mut out = HashMap::new();
-    for (key, path) in wanted {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(OpenError::Abandoned);
-        }
-        if !m.texts.contains_key(&key) {
-            continue;
-        }
-        if let Some(path) = path.filter(|p| super::copy::original_path(p, root).is_some()) {
-            out.insert(key, path);
-        }
-    }
-    Ok(out)
 }
 
 /// Manifeste d'une playlist média ouverte directement : variante unique 0.
@@ -457,8 +387,6 @@ fn media_only(
         variant_audio: vec![None],
         texts: HashMap::new(),
         local_copy: None,
-        originals: HashMap::new(),
-        copy_root: None,
         copy: None,
         first_absent: false,
         messages: Vec::new(),
@@ -562,14 +490,14 @@ fn unread_playlist(
 }
 
 /// Manifeste d'un maître : chaque playlist média (variantes, puis rendus qui en ont une) lue en
-/// parallèle ; `copied` : le maître est une copie locale sans table, où une playlist à l'URL distante
-/// n'a pas été copiée (dite, jamais demandée au serveur) ; avec une table, elle seule le dit.
+/// parallèle ; d'une copie locale, celles que sa table dit absentes sont dites, jamais demandées au
+/// serveur.
 ///
 /// # Errors
 /// `Abandoned` : annulé ; celles de la copie locale ([`LocalCopy::original`]).
 #[allow(clippy::too_many_lines)] // une ligne par champ du manifeste
 fn from_master(
-    (loc, copied): (&Location, bool),
+    loc: &Location,
     master: &MasterPlaylist,
     findings: Vec<Finding>,
     resolver: &Arc<dyn Resolver>,
@@ -586,12 +514,8 @@ fn from_master(
         ));
     }
     let absent = |u: &Option<Url>| {
-        u.as_ref().and_then(|u| match resolver.local_copy() {
-            Some(copy) => copy.lacks(u),
-            None => {
-                (copied && matches!(u.scheme(), "http" | "https")).then_some(NotCopied::Unlisted)
-            }
-        })
+        let copy = resolver.local_copy()?;
+        copy.lacks(u.as_ref()?)
     };
     let urls: Vec<Option<Url>> = jobs
         .iter()
@@ -710,8 +634,6 @@ fn from_master(
         variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
         texts,
         local_copy: None,
-        originals: HashMap::new(),
-        copy_root: None,
         copy: None,
         first_absent: false,
         messages,

@@ -124,8 +124,8 @@ pub const OTT_MANIFEST_BUDGET: MsgDef = MsgDef {
     params: &["skipped", "max"],
 };
 
-/// Copie locale (M8c, `NET.DL.02`) : le manifeste ouvert est la copie locale de `url` (fichier
-/// `<manifeste>.media-analyzer-origin` à côté de lui). Information.
+/// Copie locale (M8c, `NET.DL.02`) : le manifeste ouvert est la copie locale de `url`, que
+/// dit sa table de correspondance. Information.
 pub const OTT_LOCAL_COPY: MsgDef = MsgDef {
     id: "ott-local-copy",
     params: &["url"],

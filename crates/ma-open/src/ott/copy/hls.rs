@@ -1,27 +1,20 @@
-//! Playlist HLS copiée, telle que d'autres lecteurs la lisent (`NET.DL.02`) : ce que la copie garde
-//! ne doit pas y désigner un fichier que notre lecture n'a pas vu. L'emplacement des playlists est
-//! jugé à part ([`super::place`]). Une URI que nous ne lisons pas est refusée quel que soit son nom :
-//! le fichier voisin peut être l'original d'une playlist (`<nom>.orig`), gardé avec le texte du
-//! serveur, que le lecteur suivrait hors de la destination.
+//! Playlist HLS copiée, telle que d'autres lecteurs la lisent (`NET.DL.02`, `COPY.PLAY.01`) :
+//! [`localize`] n'y laisse au serveur aucun nom de fichier ; chaque URI est un nom fabriqué, une
+//! adresse absolue ou [`REFUSED_URI`]. Une URI que nous ne lisons pas est refusée : un autre lecteur la
+//! suivrait hors de la copie.
 //!
 //! `FFmpeg` 6.1, fichiers ouverts relevés sous `strace`, sur une playlist locale :
 //! - il finit une ligne à LF, mais aussi à CR et à NUL, et ne retire pas les blancs de tête : une
 //!   balise ou un commentaire derrière un blanc y est une URI ([`line`]) ;
 //! - dans une liste d'attributs, « \ » protège le caractère suivant (`\"` ne ferme pas la valeur) et
 //!   un blanc finit une valeur sans guillemets : d'autres attributs `URI` apparaissent ([`line`]) ;
-//! - il joint l'URI au dossier sans la décoder ni la réduire, « ? » et « # » compris, et laisse le
-//!   noyau suivre les « .. » : « // » n'y compte pas pour un dossier, `x.ts#/..` en est un
-//!   ([`plain`]) ;
-//! - il ne lit que 4095 octets d'une ligne : `URI="v.m3u8.orig~"` peut y perdre son « ~ » ([`line`]) ;
+//! - il ne lit que 4095 octets d'une ligne ([`line`]) ;
 //! - il ouvre un fichier à travers un protocole imbriqué (`crypto:/…`, [`stays_remote`]).
-//!
-//! [`localize`] (M8g, `COPY.PLAY.01`) ne laisse au serveur aucun nom de fichier : chaque URI de la
-//! playlist réécrite est un nom fabriqué, une adresse absolue ou [`REFUSED_URI`].
 
 use super::names::LocalName;
 use super::{
     BudgetCause, CopyError, MAX_CONFINE_PASSES, MAX_URI_BYTES, REFUSED_URI, Ticker, cancelled,
-    map_uris, over, percent_decode, refused_url, reserved, web,
+    map_uris, over, refused_url, web,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -113,39 +106,6 @@ const LOCAL_SCHEMES: &[&str] = &[
 /// Octets d'une ligne que lit `FFmpeg` (`MAX_URL_SIZE`, NUL final compris) ; la suite est perdue.
 const LINE_BYTES: usize = 4095;
 
-/// Vrai si l'URI relative `v` désigne le même fichier pour tout lecteur, qu'il la décode ou non,
-/// qu'il la coupe ou non à « ? » et « # », qu'il réduise « .. » sur le texte ou par le noyau, et si
-/// ce fichier n'a pas un nom que la copie se réserve ([`reserved`]).
-pub(super) fn plain(v: &str) -> bool {
-    let path = v.split(['?', '#']).next().unwrap_or_default();
-    // `{$x}` : variable d'`EXT-X-DEFINE`, dont la valeur n'est pas contrôlée.
-    if v.contains(['\\', '\0']) || v.contains("{$") || v[path.len()..].contains('/') || reserved(v)
-    {
-        return false;
-    }
-    let mut segs = path.split('/').peekable();
-    // Un 1er segment à « : » se lirait comme un schéma.
-    if segs.peek().is_some_and(|s| s.contains(':')) {
-        return false;
-    }
-    while let Some(s) = segs.next() {
-        if s.is_empty() && segs.peek().is_some() {
-            return false;
-        }
-        let Some(d) = percent_decode(s) else {
-            return false;
-        };
-        if d.contains(['/', '\\'])
-            || d.chars().any(char::is_control)
-            || (d != s && matches!(&*d, "." | ".."))
-            || reserved(&d)
-        {
-            return false;
-        }
-    }
-    true
-}
-
 /// Sort d'une adresse absolue qui reste distante.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Remote {
@@ -174,24 +134,24 @@ pub(super) fn stays_remote(v: &str) -> Remote {
 }
 
 /// Sort d'une ressource citée par une playlist copiée.
-#[cfg_attr(not(test), expect(dead_code))] // employé avec le nouveau plan de copie
 #[derive(Debug, Clone)]
 pub(super) enum Fate {
     /// Rangée sous ce nom, reçue ou non.
     Local(LocalName),
     /// Laissée en ligne (variante non choisie).
     Remote,
+    #[cfg_attr(not(test), expect(dead_code))] // les essais tirent tous les sorts
     Refused,
 }
 
 /// Playlist réécrite par [`localize`]. Sans `Debug` : les adresses peuvent porter des identifiants.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) struct Localized {
     pub text: String,
     /// Adresses toujours en ligne (clés, données de session, pilotage, intercalaires), chacune une
     /// fois, fragment à part, dans l'ordre du texte.
     pub kept: Vec<Url>,
     /// De même, celles des ressources au sort [`Fate::Remote`] : une adresse peut être des deux.
+    #[cfg_attr(not(test), expect(dead_code))] // la table ne cite pas ce qui n'est pas choisi
     pub unchosen: Vec<Url>,
     /// Une entrée par URI ou ligne remplacée par [`REFUSED_URI`].
     pub refused: Vec<Url>,
@@ -208,7 +168,6 @@ pub(super) struct Localized {
 /// une ligne qu'un autre lecteur lirait autrement est refusée ([`line`]). Chaque passage, deux au
 /// moins, est décompté de `room` ; au-delà, ou après [`MAX_CONFINE_PASSES`] relectures,
 /// `ManifestBudget`.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) fn localize(
     text: &str,
     base: &Url,

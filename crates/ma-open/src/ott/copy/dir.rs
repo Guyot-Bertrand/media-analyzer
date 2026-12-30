@@ -567,6 +567,28 @@ impl CopyDir {
         unlinkat(&*at, name, AtFlags::empty()).map_err(|e| self.why(&at, name, rel, e))
     }
 
+    /// Retire ce que l'application a mis dans une copie qu'elle vient de créer et qui échoue avant sa
+    /// table : les fichiers `made`, `origine/`, le verrou, puis le dossier. Ce qu'un autre programme y
+    /// a posé reste, et le dossier avec : seul un dossier vide est supprimé.
+    pub fn discard(&self, made: &[LocalName]) {
+        for n in made {
+            let _ = self.remove(n);
+        }
+        let _ = unlinkat(&*self.root, "origine", AtFlags::REMOVEDIR);
+        for name in [TABLE, LOCK] {
+            if let Ok(Some(FileType::RegularFile)) = kind_of(&self.root, name) {
+                let _ = unlinkat(&*self.root, name, AtFlags::empty());
+            }
+        }
+        let cwd = rustix::fs::CWD;
+        let here = statat(cwd, &self.shown, AtFlags::SYMLINK_NOFOLLOW);
+        if let (Ok(here), Ok(held)) = (here, fstat(&self.root))
+            && identity(&here) == identity(&held)
+        {
+            let _ = unlinkat(cwd, &self.shown, AtFlags::REMOVEDIR);
+        }
+    }
+
     /// Noms présents, triés, `max` au plus : « v1/x.ts », et tels quels les liens, les dossiers que
     /// la copie ne fabrique pas et tout ce qui n'est pas un fichier, sans y descendre. La table, le
     /// verrou et les fichiers partiels de l'application n'y sont pas.

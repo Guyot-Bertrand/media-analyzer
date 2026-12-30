@@ -286,12 +286,10 @@ fn from_bytes(
         variant_audio: vec![None; nv],
         texts: HashMap::from([("master".to_owned(), text)]),
         local_copy: None,
-        originals: HashMap::new(),
-        copy_root: None,
         copy: None,
         first_absent: false,
     };
-    attach_local_copy(&mut manifest, loc, copy, cancel)?;
+    attach_local_copy(&mut manifest, copy);
     if auto_variant(&manifest).is_some()
         && let Some(m) = &manifest.dash
         && let Some(&first) = m.variant_reps.first()
