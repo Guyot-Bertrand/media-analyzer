@@ -211,7 +211,8 @@ fn link_planted_between_check_and_write() {
             );
             assert_eq!(at.state(), before);
 
-            // Posé dans `commit`, une fois le dossier jugé et ouvert : le fichier reste avec lui.
+            // Posé dans `commit`, une fois le dossier jugé et ouvert : le fichier, posé
+            // dans le vrai dossier, en est retiré.
             let at = Place::new(how);
             let before = at.state();
             let (copy, witness) = (at.copy(), at.witness());
@@ -222,7 +223,7 @@ fn link_planted_between_check_and_write() {
                 &at.copy().join("v1"),
             );
             assert_eq!(at.state(), before);
-            assert_eq!(fs::read_to_string(at.copy().join("v9/x.ts")).unwrap(), "b");
+            assert_eq!(fs::read_dir(at.copy().join("v9")).unwrap().count(), 0);
 
             // De même, le dossier remplacé par un autre dossier : le fichier n'est pas sous son nom.
             let at = Place::new(how);
@@ -233,6 +234,7 @@ fn link_planted_between_check_and_write() {
             });
             let p = part(&d, "b");
             assert_absent(d.commit(p, &name("v1/x.ts"), replace));
+            assert_eq!(fs::read_dir(at.copy().join("v9")).unwrap().count(), 0);
 
             // À la place du fichier final.
             let at = Place::new(how);
@@ -245,8 +247,8 @@ fn link_planted_between_check_and_write() {
             assert_eq!(at.state(), before);
         }
 
-        // Posé à la place du fichier final après le contrôle : jamais suivi. Sans `replace`, refusé ;
-        // avec, le lien lui-même est remplacé.
+        // Posé à la place du fichier final après le contrôle, où rien n'était : refusé, avec ou sans
+        // `replace`.
         let at = Place::new(how);
         let before = at.state();
         let (target, outside) = (at.copy().join("x.ts"), at.witness().join("x.ts"));
@@ -255,13 +257,79 @@ fn link_planted_between_check_and_write() {
             move || swap_file(&target, &outside)
         };
         let d = at.open().hooked(hook);
-        assert_link(d.commit(part(&d, "b"), &name("x.ts"), false), &target);
-        assert_eq!(at.state(), before);
-        fs::remove_file(&target).unwrap();
+        for replace in [false, true] {
+            assert_link(d.commit(part(&d, "b"), &name("x.ts"), replace), &target);
+            assert!(target.is_symlink());
+            assert_eq!(at.state(), before);
+            fs::remove_file(&target).unwrap();
+        }
+        // À la place d'un fichier à remplacer : le lien lui-même est remplacé, jamais suivi.
+        fs::write(&target, "a").unwrap();
         d.commit(part(&d, "b"), &name("x.ts"), true).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "b");
         assert!(!target.is_symlink());
         assert_eq!(at.state(), before);
+    }
+}
+
+/// Fichier remplacé par celui d'un autre programme aussitôt posé : la copie ne le dit pas fait.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn file_replaced_once_placed_is_not_ours() {
+    for how in BOTH {
+        let at = Place::new(how);
+        let target = at.copy().join("x.ts");
+        let mut d = at.open();
+        d.placed_hook = Some({
+            let target = target.clone();
+            Box::new(move || {
+                let other = target.with_file_name("autre");
+                fs::write(&other, "autre").unwrap();
+                fs::rename(&other, &target).unwrap();
+            })
+        });
+        for replace in [false, true] {
+            let _ = fs::remove_file(&target);
+            let done = d.commit(part(&d, "a"), &name("x.ts"), replace);
+            assert_occupied(done, &target, false);
+            assert_eq!(fs::read_to_string(&target).unwrap(), "autre");
+        }
+    }
+}
+
+/// Montage dans le dossier ouvert : `/proc` sous la racine du système, lue seulement.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn a_mount_is_refused_and_named() {
+    let dev = |p: &str| fs::metadata(p).map(|m| m.dev()).ok();
+    if !Path::new("/proc/version").is_file() || dev("/proc") == dev("/") {
+        eprintln!("aucun montage /proc ici : essai sauté");
+        return;
+    }
+    for how in BOTH {
+        let d = CopyDir::open(Path::new("/")).unwrap().with(how);
+        match d.read(&name("proc/version")) {
+            Err(DirError::Mount { path }) => assert_eq!(path, Path::new("/proc")),
+            Err(e) => panic!("{e:?}"),
+            Ok(_) => panic!("montage traversé"),
+        }
+    }
+}
+
+/// Une liste dit un montage par son nom et passe un dossier disparu, sans échouer.
+#[test]
+fn a_list_survives_a_mount_and_a_vanished_folder() {
+    let dev = |p: &str| fs::metadata(p).map(|m| m.dev()).ok();
+    for how in BOTH {
+        let d = CopyDir::open(Path::new("/")).unwrap().with(how);
+        let mut found = Vec::new();
+        d.list_folder("v7-disparu".to_owned(), 10, &mut found)
+            .unwrap();
+        assert_eq!(found, [] as [String; 0]);
+        if dev("/proc").is_some() && dev("/proc") != dev("/") {
+            d.list_folder("proc".to_owned(), 10, &mut found).unwrap();
+            assert_eq!(found, ["proc"]);
+        }
     }
 }
 
@@ -375,6 +443,15 @@ fn a_link_inside_the_copy_is_refused_and_not_said_outside() {
     }
 }
 
+/// Lève son drapeau à sa destruction.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 #[covers("COPY.SAFE.01")]
 #[test]
 fn racing_links_never_escape() {
@@ -396,14 +473,24 @@ fn racing_links_never_escape() {
                     swaps.fetch_add(1, Ordering::Relaxed);
                 }
             });
+            // Même si une vérification échoue, l'autre fil s'arrête.
+            let _stop = Stop(&done);
+            let (mut placed, mut refused) = (0, 0);
             for i in 0..ROUNDS {
                 let n = name(&format!("v1/seg-{i:05}.ts"));
-                // Refusé ou écrit dans le vrai dossier, selon l'instant.
-                let _ = d.commit(part(&d, "a"), &n, i % 2 == 0);
+                match d.commit(part(&d, "a"), &n, i % 2 == 0) {
+                    Ok(()) => placed += 1,
+                    Err(DirError::Link { .. } | DirError::Io(_)) => refused += 1,
+                    Err(e) => panic!("{e:?}"),
+                }
+                // Refusé ou fait dans le vrai dossier, selon l'instant.
                 let _ = d.read(&n);
                 let _ = d.remove(&n);
             }
-            done.store(true, Ordering::Relaxed);
+            assert!(
+                placed > 0 && refused > 0,
+                "{placed} placés, {refused} refusés"
+            );
         });
         assert_eq!(at.state(), before);
     }
@@ -466,12 +553,12 @@ fn file_created_after_the_check_survives_commit() {
             };
             let mut d = at.open().hooked(hook);
             d.naming = naming;
-            assert_occupied(
-                d.commit(part(&d, "a"), &name("x.ts"), false),
-                &target,
-                false,
-            );
-            assert_eq!(fs::read_to_string(&target).unwrap(), "autre");
+            for replace in [false, true] {
+                let done = d.commit(part(&d, "a"), &name("x.ts"), replace);
+                assert_occupied(done, &target, false);
+                assert_eq!(fs::read_to_string(&target).unwrap(), "autre");
+                fs::remove_file(&target).unwrap();
+            }
         }
     }
 }
@@ -549,6 +636,52 @@ fn name_taken_gets_a_number() {
     assert!(!dest.join("nulle-part").exists());
 
     assert_absent(CopyDir::create(&dest.join("absent"), &wanted));
+}
+
+/// La première table ne remplace pas un fichier apparu depuis le contrôle.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn first_table_never_overwrites() {
+    for how in BOTH {
+        let at = Place::new(how);
+        let table = at.copy().join(TABLE);
+        let hook = {
+            let table = table.clone();
+            move || fs::write(&table, "autre").unwrap()
+        };
+        let d = at.open().hooked(hook);
+        assert_occupied(d.commit_table(part(&d, "a")), &table, false);
+        assert_eq!(fs::read_to_string(&table).unwrap(), "autre");
+    }
+}
+
+/// Dossier remplacé juste après sa création par celui d'un autre, qui n'est pas vide.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn a_new_folder_must_be_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wanted = CopyName::parse("exemple.invalid-2026-12-30").unwrap();
+    let base = tmp.path().join(wanted.as_str());
+    let r = CopyDir::create_then(tmp.path(), &wanted, |made| {
+        fs::write(made.join("autre"), "").unwrap();
+    });
+    assert_occupied(r, &base, true);
+    assert!(base.join("autre").is_file());
+}
+
+/// Dossier créé mais impossible à ouvrir : rien n'est laissé. (Root l'ouvre quand même.)
+#[test]
+fn an_unusable_new_folder_is_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wanted = CopyName::parse("exemple.invalid-2026-12-30").unwrap();
+    let closed = |made: &Path| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        fs::set_permissions(made, mode).unwrap();
+    };
+    if let Err(e) = CopyDir::create_then(tmp.path(), &wanted, closed) {
+        assert!(matches!(e, DirError::Io(_)), "{e:?}");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 }
 
 #[test]

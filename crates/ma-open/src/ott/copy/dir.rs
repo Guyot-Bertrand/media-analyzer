@@ -5,7 +5,9 @@
 //! Deux moyens ([`Confinement`]) : `openat2` du noyau, ou, là où il manque, `openat` sans suivre de
 //! lien, un étage à la fois (un [`LocalName`] en a deux au plus). Limites : le repli ne voit pas un
 //! montage du même système de fichiers, ni celui d'un fichier seul ; aucun des deux ne distingue un
-//! lien dur ; un sous-dossier déplacé pendant une écriture la reçoit là où il est.
+//! lien dur. Un sous-dossier déplacé pendant une écriture la reçoit là où il est ; le fichier en est
+//! retiré et l'opération échoue. Remplacer un fichier vu au contrôle remplace ce qui en tient la place à
+//! l'instant du renommage : le noyau n'offre pas de remplacement conditionnel ([`CopyDir::commit`]).
 
 use std::fs::{File, TryLockError};
 use std::io;
@@ -15,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustix::fs::{
-    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fstat, linkat, mkdirat,
-    openat, openat2, renameat, renameat_with, statat, unlinkat,
+    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, StatxAttributes, StatxFlags,
+    fstat, linkat, mkdirat, openat, openat2, renameat, renameat_with, statat, statx, unlinkat,
 };
 use rustix::io::{Errno, retry_on_intr};
 
@@ -59,6 +61,8 @@ pub enum DirError {
     Link { path: PathBuf, outside: bool },
     /// `path` est déjà pris, ou n'est pas un fichier ordinaire ; `folder` : c'est un dossier.
     Occupied { path: PathBuf, folder: bool },
+    /// `path` est sur un autre système de fichiers : un montage posé dans la copie.
+    Mount { path: PathBuf },
     /// La copie `path` est en cours d'écriture par une autre instance.
     Busy { path: PathBuf },
     /// Toute autre erreur, dont un fichier absent (`NotFound`).
@@ -88,6 +92,9 @@ pub struct CopyDir {
     /// Appelé entre le contrôle d'un emplacement et son usage.
     #[cfg(test)]
     hook: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Appelé entre le renommage de [`CopyDir::commit`] et la relecture du nom.
+    #[cfg(test)]
+    placed_hook: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Verrou d'une copie, rendu à sa destruction.
@@ -206,8 +213,18 @@ impl CopyDir {
     ///
     /// # Errors
     /// `Io` : `dest` absent ou protégé, ou aucun nom libre ; `Link` : le dossier créé a été remplacé
-    /// aussitôt par un lien.
+    /// aussitôt par un lien ; `Occupied` : par un dossier qui n'est pas vide.
     pub fn create(dest: &Path, wanted: &CopyName) -> Result<(CopyDir, CopyName), DirError> {
+        CopyDir::create_then(dest, wanted, |_| {})
+    }
+
+    /// [`CopyDir::create`] ; `made` est appelé entre la création du dossier et son ouverture, où les
+    /// essais le remplacent.
+    fn create_then(
+        dest: &Path,
+        wanted: &CopyName,
+        made: impl Fn(&Path),
+    ) -> Result<(CopyDir, CopyName), DirError> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let parent = retry_on_intr(|| rustix::fs::open(dest, flags, Mode::empty()))?;
         for n in 1..=MAX_NUMBERED {
@@ -218,8 +235,24 @@ impl CopyDir {
             };
             match mkdirat(&parent, name.as_str(), Mode::from_raw_mode(0o777)) {
                 Ok(()) => {
-                    let dir =
-                        CopyDir::enter_root(&parent, name.as_str(), dest.join(name.as_str()))?;
+                    let shown = dest.join(name.as_str());
+                    made(&shown);
+                    let dir = CopyDir::enter_root(&parent, name.as_str(), shown.clone())
+                        .inspect_err(|_| {
+                            // Ne retire qu'un dossier vide, jamais un lien ni ce qu'un autre a mis là.
+                            let _ = unlinkat(&parent, name.as_str(), AtFlags::REMOVEDIR);
+                        })?;
+                    let mut empty = true;
+                    list(&dir.root, |_, _| {
+                        empty = false;
+                        false
+                    })?;
+                    if !empty {
+                        return Err(DirError::Occupied {
+                            path: shown,
+                            folder: true,
+                        });
+                    }
                     return Ok((dir, name));
                 }
                 Err(Errno::EXIST) => {}
@@ -278,6 +311,8 @@ impl CopyDir {
             naming: Naming::Exclusive,
             #[cfg(test)]
             hook: None,
+            #[cfg(test)]
+            placed_hook: None,
         })
     }
 
@@ -320,7 +355,7 @@ impl CopyDir {
     /// Ouvre en lecture un fichier ordinaire.
     ///
     /// # Errors
-    /// `Link` ; `Occupied` si ce n'est pas un fichier ordinaire ; `Io`, dont `NotFound`.
+    /// `Link` ; `Occupied` si ce n'est pas un fichier ordinaire ; `Mount` ; `Io`, dont `NotFound`.
     pub fn read(&self, n: &LocalName) -> Result<File, DirError> {
         self.read_at(n.as_str())
     }
@@ -371,15 +406,19 @@ impl CopyDir {
     }
 
     /// Donne à `p` son nom final, en créant son sous-dossier. Sans `replace`, rien n'est jamais
-    /// remplacé ; avec, seul un fichier ordinaire l'est. En cas d'échec, `p` est supprimé.
+    /// remplacé ; avec, seul un fichier ordinaire présent au contrôle l'est. En cas d'échec, `p` est
+    /// supprimé, sauf si son nom désigne désormais autre chose.
+    ///
+    /// Limite de `replace` : si un autre programme échange le fichier présent entre le contrôle et le
+    /// renommage, c'est le sien (fichier, ou lien lui-même, jamais sa cible) qui est remplacé.
     ///
     /// # Errors
-    /// `Link` ou `Occupied`, sur la place voulue, son dossier ou le fichier partiel ; `Io`.
+    /// `Link` ou `Occupied`, sur la place voulue, son dossier ou le fichier partiel ; `Mount` ; `Io`.
     pub fn commit(&self, p: Part, n: &LocalName, replace: bool) -> Result<(), DirError> {
         self.commit_at(p, n.as_str(), replace)
     }
 
-    /// [`CopyDir::commit`] de la table, qui remplace la précédente.
+    /// [`CopyDir::commit`] de la table, qui remplace la précédente, et rien si elle n'existait pas.
     ///
     /// # Errors
     /// Celles de [`CopyDir::commit`].
@@ -395,11 +434,11 @@ impl CopyDir {
             }
         }
         let (at, name) = self.enter(rel)?;
-        match kind_of(&at, name)? {
-            None => {}
-            Some(FileType::RegularFile) if replace => {}
+        let over = match kind_of(&at, name)? {
+            None => false,
+            Some(FileType::RegularFile) if replace => true,
             Some(kind) => return Err(self.taken(rel, kind)),
-        }
+        };
         self.checked();
         // Le nom partiel a pu être remplacé, par un lien surtout : seul notre fichier est placé.
         if !p.named() {
@@ -408,18 +447,32 @@ impl CopyDir {
                 None => Errno::NOENT.into(),
             });
         }
-        let placed = if replace {
+        // Rien au contrôle : rien n'est remplacé, même un fichier créé depuis.
+        let placed = if over {
             renameat(&*p.root, &p.name, &*at, name)
         } else {
             self.name_new(&p, &at, name)
         };
         placed.map_err(|e| self.why(&at, name, rel, e))?;
         p.placed = true;
-        // Le nom, relu depuis la racine, mène bien à un fichier : ni son dossier ni lui n'ont été
-        // remplacés pendant le renommage.
+        #[cfg(test)]
+        if let Some(hook) = &self.placed_hook {
+            hook();
+        }
+        // Sinon, le fichier est dans un dossier déplacé depuis : retiré, s'il y est encore.
+        self.leads_to(rel, &p.file).inspect_err(|_| {
+            if same(&at, name, &p.file) {
+                let _ = unlinkat(&*at, name, AtFlags::empty());
+            }
+        })
+    }
+
+    /// Vérifie que `rel`, relu depuis la racine, mène à `file` : ni son dossier ni lui n'ont été
+    /// remplacés.
+    fn leads_to(&self, rel: &str, file: &File) -> Result<(), DirError> {
         let (at, name) = self.enter(rel)?;
         match kind_of(&at, name)? {
-            Some(FileType::RegularFile) => Ok(()),
+            Some(_) if same(&at, name, file) => Ok(()),
             Some(kind) => Err(self.taken(rel, kind)),
             None => Err(Errno::NOENT.into()),
         }
@@ -437,7 +490,9 @@ impl CopyDir {
             match linkat(&*p.root, &p.name, at, name, AtFlags::empty()) {
                 Ok(()) => {
                     // Le fichier est en place ; un nom partiel resté là sera balayé.
-                    let _ = unlinkat(&*p.root, &p.name, AtFlags::empty());
+                    if p.named() {
+                        let _ = unlinkat(&*p.root, &p.name, AtFlags::empty());
+                    }
                     return Ok(());
                 }
                 Err(
@@ -455,7 +510,7 @@ impl CopyDir {
     /// Supprime un fichier ordinaire.
     ///
     /// # Errors
-    /// `Link` ; `Occupied` si ce n'est pas un fichier ordinaire ; `Io`, dont `NotFound`.
+    /// `Link` ; `Occupied` si ce n'est pas un fichier ordinaire ; `Mount` ; `Io`, dont `NotFound`.
     pub fn remove(&self, n: &LocalName) -> Result<(), DirError> {
         let rel = n.as_str();
         let (at, name) = self.enter(rel)?;
@@ -492,19 +547,34 @@ impl CopyDir {
             if found.len() >= max {
                 break;
             }
-            match self.enter(&format!("{folder}/")) {
-                Ok((at, _)) => list(&at, |name, _| {
-                    found.push(format!("{folder}/{name}"));
-                    found.len() < max
-                })?,
-                // Remplacé depuis la lecture de la racine : dit sous son nom.
-                Err(DirError::Link { .. } | DirError::Occupied { .. }) => found.push(folder),
-                Err(e) => return Err(e),
-            }
+            self.list_folder(folder, max, &mut found)?;
         }
         found.truncate(max);
         found.sort_unstable();
         Ok(found)
+    }
+
+    /// Ajoute à `found` les noms du sous-dossier `folder`, jusqu'à `max` en tout.
+    fn list_folder(
+        &self,
+        folder: String,
+        max: usize,
+        found: &mut Vec<String>,
+    ) -> Result<(), DirError> {
+        match self.enter(&format!("{folder}/")) {
+            Ok((at, _)) => list(&at, |name, _| {
+                found.push(format!("{folder}/{name}"));
+                found.len() < max
+            }),
+            // Monté, ou remplacé depuis la lecture de la racine : dit sous son nom.
+            Err(DirError::Link { .. } | DirError::Occupied { .. } | DirError::Mount { .. }) => {
+                found.push(folder);
+                Ok(())
+            }
+            // Disparu depuis.
+            Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Dossier ouvert où se trouve `rel`, et son nom dans ce dossier.
@@ -516,7 +586,7 @@ impl CopyDir {
             .open_at(&self.root, folder, FOLDER)
             .map_err(|e| self.why(&self.root, folder, folder, e))?;
         if self.how == Confinement::Walk && fstat(&fd)?.st_dev != self.dev {
-            return Err(Errno::XDEV.into());
+            return Err(self.why(&self.root, folder, folder, Errno::XDEV));
         }
         Ok((Arc::new(fd), name))
     }
@@ -563,6 +633,10 @@ impl CopyDir {
     fn why(&self, at: &OwnedFd, name: &str, rel: &str, e: Errno) -> DirError {
         let kind = kind_of(at, name).ok().flatten();
         match (e, kind) {
+            // Le noyau dit de même un montage et un dossier déplacé hors de la copie à l'instant.
+            (Errno::XDEV, _) if self.mounted(at, name) => DirError::Mount {
+                path: self.shown.join(rel),
+            },
             // Vu par le noyau, même s'il n'y est déjà plus.
             (Errno::LOOP, _) => self.taken(rel, FileType::Symlink),
             // « Pas un dossier », et c'en est un : remplacé entre-temps.
@@ -572,6 +646,15 @@ impl CopyDir {
             }
             _ => e.into(),
         }
+    }
+
+    /// Vrai si `name` de `at` est un montage : autre système de fichiers, ou racine d'un montage du
+    /// même (noyau 5.8 ou plus).
+    fn mounted(&self, at: &OwnedFd, name: &str) -> bool {
+        let flags = AtFlags::SYMLINK_NOFOLLOW;
+        statat(at, name, flags).is_ok_and(|s| s.st_dev != self.dev)
+            || statx(at, name, flags, StatxFlags::empty())
+                .is_ok_and(|s| s.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
     }
 
     /// Erreur d'une place `rel` tenue par autre chose.
