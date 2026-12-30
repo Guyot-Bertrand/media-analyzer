@@ -480,8 +480,7 @@ fn read_failure_resumes_as_declared() {
         [first.clone(), second.clone()].concat(),
         &opts(&[first.len() as u64]),
     );
-    // Et, par vidéo, la case du segment perdu : ses images, en nombre inconnu.
-    let want = (published(&whole, VIDEO) + 1, published(&whole, TWO) + 1);
+    let want = (published(&whole, VIDEO), published(&whole, TWO));
     // Un segment perdu de 100 paquets entre les deux. Lectures de 1 Mio : celle qui atteint le
     // segment perdu commence dans la 1re moitié (plus de 1 Mio), dont la fin est quand même
     // indexée (lecture à cheval, Tâche 7) ; puis l'index reprend après le segment perdu.
@@ -666,12 +665,7 @@ fn pes_never_continues_across_a_junction() {
             } else {
                 Discontinuities::new(vec![cut as u64])
             };
-            let mut got = images(&file_across(joined.clone(), disc), VIDEO);
-            if lost {
-                // La case du segment perdu.
-                let case = got.remove(n);
-                assert!(case.0.is_empty() && case.2, "{bump}");
-            }
+            let got = images(&file_across(joined.clone(), disc), VIDEO);
             // L'image privée de son en-tête est la seule qui manque.
             assert_eq!(got.len(), plain.len() - 1, "{bump} {lost}");
             assert!(got[..n - 1] == plain[..n - 1], "{bump} {lost}");
@@ -683,10 +677,10 @@ fn pes_never_continues_across_a_junction() {
         // Segment perdu en cours de lecture : même marque.
         let (f, ..) = index_lossy(first.clone(), second);
         let src = f.source(VIDEO).unwrap();
-        assert_eq!(published(f.index(), VIDEO) as usize, plain.len());
-        for i in 0..plain.len() {
+        assert_eq!(published(f.index(), VIDEO) as usize, plain.len() - 1);
+        for i in 0..plain.len() - 1 {
             let au = src.au_info(i as u32).unwrap().unwrap();
-            assert_eq!(au.damaged, i == n - 1 || i == n, "{bump} {i}");
+            assert_eq!(au.damaged, i == n - 1, "{bump} {i}");
         }
     }
 }
@@ -714,17 +708,13 @@ fn every_image_around_a_lost_segment_is_read_again() {
         bump_cc(&mut second, bump);
         tail.extend(second);
         let (f, _store, lost, _) = index_lossy(first.clone(), tail);
-        let mut got = images(&f, VIDEO);
-        // La case du segment perdu est entre les deux moitiés.
-        let case = got.remove(n);
-        assert!(case.0.is_empty() && case.2, "{rest}");
+        let got = images(&f, VIDEO);
         assert!(got.iter().map(|i| &i.0).eq(plain.iter().map(|i| &i.0)));
         let (src, reader) = (f.source(VIDEO).unwrap(), f.reader());
         let mut map = ma_ts::EsMap::default();
         let mut buf = Vec::new();
         for (i, want) in plain.iter().enumerate() {
-            let au = src.au_info((i + usize::from(i >= n)) as u32);
-            let au = au.unwrap().unwrap();
+            let au = src.au_info(i as u32).unwrap().unwrap();
             f.index()
                 .read_entry(&*reader, VIDEO, &au, &mut buf, &mut map)
                 .unwrap_or_else(|e| panic!("{rest} image {i} : {e:?}"));

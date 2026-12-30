@@ -33,7 +33,7 @@
 | `tr_pcr` | 0 | 1 | 0 | injecteur : un paquet de la vidéo retiré à 14,1 s |
 | `tr_flood` | 0 | 248 | 238 | injecteur : défauts en masse |
 | `tr_flood_5m` | 0 | 5 748 | 5 518 | injecteur : défauts en masse |
-| `hls_ts_faults` | 1 | 1 | 0 | segment 3 absent du dossier ; compteur de la vidéo avancé de 5 au segment 5 |
+| `hls_ts_faults` | 0 | 1 | 0 | segment 3 absent du dossier (sa jonction ne fait pas de case) ; compteur de la vidéo avancé de 5 au segment 5 |
 
 **Chaque message, raison et compte est levé pour de vrai** (`every_message_is_raised`) : dix flux amputés donnent les six messages, les cinq raisons, et les six formes de compte, dont les quatre doutes. La liste attendue vient des valeurs que la base sait relire : une variante nouvelle sans essai fait échouer le test.
 

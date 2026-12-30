@@ -4670,7 +4670,7 @@ impl<'o> Indexer<'o> {
             }
         }
         for track in self.tracks.iter_mut().flatten() {
-            track.gate.clock_break(offset);
+            track.gate.clock_break(offset, lost);
             if lost {
                 track.gate.stream_loss(offset, packet);
             }
@@ -4902,7 +4902,7 @@ impl<'o> Indexer<'o> {
                         .and_then(|i| self.tracks.get_mut(i))
                         .and_then(Option::as_mut)
                     {
-                        track.gate.clock_break(p.offset);
+                        track.gate.clock_break(p.offset, false);
                         track.pass(Item::Discontinuity(p.offset), sink);
                     }
                 }

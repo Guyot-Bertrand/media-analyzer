@@ -3,6 +3,8 @@
 //! - **Preuve.** Rien n'est ajouté sans une perte du PID vidéo (compteur, `transport_error_indicator`)
 //!   ou du flux entier (synchronisation, segment perdu), dans une image ou juste après elle, **et** un
 //!   écart de DTS que les images reçues ne remplissent pas, ou une rupture d'horloge à cet endroit.
+//! - **Segment absent** d'une ressource segmentée : la ligne du segment dit déjà ce qui manque, et l'écart
+//!   qui passe par lui ne prouve rien d'autre. Aucune entrée à sa jonction.
 //! - **Compte** ([`missing_per`]) : par les DTS, qui suivent l'ordre du flux. L'écart entre les deux images
 //!   datées qui entourent la perte, comparé aux derniers écarts lus, tous ramenés à une image. Dès
 //!   qu'un champ y est, le compte se fait en champs : une trame en vaut deux.
@@ -567,7 +569,8 @@ pub(crate) struct Gate {
     held: usize,
     /// Offsets des ruptures d'horloge et des pertes du flux entier (offset et numéro du 1er paquet reçu
     /// après elles), pas encore dépassés.
-    breaks: VecDeque<u64>,
+    /// `true` : la rupture suit un segment absent.
+    breaks: VecDeque<(u64, bool)>,
     losses: VecDeque<(u64, u64)>,
     /// Offsets des limites reconstituées pas encore dépassées.
     soft: VecDeque<u64>,
@@ -653,12 +656,12 @@ impl Gate {
         });
     }
 
-    /// Rupture d'horloge au paquet d'offset `at`.
-    pub(crate) fn clock_break(&mut self, at: u64) {
+    /// Rupture d'horloge au paquet d'offset `at` ; `absent` : un segment entier manque devant lui.
+    pub(crate) fn clock_break(&mut self, at: u64, absent: bool) {
         if self.breaks.len() == MAX_MARKS {
             self.breaks.pop_back();
         }
-        self.breaks.push_back(at);
+        self.breaks.push_back((at, absent));
     }
 
     /// Le flux entier a perdu des octets devant le paquet `packet`, d'offset `at`.
@@ -792,10 +795,10 @@ impl Gate {
                 if let Some(h) = au.hole.as_mut().filter(|_| au.start_lost.is_some()) {
                     h.soft = self.soft.iter().any(|&s| s > start && s <= h.offset);
                 }
-                let broken = self.breaks.front().is_some_and(|&b| b <= start);
+                let broken = self.breaks.front().is_some_and(|b| b.0 <= start);
                 self.cadence.see(au, broken);
                 if au.pts.is_some() {
-                    while self.breaks.front().is_some_and(|&b| b <= start) {
+                    while self.breaks.front().is_some_and(|b| b.0 <= start) {
                         self.breaks.pop_front();
                     }
                 }
@@ -830,7 +833,12 @@ impl Gate {
 
     /// Une rupture d'horloge entre les paquets `from` (exclu) et `to`.
     fn broken(&self, from: u64, to: u64) -> bool {
-        self.breaks.iter().any(|&b| b > from && b <= to)
+        self.breaks.iter().any(|b| b.0 > from && b.0 <= to)
+    }
+
+    /// Un segment absent entre les paquets `from` (exclu) et `to`.
+    fn absent(&self, from: u64, to: u64) -> bool {
+        self.breaks.iter().any(|b| b.1 && b.0 > from && b.0 <= to)
     }
 
     /// Perte du flux entier dans l'AU `au` ou entre elle et `next`.
@@ -966,6 +974,9 @@ impl Gate {
             return Verdict::Wait;
         };
         let mates = self.mates((a, next), units[0] == 1, &span, &steps);
+        if self.absent(from.start, to.start) {
+            return nothing(until, mates, true);
+        }
         let mut count = span.missing(&steps, mates.count());
         if by_field {
             count = count.of_fields();

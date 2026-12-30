@@ -125,11 +125,11 @@ const CUTS: [Cut; 6] = [
         entries: &[],
         harmed: (5748, 5518),
     },
-    // Segment 3 de la variante 0 absent du dossier (`[[file.hls_fault]]`, « removed ») : une case, à la jonction ;
+    // Segment 3 de la variante 0 absent du dossier (`[[file.hls_fault]]`, « removed ») : aucune case ;
     // compteur de la vidéo avancé de 5 au segment 5 : l'image d'avant est abîmée.
     Cut {
         name: "hls_ts_faults",
-        entries: &[150],
+        entries: &[],
         harmed: (1, 0),
     },
 ];

@@ -932,33 +932,58 @@ fn clock_break_gives_one_case() {
     }
 }
 
-/// Segment perdu, annoncé hors bande : une case, quel que soit le nombre d'images du segment. Une
-/// discontinuité déclarée sans perte n'en fait pas.
-#[covers("LOST.PIC.03")]
+/// Jonction d'un segment absent, déclaré tel ou perdu à la lecture : la ligne du segment dit déjà ce qui
+/// manque, donc ni case ni message, comme à une discontinuité seulement déclarée.
+#[covers("LOST.PIC.03", "SEG.MISSING.01")]
 #[test]
-fn lost_segment_gives_one_case() {
+fn absent_segment_adds_nothing() {
     let ts = load("h264_720p_nob");
     let map = picture_map(&ts, VIDEO_PID);
     let starts: Vec<usize> = (1..map.len()).filter(|&i| map[i].kind == 'I').collect();
     let (a, b) = (starts[0], starts[1]);
     let at = |k: usize| map[k].packets[0] as usize * 188;
-    let cut = [&ts[..at(a)], &ts[at(b)..]].concat();
-    for lost_segment in [true, false] {
-        let junction = at(a) as u64;
-        let away: &[u64] = if lost_segment { &[junction] } else { &[] };
-        let opts = IndexOptions {
-            discontinuities: ma_core::Discontinuities::with_lost(vec![junction], away),
-            ..IndexOptions::default()
-        };
-        let (got, sink) = indexed_with(cut.clone(), &opts);
-        if lost_segment {
-            let count = LostCount::Unknown(CountDoubt::ClockBreak);
-            assert_one_case(&got, &sink, a - 1, count, "segment perdu");
-            clock_break(&sink);
-            assert!(!got[a - 1].au.damaged, "l'image d'avant est entière");
-        } else {
-            assert_eq!(got.len(), map.len() - (b - a));
-            assert!(lost(&got).is_empty() && missing_reports(&sink).is_empty());
+    let left = map.len() - (b - a);
+    // Même horloge de part et d'autre, ou nouvelle horloge annoncée par le PCR.
+    for announced in [false, true] {
+        let mut second = moved(&ts[at(b)..], if announced { 5 * 90_000 } else { 0 }, 3);
+        if announced {
+            let pcr = first_pcr(&second);
+            second[pcr + 5] |= 0x80;
+        }
+        for away in [true, false] {
+            let index = |first: &[u8]| {
+                let junction = [first.len() as u64];
+                let absent: &[u64] = if away { &junction } else { &[] };
+                let opts = IndexOptions {
+                    discontinuities: ma_core::Discontinuities::with_lost(junction.to_vec(), absent),
+                    ..IndexOptions::default()
+                };
+                indexed_with([first, &second].concat(), &opts)
+            };
+            let what = format!("absent : {away}, horloge annoncée : {announced}");
+            let first = &ts[..at(a)];
+            let (got, sink) = index(first);
+            assert_eq!(got.len(), left, "{what}");
+            assert!(lost(&got).is_empty(), "{what}");
+            assert!(missing_reports(&sink).is_empty(), "{what}");
+            assert!(got.iter().all(|g| !g.au.damaged), "{what}");
+            if !away {
+                continue;
+            }
+            // Perte dans la dernière image d'avant : elle est abîmée, et l'écart qui passe par le segment
+            // absent ne prouve pas qu'une autre manque.
+            let last = &map[a - 1].packets;
+            let (got, sink) = index(&amputated(first, &last[last.len() / 2..][..1]));
+            assert_eq!(got.len(), left, "{what}");
+            assert!(lost(&got).is_empty(), "{what}");
+            assert!(missing_reports(&sink).is_empty(), "{what}");
+            assert!(got[a - 1].au.damaged, "{what}");
+            // Image perdue dans le segment d'avant : sa case y est.
+            let gone = a - 8;
+            let (got, sink) = index(&amputated(first, &map[gone].packets));
+            assert_eq!(got.len(), left, "{what}");
+            assert_eq!(lost(&got), [gone], "{what}");
+            assert_eq!(missing_reports(&sink).len(), 1, "{what}");
         }
     }
 }
