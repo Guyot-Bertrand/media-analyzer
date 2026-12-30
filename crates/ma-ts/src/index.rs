@@ -64,8 +64,8 @@
 //!   2e entrée, au nombre d'images inconnu. Raison
 //!   [`LostWhy::BeforePmt`] si le début de cette image a pu être reçu sans être lu : début de PES vu
 //!   avant la PMT, ou vidéo déclarée en cours de fichier ; [`LostWhy::NearPmt`] si les PCR disent cette PMT
-//!   reçue moins de 0,5 s après le début du fichier, sans perte devant l'image (`StartClock`). Rien après une jonction déclarée, ni pour un PID
-//!   qui revient. Les images reçues avant la PMT ne sont que comptées (`ts-pictures-before-pmt`).
+//!   reçue moins de 0,5 s après le début du fichier, sans perte devant l'image ni changement ou recul de
+//!   l'horloge (`StartClock`). Rien après une jonction déclarée, ni pour un PID qui revient. Les images reçues avant la PMT ne sont que comptées (`ts-pictures-before-pmt`).
 //! - **Segments de PTS** (R14) : un RAP dont le PTS recule de plus d'1 s sous le maximum du
 //!   segment, ou le 1er RAP commencé à partir du paquet d'un `discontinuity_indicator` sur le
 //!   PID de PCR du programme (un RAP de l'ancienne base encore en cours n'en est pas), ouvre un
@@ -4423,14 +4423,23 @@ struct BeforePmt {
 /// ordinaire : décision du porteur, 2026-12-30.
 const NEAR_PMT: u128 = 27_000_000 / 2;
 
+/// Horloge suivie depuis le début du fichier.
+#[derive(Clone, Copy)]
+struct Clock {
+    /// Offset et ticks du 1er PCR.
+    first: (u64, u64),
+    /// Ticks du dernier.
+    last: u64,
+}
+
 /// Temps passé entre le début du fichier et la PMT qui déclare une vidéo, d'après les PCR de son programme :
 /// le 1er du fichier et le 1er reçu après cette PMT, au débit moyen entre les deux.
 #[derive(Default)]
 struct StartClock {
     /// Offset du 1er paquet.
     start: Option<u64>,
-    /// 1er PCR de chaque PID (offset, ticks) ; `None` : l'horloge a sauté depuis.
-    first: BTreeMap<u16, Option<(u64, u64)>>,
+    /// Horloge de chaque PID ; `None` : elle a changé de base ou reculé depuis le début.
+    clocks: BTreeMap<u16, Option<Clock>>,
     /// Vidéos dont la PMT n'est pas encore datée : leur PID, celui de leur PCR, l'offset de la PMT.
     waiting: Vec<(u16, u16, u64)>,
 }
@@ -4443,16 +4452,31 @@ impl StartClock {
         if !counting && self.waiting.is_empty() {
             return Vec::new();
         }
-        let Some((af, pcr)) = p.packet.adaptation.and_then(|a| Some((a, a.pcr?))) else {
+        let Some(af) = p.packet.adaptation else {
             return Vec::new();
         };
-        let (pid, at) = (p.packet.header.pid, (p.offset, pcr.ticks() % PCR_WRAP));
-        let known = self.first.contains_key(&pid);
-        let first = self.first.entry(pid).or_insert(Some(at));
-        if known && af.discontinuity {
-            *first = None;
+        let pid = p.packet.header.pid;
+        let known = self.clocks.contains_key(&pid);
+        // Annoncée par ce PCR (sauf le 1er, qui n'a rien avant lui) ou par un paquet qui n'en porte pas.
+        if af.discontinuity && (known || af.pcr.is_none()) {
+            self.clocks.insert(pid, None);
         }
-        let first = *first;
+        let Some(pcr) = af.pcr else {
+            return Vec::new();
+        };
+        let at = (p.offset, pcr.ticks() % PCR_WRAP);
+        let clock = self.clocks.entry(pid).or_insert(Some(Clock {
+            first: at,
+            last: at.1,
+        }));
+        // Recul non déclaré. Un saut en avant allonge le délai : il ne peut pas faire dire « aussitôt ».
+        if clock.is_some_and(|c| (at.1 + PCR_WRAP - c.last) % PCR_WRAP > PCR_WRAP / 2) {
+            *clock = None;
+        }
+        let first = clock.as_mut().map(|c| {
+            c.last = at.1;
+            c.first
+        });
         let mut out = Vec::new();
         self.waiting.retain(|&(video, clock, pmt)| {
             // Un seul PCR ne dit pas de débit : attendre le suivant.
@@ -4495,8 +4519,8 @@ impl StartClock {
 
     /// Jonction déclarée : aucun PCR d'après ne dit plus rien du début. Rend les vidéos qui attendaient.
     fn junction(&mut self) -> Vec<u16> {
-        for first in self.first.values_mut() {
-            *first = None;
+        for clock in self.clocks.values_mut() {
+            *clock = None;
         }
         self.waiting.drain(..).map(|w| w.0).collect()
     }

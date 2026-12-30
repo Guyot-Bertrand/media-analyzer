@@ -2041,6 +2041,21 @@ fn a_near_pmt_needs_a_clock_and_no_loss() {
     // Paquets de la vidéo entiers retirés dans une image d'avant.
     let lost = drop_packets(&near, &map[2].packets[1..3]);
     assert_eq!(why(lost), LostWhy::BeforePmt);
+    // PCR d'avant la PMT, le 1er excepté.
+    let is_pcr = |q: &[u8]| q[3] & 0x20 != 0 && q[4] > 0 && q[5] & 0x10 != 0;
+    let pcrs: Vec<usize> = (0..near.len() / 188)
+        .filter(|n| is_pcr(&near[n * 188..][..188]) && *n < p[0] as usize)
+        .collect();
+    assert!(pcrs.len() >= 3, "{pcrs:?}");
+    let at = pcrs[1] * 188;
+    // Nouvelle base de temps, annoncée par un paquet sans PCR.
+    let mut told = near.clone();
+    told[at + 5] = told[at + 5] & !0x10 | 0x80;
+    assert_eq!(why(told), LostWhy::BeforePmt);
+    // Horloge qui recule sans le dire : ce PCR est une demi-heure en avance (base sur 33 bits).
+    let mut back = near.clone();
+    back[at + 6] = back[at + 6].wrapping_add(10);
+    assert_eq!(why(back), LostWhy::BeforePmt);
     // PCR retirés : `PCR_flag` à 0.
     let mut mute = near;
     for q in mute.as_chunks_mut::<188>().0 {
