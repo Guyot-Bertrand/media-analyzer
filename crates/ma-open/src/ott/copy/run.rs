@@ -6,10 +6,15 @@
 //! ouvrir n'existe donc que si tout ce qu'il cite a été traité, et une copie arrêtée se reconnaît à sa
 //! table. Arrêtée avant sa table, une copie neuve ne laisse rien ; après, sa table note les fichiers
 //! étrangers vus à ses places ([`Shared::note_foreign`]).
+//!
+//! **Copie à compléter** : la table dit les noms ; le journal (module `journal`) dit quels fichiers
+//! présents sont ceux de la copie. Un fichier qu'il ne prouve pas n'est ni remplacé ni supprimé ; un
+//! segment `copie` de la taille notée est gardé tel quel. Un manifeste au même contenu n'est pas
+//! réécrit : reprendre ne touche pas aux originaux, et n'en ajoute que de nouveaux avant la table.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -19,12 +24,14 @@ use ma_net::HttpClient;
 use url::Url;
 
 use super::dir::{CopyDir, DirError, Part, Placed};
-use super::names::{CopyName, LocalName};
+use super::journal::{Journal, Refusal, Stamp};
+use super::names::{CopyName, LocalName, Media};
+use super::resume::same_manifests;
 use super::table::{Entry, Head, Read, Table, Why, read, write};
 use super::{
-    BudgetCause, CopyError, CopyItem, CopyOutcome, CopyPlan, CopyProgress, MAX_URI_BYTES,
-    MissingList, MissingReason, WATCH, cancelled, fnv1a, head_of, is_manifest, over, place,
-    sweep_orphan_parts, web,
+    BudgetCause, CopyError, CopyItem, CopyOutcome, CopyPlan, CopyProgress, MAX_FOREIGN_LISTED,
+    MAX_URI_BYTES, MissingList, MissingReason, Ticker, WATCH, cancelled, fnv1a, head_of,
+    is_manifest, key, over, place, sweep_orphan_parts, web,
 };
 use crate::ott::MAX_SEGMENT_BYTES;
 use crate::ott::dash::{DashClock, SystemClock};
@@ -43,8 +50,9 @@ const MAX_HEAD_FAILURES: u32 = 3;
 pub enum CopyTarget {
     /// Dossier neuf de ce nom sous la destination, « -2 », « -3 »… s'il est pris.
     New(CopyName),
-    /// Dossier d'une copie du même manifeste, à compléter : seuls les fichiers de sa table peuvent y
-    /// être remplacés.
+    /// Dossier d'une copie de la même adresse, aux mêmes manifestes et au choix compris dans celui du
+    /// plan ([`super::resume::launch`]), à compléter : seuls les fichiers qu'elle a écrits peuvent y être
+    /// remplacés.
     Existing(PathBuf),
 }
 
@@ -62,7 +70,8 @@ pub trait CopyBudget: Sync {
     /// longueur annoncée le dépasse (refusée dès ses en-têtes).
     fn ceiling(&self) -> u64;
 
-    /// Fichier `file` créé par la copie à `part`, encore vide : appelé avant toute écriture.
+    /// Fichier `file` créé par la copie à `part`, encore vide : appelé avant toute écriture ; ou son
+    /// fichier de verrou, qui peut avoir déjà un contenu, qu'elle compte alors.
     /// Toute place mesurée sur le disque peut ainsi écarter les fichiers de la copie, déjà
     /// comptés par elle.
     fn opened(&self, part: &Path, file: &File) {
@@ -109,18 +118,28 @@ enum Present {
     /// Taille différente : à reprendre.
     Stale,
     Stop,
+    /// Plus sur le serveur (404, 410).
+    Gone,
 }
 
-/// Ce qu'une copie à compléter a déjà : ses fichiers, et l'adresse finale de ses ressources. Rien
-/// d'autre du dossier n'est remplacé.
-type Listed = HashMap<LocalName, Option<Url>>;
+/// Ce que dit la table d'une copie à compléter.
+#[derive(Default)]
+struct Old {
+    /// Ressources reçues : taille, adresse demandée et finale.
+    copied: HashMap<LocalName, (u64, Url, Url)>,
+    /// Sous-dossiers de ses fichiers.
+    folders: HashSet<String>,
+}
 
 /// État partagé d'une copie.
 struct Shared<'a> {
     client: &'a HttpClient,
     plan: &'a CopyPlan,
     dir: &'a CopyDir,
-    listed: Listed,
+    old: HashMap<LocalName, (u64, Url, Url)>,
+    journal: Journal,
+    /// Dossier neuf : rien n'y est remplacé.
+    fresh: bool,
     /// Sous-dossiers dont la place est comptée.
     folders: Mutex<HashSet<String>>,
     done: AtomicU32,
@@ -200,12 +219,48 @@ fn misplaced(e: DirError) -> MissingReason {
 }
 
 /// Pourquoi le corps reçu dans `file` n'est pas gardé : un manifeste à la place d'un segment ou
-/// d'un init, ou un corps illisible, donc impossible à juger ; `None` : gardé.
-fn refused_body(file: &File) -> Option<MissingReason> {
-    match head_of(file) {
-        Ok(head) => is_manifest(&head).then_some(MissingReason::NotMedia),
-        Err(_) => Some(MissingReason::Unwritable),
+/// d'un init, un corps illisible, donc impossible à juger, ou une page d'erreur servie à la place de
+/// `old`, le fichier qu'il remplacerait ; `None` : gardé.
+fn refused_body(file: &File, old: Option<&File>) -> Option<MissingReason> {
+    let Ok(head) = head_of(file) else {
+        return Some(MissingReason::Unwritable);
+    };
+    let worse = || {
+        old.and_then(|f| head_of(f).ok())
+            .is_some_and(|old| degraded(&old, &head))
+    };
+    (is_manifest(&head) || worse()).then_some(MissingReason::NotMedia)
+}
+
+/// `new` n'est pas un média là où `old` en était un : type perdu ; ou, l'ancien n'étant pas reconnu
+/// (chiffré), du texte à la place d'octets.
+fn degraded(old: &[u8], new: &[u8]) -> bool {
+    let text = |b: &[u8]| {
+        let control = |c: char| c.is_control() && !c.is_whitespace();
+        // Une tête coupée au milieu d'un caractère reste du texte.
+        let whole = match std::str::from_utf8(b) {
+            Ok(s) => s,
+            Err(e) if e.error_len().is_none() => {
+                std::str::from_utf8(&b[..e.valid_up_to()]).unwrap_or_default()
+            }
+            Err(_) => return false,
+        };
+        !whole.contains(control)
+    };
+    Media::of_head(new).is_none() && (Media::of_head(old).is_some() || (text(new) && !text(old)))
+}
+
+/// Le contenu de `file` est `bytes`.
+fn same_bytes(file: &File, bytes: &[u8]) -> bool {
+    if !file.metadata().is_ok_and(|m| m.len() == bytes.len() as u64) {
+        return false;
     }
+    let mut r = BufReader::with_capacity(64 << 10, file);
+    let mut block = vec![0; 64 << 10];
+    bytes.chunks(block.len()).all(|want| {
+        let got = &mut block[..want.len()];
+        r.read_exact(got).is_ok() && got == want
+    })
 }
 
 /// Fichier partiel dont chaque octet est compté dans le budget avant d'être écrit.
@@ -233,19 +288,22 @@ impl Write for Charged<'_> {
 impl<'a> Shared<'a> {
     fn new(
         (client, dir, plan): (&'a HttpClient, &'a CopyDir, &'a CopyPlan),
-        listed: Listed,
+        (old, journal): (Option<Old>, Journal),
         budget: &'a dyn CopyBudget,
         cancel: &'a AtomicBool,
         progress: &'a (dyn Fn(CopyProgress) + Sync),
     ) -> Shared<'a> {
-        // Dossiers déjà là : leur place n'est pas celle de cette exécution.
-        let folders = listed.keys().filter_map(|n| n.as_str().split_once('/'));
+        let fresh = old.is_none();
+        let old = old.unwrap_or_default();
         Shared {
             client,
             plan,
             dir,
-            folders: Mutex::new(folders.map(|(f, _)| f.to_owned()).collect()),
-            listed,
+            // Dossiers déjà là : leur place n'est pas celle de cette exécution.
+            folders: Mutex::new(old.folders),
+            old: old.copied,
+            journal,
+            fresh,
             done: AtomicU32::new(0),
             bytes: AtomicU64::new(0),
             written: AtomicU64::new(0),
@@ -319,10 +377,46 @@ impl<'a> Shared<'a> {
         Ok(())
     }
 
+    /// Le fichier ouvert `file`, trouvé sous `name`, a été écrit par la copie : elle peut le remplacer
+    /// ou le supprimer.
+    fn proven(&self, name: &LocalName, file: &File) -> bool {
+        Stamp::of(file).is_ok_and(|s| self.journal.holds(name, s))
+    }
+
+    /// Le fichier `file` est le segment `name` de la copie, à garder : écrit par elle, ou de la taille
+    /// que note sa table (copie recopiée sans ses dates).
+    fn ours(&self, name: &LocalName, file: &File, len: u64) -> bool {
+        self.old.get(name).is_some_and(|(n, ..)| *n == len) || self.proven(name, file)
+    }
+
+    /// Donne à `part` le nom `name`, noté d'abord au journal. `replace` : à la place du fichier de la
+    /// copie, jugé de nouveau à l'instant.
+    fn place(&self, part: Part, name: &LocalName, replace: bool) -> Result<Placed, DirError> {
+        if replace {
+            match self.dir.read(name) {
+                Ok(now) if self.proven(name, &now) => {}
+                Ok(_) => return Err(self.taken(name)),
+                Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let more = self.journal.record(name, Stamp::of(part.file())?)?;
+        self.charge(more);
+        self.dir.commit(part, name, replace)
+    }
+
+    /// Un fichier d'un autre programme est à la place `name`.
+    fn taken(&self, name: &LocalName) -> DirError {
+        DirError::Occupied {
+            path: self.dir.shown().join(name.as_str()),
+            folder: false,
+        }
+    }
+
     /// Juge le fichier de `len` octets déjà présent pour `item` d'après la taille qu'annonce le
-    /// serveur (`HEAD`). Une taille que le serveur ne donne pas fait garder le fichier, compté non
-    /// vérifié. Un serveur dont [`MAX_HEAD_FAILURES`] `HEAD` d'affilée échouent n'est plus interrogé :
-    /// muet, il coûterait un délai par fichier.
+    /// serveur (`HEAD`). Une taille que le serveur ne donne pas, ou nulle, fait garder le fichier, compté
+    /// non vérifié. Un serveur dont [`MAX_HEAD_FAILURES`] `HEAD` d'affilée échouent n'est plus
+    /// interrogé : muet, il coûterait un délai par fichier.
     fn present(&self, item: &CopyItem, len: u64) -> Present {
         let origin = item.url.origin();
         let silent = locked(&self.head_failures).get(&origin).copied();
@@ -332,14 +426,15 @@ impl<'a> Shared<'a> {
                     locked(&self.head_failures).remove(&origin);
                     match m.len {
                         Some(n) if n == len => return Present::Keep,
+                        None | Some(0) => {}
                         Some(_) => return Present::Stale,
-                        None => {}
                     }
                 }
                 Err(e) if e.kind == NetErrorKind::Cancelled => return Present::Stop,
                 // Réponse du serveur sur cette ressource : il répond aux `HEAD`.
                 Err(e) if matches!(e.kind, NetErrorKind::Status(404 | 410)) => {
                     locked(&self.head_failures).remove(&origin);
+                    return Present::Gone;
                 }
                 Err(_) => *locked(&self.head_failures).entry(origin).or_default() += 1,
             }
@@ -451,14 +546,40 @@ impl<'a> Shared<'a> {
         }
     }
 
-    /// Écrit le manifeste ou l'original `name`.
-    fn put_page(&self, name: &LocalName, bytes: &[u8]) -> Result<Placed, CopyError> {
+    /// Écrit le manifeste ou l'original `name` ; `None` : il y est déjà, à l'octet près.
+    fn put_page(&self, name: &LocalName, bytes: &[u8]) -> Result<Option<Placed>, CopyError> {
+        let there = !self.fresh && self.page(name, bytes)?;
+        if there {
+            return Ok(None);
+        }
         self.charge_folder(name);
-        let replace = self.listed.contains_key(name);
         let put = self.put(&|w| w.write_all(bytes), &|p| {
-            self.dir.commit(p, name, replace)
+            self.place(p, name, !self.fresh)
         })?;
-        Ok(put.1)
+        Ok(Some(put.1))
+    }
+
+    /// Vrai si le manifeste ou l'original `name` est déjà `bytes` ; faux s'il est à écrire, à une place
+    /// libre ou sur celui de la copie.
+    fn page(&self, name: &LocalName, bytes: &[u8]) -> Result<bool, DirError> {
+        match self.dir.read(name) {
+            Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+            Ok(file) if same_bytes(&file, bytes) => Ok(true),
+            Ok(file) if self.proven(name, &file) => Ok(false),
+            Ok(_) => Err(self.taken(name)),
+        }
+    }
+
+    /// `Occupied` si un fichier que la copie n'a pas écrit est à la place d'un manifeste ou d'un
+    /// original : vu avant d'écrire, la copie d'avant reste entière.
+    fn pages_free(&self) -> Result<(), CopyError> {
+        for page in &self.plan.pages {
+            self.go_on()?;
+            self.page(&page.line.original, &page.received)?;
+            self.page(&page.line.local, page.text.as_bytes())?;
+        }
+        Ok(())
     }
 
     /// Écrit la table ; rend la place qu'elle occupe. `replace` : la copie en a déjà une.
@@ -470,13 +591,14 @@ impl<'a> Shared<'a> {
     }
 
     /// Copie arrêtée après sa table : réécrit celle-ci si un fichier étranger est à une place qu'elle dit
-    /// attendue, ou à celle d'un manifeste ; sans quoi la reprise le remplacerait. `ends`, `pages` : ce
-    /// que cette exécution a écrit. Ni l'annulation ni le budget ne l'empêchent : elle prend la place de
-    /// la table en cours. Un échec la laisse telle quelle.
-    fn note_foreign(&self, head: &Head, ends: &[Fetch], pages: &HashSet<LocalName>) {
+    /// attendue, ou à celle d'un manifeste : rouverte, la copie ne le lira pas comme le sien. `ends` : ce
+    /// que cette exécution a reçu. Ni l'annulation ni le budget ne l'empêchent : elle prend la place de
+    /// la table en cours. Un échec la laisse telle quelle ; le journal protège quand même ce fichier.
+    fn note_foreign(&self, head: &Head, ends: &[Fetch]) {
         let mut table = self.table(head, &[]);
         table.head.done = false;
-        if !set_apart(self, &mut table, ends, pages).unwrap_or(false) {
+        let never = AtomicBool::new(false);
+        if !set_apart(self, &mut table, ends, &never).unwrap_or(false) {
             return;
         }
         let Ok(mut part) = self.dir.part() else {
@@ -498,54 +620,77 @@ impl<'a> Shared<'a> {
         }
     }
 
-    /// Copie d'une ressource ; celle d'une copie précédente est jugée d'abord ([`Shared::present`]).
-    /// Périmée, elle est remplacée une fois le nouveau corps reçu et reconnu ; une copie arrêtée la
-    /// garde. Si la ressource est finalement absente, elle est retirée : la copie ne garde jamais un
-    /// ancien contenu pour une ressource qu'elle dit absente.
+    /// Copie d'une ressource ; le fichier d'une copie précédente est jugé d'abord ([`Shared::present`]).
+    /// Périmé, il est remplacé une fois le nouveau corps reçu et reconnu ; une copie arrêtée, ou un échec
+    /// qui peut n'être que passager, le garde (compté non vérifié). Si le serveur dit que la ressource
+    /// n'existe plus (404, 410), il est retiré : la copie ne garde pas un ancien contenu pour une
+    /// ressource qu'elle dit absente.
     fn fetch(&self, item: &CopyItem) -> Fetch {
-        let old = match self.dir.read(&item.name) {
+        let file = match self.dir.read(&item.name) {
             Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                return self.body(item, false);
+                return self.body(item, None);
             }
             Err(e) => return self.misplaced(e),
-            Ok(file) => file.metadata().map_or(0, |m| m.len()),
+            Ok(file) => file,
         };
-        let Some(last) = self.listed.get(&item.name) else {
-            let path = self.dir.shown().join(item.name.as_str());
-            return Fetch::Missing(MissingReason::Occupied { path });
-        };
-        match self.present(item, old) {
-            Present::Keep => {
-                self.bytes.fetch_add(old, Ordering::SeqCst);
-                return Fetch::Done {
-                    len: old,
-                    last: last.clone().unwrap_or_else(|| item.last.clone()),
-                };
-            }
-            Present::Stop => return Fetch::Stop,
-            Present::Stale => {}
+        let len = file.metadata().map_or(0, |m| m.len());
+        if !self.ours(&item.name, &file, len) {
+            return self.misplaced(self.taken(&item.name));
         }
-        let got = self.body(item, true);
+        let keep = || {
+            self.bytes.fetch_add(len, Ordering::SeqCst);
+            let last = self.old.get(&item.name).map(|(_, _, last)| last);
+            Fetch::Done {
+                len,
+                last: last.unwrap_or(&item.last).clone(),
+            }
+        };
+        match self.present(item, len) {
+            Present::Keep => return keep(),
+            Present::Stop => return Fetch::Stop,
+            // Confirmé par un `GET`, sauf si le fichier n'est pas à retirer.
+            Present::Gone if !self.proven(&item.name, &file) => {
+                self.unverified.fetch_add(1, Ordering::SeqCst);
+                return keep();
+            }
+            Present::Gone | Present::Stale => {}
+        }
+        if !self.proven(&item.name, &file) {
+            return self.misplaced(self.taken(&item.name));
+        }
+        let got = self.body(item, Some(&file));
         match &got {
             // Même taille qu'avant : la taille annoncée était fausse, elle ne prouvait rien.
-            Fetch::Done { len, .. } if *len == old => {
+            Fetch::Done { len: new, .. } if *new == len => {
                 self.unverified.fetch_add(1, Ordering::SeqCst);
             }
             Fetch::Done { .. } => {
                 self.replaced.fetch_add(1, Ordering::SeqCst);
             }
-            Fetch::Missing(_) => {
-                let _ = self.dir.remove(&item.name);
+            Fetch::Missing(MissingReason::Unreachable(NetErrorKind::Status(404 | 410))) => {
+                if self.proven(&item.name, &file) {
+                    self.dir.remove_same(&item.name, &file);
+                }
             }
-            Fetch::Stop => {}
+            // La place n'est plus à la copie.
+            Fetch::Missing(
+                MissingReason::Link { .. }
+                | MissingReason::Mount { .. }
+                | MissingReason::Occupied { .. },
+            )
+            | Fetch::Stop => {}
+            Fetch::Missing(_) => {
+                self.unverified.fetch_add(1, Ordering::SeqCst);
+                return keep();
+            }
         }
         got
     }
 
-    /// Transfert d'une ressource (`replace` : à la place d'un fichier périmé). Le corps est écrit dans
+    /// Transfert d'une ressource (`old` : à la place de ce fichier périmé). Le corps est écrit dans
     /// un fichier partiel à la racine de la copie ; son dossier n'est créé qu'une fois le corps reçu et
     /// reconnu.
-    fn body(&self, item: &CopyItem, replace: bool) -> Fetch {
+    fn body(&self, item: &CopyItem, old: Option<&File>) -> Fetch {
         let mut part = match self.part() {
             Ok(part) => part,
             Err(e) => return self.misplaced(e),
@@ -577,7 +722,10 @@ impl<'a> Shared<'a> {
                 true
             },
         );
-        let refused = got.is_ok().then(|| refused_body(part.file())).flatten();
+        let refused = got
+            .is_ok()
+            .then(|| refused_body(part.file(), old))
+            .flatten();
         // Le fichier reste ouvert, donc verrouillé, jusqu'à son nom final ; supprimé, sa place est
         // rendue.
         let end = match got {
@@ -590,7 +738,7 @@ impl<'a> Shared<'a> {
                     drop(part);
                     self.fatal(self.no_space())
                 }
-                None => match self.dir.commit(part, &item.name, replace) {
+                None => match self.place(part, &item.name, old.is_some()) {
                     Ok(_) => {
                         self.budget.kept(&path);
                         let last = Some(meta.final_url)
@@ -702,7 +850,16 @@ impl<'a> Shared<'a> {
                     last: url.clone(),
                     url,
                 },
-                Some(Fetch::Stop) | None => Entry::Expected { local, url },
+                // Déjà là : la table en cours le garde.
+                Some(Fetch::Stop) | None => match self.old.get(&local) {
+                    Some((len, _, last)) => Entry::Copied {
+                        local,
+                        len: *len,
+                        url,
+                        last: last.clone(),
+                    },
+                    None => Entry::Expected { local, url },
+                },
             }
         });
         let absent = plan.absent.iter().map(|a| Entry::Absent {
@@ -748,39 +905,56 @@ fn taken(dir: &CopyDir, name: &LocalName) -> bool {
     !matches!(dir.read(name), Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// `Occupied` si un fichier que la copie n'a pas écrit est à la place d'un manifeste ou d'un original :
-/// vu avant d'écrire, la table en cours les citerait comme siens.
-fn pages_free(dir: &CopyDir, plan: &CopyPlan, listed: &Listed) -> Result<(), CopyError> {
-    let names = plan.pages.iter().map(|p| &p.line);
-    for name in names.flat_map(|l| [&l.local, &l.original]) {
-        if !listed.contains_key(name) && taken(dir, name) {
-            return Err(CopyError::Occupied {
-                path: dir.shown().join(name.as_str()),
-                folder: false,
-            });
-        }
-    }
-    Ok(())
+/// Forme d'un nom où deux noms qu'un système de fichiers sans casse confond sont égaux.
+fn folded(name: &str) -> String {
+    name.to_uppercase().to_lowercase()
 }
 
-/// Note dans la table en cours les places que tient un fichier étranger : ni cité par la copie d'avant,
-/// ni écrit par cette exécution (`ends`, `pages`). Une ligne « attendu », ou un manifeste sans marque,
-/// dirait à la prochaine reprise que ce fichier est à la copie. Rend vrai s'il y en a.
+/// Note dans la table en cours les places que tient un fichier étranger : une ligne « attendu », ou un
+/// manifeste sans marque, le ferait lire comme celui de la copie. `ends` : issue connue de chaque
+/// ressource. Rend vrai s'il y en a.
 fn set_apart(
     sh: &Shared<'_>,
     table: &mut Table,
     ends: &[Fetch],
-    pages: &HashSet<LocalName>,
-) -> Result<bool, DirError> {
-    let there: HashSet<String> = sh.dir.files(usize::MAX)?.into_iter().collect();
-    let foreign = |n: &LocalName| there.contains(n.as_str()) && !sh.listed.contains_key(n);
+    cancel: &AtomicBool,
+) -> Result<bool, CopyError> {
+    let stop = || cancelled(&sh.plan.origin);
+    let mut ticker = Ticker { n: 0, cancel };
+    let mut there: HashSet<String> = HashSet::new();
+    let mut over = false;
+    sh.dir.visit(&mut |name| {
+        there.insert(folded(&name));
+        over = ticker.tick();
+        !over
+    })?;
+    if over {
+        return Err(stop());
+    }
+    // La liste écarte les places libres ; le système de fichiers décide des autres.
+    let present = |n: &LocalName| {
+        let n = n.as_str();
+        let folder = n.split_once('/').is_some_and(|(f, _)| there.contains(f));
+        there.contains(n) || folder
+    };
     let mut found = false;
     // Les ressources d'abord, dans l'ordre du plan.
     for (i, e) in table.entries.iter_mut().enumerate() {
-        if let Entry::Expected { local, url } = e
-            && !matches!(ends.get(i), Some(Fetch::Done { .. }))
-            && foreign(local)
-        {
+        if ticker.tick() {
+            return Err(stop());
+        }
+        let (Entry::Expected { local, url } | Entry::Copied { local, url, .. }) = e else {
+            continue;
+        };
+        let foreign = match ends.get(i) {
+            Some(Fetch::Done { .. }) => false,
+            Some(Fetch::Missing(reason)) => why(reason) == Why::Place && taken(sh.dir, local),
+            Some(Fetch::Stop) | None => {
+                let known = sh.old.contains_key(local) || sh.journal.names(local);
+                !known && present(local) && taken(sh.dir, local)
+            }
+        };
+        if foreign {
             found = true;
             *e = Entry::Absent {
                 local: local.clone(),
@@ -790,19 +964,22 @@ fn set_apart(
             };
         }
     }
-    for line in sh.plan.pages.iter().map(|p| &p.line) {
-        if foreign(&line.local) && !pages.contains(&line.local) {
+    for page in &sh.plan.pages {
+        if matches!(
+            sh.page(&page.line.local, page.text.as_bytes()),
+            Err(DirError::Occupied { .. } | DirError::Link { .. } | DirError::Mount { .. })
+        ) {
             found = true;
-            let local = line.local.clone();
+            let local = page.line.local.clone();
             table.entries.push(Entry::Foreign { local });
         }
     }
     Ok(found)
 }
 
-/// Fichiers d'une copie à compléter, d'après sa table ; `Occupied` si le dossier n'est pas une copie
-/// du manifeste du plan.
-fn listed(dir: &CopyDir, plan: &CopyPlan) -> Result<Listed, CopyError> {
+/// Ce que dit la table d'une copie à compléter ; `Occupied` si le dossier n'est pas une copie que le
+/// plan complète : autre adresse, autres manifestes, choix plus étroit, ou autres noms.
+fn listed(dir: &CopyDir, plan: &CopyPlan, cancel: &AtomicBool) -> Result<Old, CopyError> {
     let other = || CopyError::Occupied {
         path: dir.shown().to_owned(),
         folder: true,
@@ -812,34 +989,87 @@ fn listed(dir: &CopyDir, plan: &CopyPlan) -> Result<Listed, CopyError> {
         Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(other()),
         Err(e) => return Err(e.into()),
     };
-    let Read::Good(table) = table else {
+    let Read::Good(Table { head, entries }) = table else {
         return Err(other());
     };
-    if table.head.url != plan.origin || table.head.format != plan.format {
+    if !same_manifests(plan, &head) || !plan.choice.covers(&head.choice) {
         return Err(other());
     }
-    let mut out = Listed::new();
-    for m in table.head.manifests {
-        out.insert(m.local, None);
-        out.insert(m.original, None);
+    let mut out = Old::default();
+    let mut folder = |name: &LocalName| {
+        if let Some((folder, _)) = name.as_str().split_once('/')
+            && !out.folders.contains(folder)
+        {
+            out.folders.insert(folder.to_owned());
+        }
+    };
+    for m in &head.manifests {
+        folder(&m.local);
+        folder(&m.original);
     }
-    for e in table.entries {
+    let mut ticker = Ticker { n: 0, cancel };
+    let mut urls: HashMap<LocalName, Url> = HashMap::new();
+    for e in entries {
+        if ticker.tick() {
+            return Err(cancelled(&plan.origin));
+        }
         match e {
-            Entry::Copied { local, last, .. } => {
-                out.insert(local, Some(last));
+            Entry::Copied {
+                local,
+                len,
+                url,
+                last,
+            } => {
+                folder(&local);
+                out.copied.insert(local, (len, url, last));
             }
-            Entry::Expected { local, .. } => {
-                out.insert(local, None);
+            Entry::Expected { local, url } => {
+                folder(&local);
+                urls.insert(local, url);
             }
-            // La copie n'a pas de fichier là : s'il y en a un, il n'est pas d'elle.
-            Entry::Absent { .. } | Entry::Uncopiable { .. } | Entry::Remote { .. } => {}
-            // Après les manifestes, dont il cite le nom.
-            Entry::Foreign { local } => {
-                out.remove(&local);
-            }
+            Entry::Absent { .. }
+            | Entry::Uncopiable { .. }
+            | Entry::Remote { .. }
+            | Entry::Foreign { .. } => {}
+        }
+    }
+    // Un nom désigne la même adresse qu'avant, sinon son fichier passerait pour une autre ressource.
+    for item in &plan.items {
+        if ticker.tick() {
+            return Err(cancelled(&plan.origin));
+        }
+        let copied = out.copied.get(&item.name).map(|(_, url, _)| url);
+        let before = copied.or_else(|| urls.get(&item.name));
+        if before.is_some_and(|url| key(url) != key(&item.url)) {
+            return Err(other());
         }
     }
     Ok(out)
+}
+
+/// Fichiers du dossier que ni la table ni le bilan ne citent : [`MAX_FOREIGN_LISTED`] au plus, et le
+/// compte des autres. La copie est faite : une annulation ou un dossier illisible n'arrête que la liste.
+fn unknown_files(sh: &Shared<'_>) -> (Vec<String>, u64) {
+    let pages = sh.plan.pages.iter().map(|p| &p.line);
+    let pages = pages.flat_map(|l| [&l.local, &l.original]);
+    let items = sh.plan.items.iter().map(|i| &i.name);
+    let known: HashSet<&str> = pages.chain(items).map(LocalName::as_str).collect();
+    let (mut list, mut more) = (Vec::new(), 0u64);
+    let mut ticker = Ticker {
+        n: 0,
+        cancel: sh.cancel,
+    };
+    let _ = sh.dir.visit(&mut |name| {
+        if known.contains(name.as_str()) {
+        } else if list.len() < MAX_FOREIGN_LISTED {
+            list.push(name);
+        } else {
+            more += 1;
+        }
+        !ticker.tick()
+    });
+    list.sort_unstable();
+    (list, more)
 }
 
 /// Exécute le plan sous `dest` (dossier existant, résolu une fois au départ :
@@ -852,8 +1082,8 @@ fn listed(dir: &CopyDir, plan: &CopyPlan) -> Result<Listed, CopyError> {
 /// `Location`, avant toute écriture, si la destination est refusée ([`super::check_destination`]) ;
 /// `Net` de genre `Cancelled` si `cancel` est levé ; `NoSpace` au-delà du budget ou disque plein ;
 /// `Busy` si une autre copie s'écrit dans le dossier ; `Link`, `Occupied` ou `Mount` si autre chose
-/// tient la place d'un manifeste, d'un original ou de la table, ou si le dossier à compléter n'est pas
-/// une copie du même manifeste ; `ManifestBudget` si la table ne peut pas décrire la copie ; `Io`.
+/// tient la place d'un manifeste, d'un original, de la table ou du verrou, ou si le dossier à compléter
+/// n'est pas une copie que le plan complète ; `ManifestBudget` si la table ne peut pas décrire la copie ; `Io`.
 #[allow(clippy::too_many_arguments)] // ce que la copie lit, où elle écrit, et ses bornes
 pub fn run_copy(
     client: &HttpClient,
@@ -922,27 +1152,41 @@ fn in_folder(
 ) -> Result<CopyOutcome, CopyError> {
     if !fresh {
         // Avant le verrou, qui écrit : un dossier ordinaire n'est pas touché.
-        listed(dir, plan)?;
+        listed(dir, plan, cancel)?;
     }
-    let _lock = dir.lock()?;
-    let listed = if fresh {
-        Listed::new()
+    let lock = dir.lock()?;
+    let old = if fresh {
+        None
     } else {
-        sweep_orphan_parts(dir.shown());
-        listed(dir, plan)?
+        sweep_orphan_parts(dir);
+        Some(listed(dir, plan, cancel)?)
     };
-    if !fresh {
-        pages_free(dir, plan, &listed)?;
-    }
-    let sh = Shared::new((client, dir, plan), listed, budget, cancel, progress);
+    let journal = Journal::open(dir.lock_file(lock.as_ref())?, cancel);
+    let journal = journal.map_err(|e| match e {
+        Refusal::Cancelled => cancelled(&plan.origin),
+        Refusal::Io(e) => CopyError::Io(e),
+        Refusal::Foreign => CopyError::Occupied {
+            path: dir.lock_path(),
+            folder: false,
+        },
+    })?;
+    let of = (client, dir, plan);
+    let sh = Shared::new(of, (old, journal), budget, cancel, progress);
+    // Le journal grandit pendant la copie : elle le compte en entier, avant comme pendant.
+    let path = dir.lock_path();
+    budget.opened(&path, sh.journal.file());
+    let _counted = Counted(budget, path);
+    sh.charge(DISK_BLOCK + sh.journal.len());
     if fresh {
-        // Le dossier et le verrou.
-        sh.charge(2 * DISK_BLOCK);
+        // Le dossier.
+        sh.charge(DISK_BLOCK);
+    } else {
+        sh.pages_free()?;
     }
     for page in &plan.pages {
         let placed = sh.put_page(&page.line.original, &page.received)?;
         if let Some(made) = locked(made).as_mut() {
-            made.push(placed);
+            made.extend(placed);
         }
     }
     let head = Head {
@@ -957,7 +1201,7 @@ fn in_folder(
     let mut started = sh.table(&head, &[]);
     started.head.done = false;
     if !fresh {
-        set_apart(&sh, &mut started, &[], &HashSet::new())?;
+        set_apart(&sh, &mut started, &[], cancel)?;
     }
     let old = sh.put_table(&started, !fresh).map_err(|e| {
         if unwritable_table(&e) {
@@ -970,9 +1214,8 @@ fn in_folder(
     locked(made).take();
 
     let (ends, fetched) = sh.fetch_all(connections);
-    let mut pages = HashSet::new();
-    if let Err(e) = fetched.and_then(|()| finish(&sh, &head, &ends, &mut pages)) {
-        sh.note_foreign(&head, &ends, &pages);
+    if let Err(e) = fetched.and_then(|()| finish(&sh, &head, &ends)) {
+        sh.note_foreign(&head, &ends);
         return Err(e);
     }
     sh.refund(old);
@@ -988,6 +1231,7 @@ fn in_folder(
             missing.push(item.url.clone(), reason);
         }
     }
+    let (foreign, foreign_more) = unknown_files(&sh);
     let root = plan.pages.first().map(|p| p.line.local.as_str());
     Ok(CopyOutcome {
         folder: dir.shown().to_owned(),
@@ -998,23 +1242,26 @@ fn in_folder(
         online: plan.online,
         replaced: sh.replaced.load(Ordering::SeqCst),
         unverified: sh.unverified.load(Ordering::SeqCst),
-        foreign: Vec::new(),
-        foreign_more: 0,
+        foreign,
+        foreign_more,
     })
 }
 
-/// Manifestes réécrits, notés dans `pages` une fois posés, puis table finie.
-fn finish(
-    sh: &Shared<'_>,
-    head: &Head,
-    ends: &[Fetch],
-    pages: &mut HashSet<LocalName>,
-) -> Result<(), CopyError> {
+/// Fichier que le budget suit, rendu à la fin : il en garde un descripteur, et avec lui le verrou.
+struct Counted<'a>(&'a dyn CopyBudget, PathBuf);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.kept(&self.1);
+    }
+}
+
+/// Manifestes réécrits, puis table finie.
+fn finish(sh: &Shared<'_>, head: &Head, ends: &[Fetch]) -> Result<(), CopyError> {
     // La racine en dernier.
     let all = &sh.plan.pages;
     for page in all.iter().skip(1).chain(all.first()) {
         sh.put_page(&page.line.local, page.text.as_bytes())?;
-        pages.insert(page.line.local.clone());
         sh.one_done();
     }
     let mut table = sh.table(head, ends);
@@ -1080,7 +1327,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let budget = 1u64 << 20;
         let of = (&client, &dir, &plan);
-        let sh = Shared::new(of, Listed::new(), &budget, &cancel, &|_| {});
+        let journal = Journal::open(tempfile::tempfile().unwrap(), &cancel).unwrap();
+        let sh = Shared::new(of, (None, journal), &budget, &cancel, &|_| {});
         sh.over.store(true, Ordering::SeqCst);
         assert!(matches!(sh.fetch(&item), Fetch::Stop));
         let fatal = locked(&sh.fatal).take();
@@ -1098,7 +1346,7 @@ mod tests {
         let mut f = File::create(dir.path().join("x")).unwrap();
         f.write_all(b"#EXTM3U\n").unwrap();
         assert!(head_of(&f).is_err());
-        assert_eq!(refused_body(&f), Some(MissingReason::Unwritable));
+        assert_eq!(refused_body(&f, None), Some(MissingReason::Unwritable));
     }
 
     /// La raison d'un segment sans fichier nomme ce qui tient sa place.
@@ -1119,5 +1367,27 @@ mod tests {
         assert_eq!(misplaced(link), MissingReason::Link { path, outside });
         let io = DirError::Io(std::io::ErrorKind::PermissionDenied.into());
         assert_eq!(misplaced(io), MissingReason::Unwritable);
+    }
+
+    /// Sans casse, deux noms qu'un système de fichiers confond se retrouvent.
+    #[ma_trace::covers("COPY.SAFE.01")]
+    #[test]
+    fn names_are_folded_like_a_caseless_disk() {
+        for (a, b) in [("V1/Seg-00001.TS", "v1/seg-00001.ts"), ("\u{17f}eg", "SEG")] {
+            assert_eq!(folded(a), folded(b));
+        }
+        assert_ne!(folded("v1"), folded("v2"));
+    }
+
+    /// Un corps n'est refusé que s'il perd ce que l'ancien avait.
+    #[ma_trace::covers("COPY.RESUME.01")]
+    #[test]
+    fn only_a_lost_type_is_degraded() {
+        let (ts, page) = ([0x47u8; 376], b"<html>panne</html>".as_slice());
+        let opaque = [0x47, 0x9c, 0x01, 0xff, 0x00];
+        assert!(degraded(&ts, page) && degraded(&ts, &opaque) && degraded(&opaque, page));
+        assert!(!degraded(&ts, &ts) && !degraded(&opaque, &ts) && !degraded(&opaque, &opaque));
+        // Sous-titres : du texte remplacé par du texte.
+        assert!(!degraded(b"1\n00:00:01,000 --> 00:00:02,000\n", b"2\n"));
     }
 }

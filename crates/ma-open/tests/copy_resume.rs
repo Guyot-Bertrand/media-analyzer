@@ -1,0 +1,803 @@
+//! Reprise d'une copie locale (M8g, `COPY.RESUME.01`) : quel dossier reprendre, ce qui est gardé,
+//! remplacé ou laissé, et le balayage des partiels. Serveur de test local, dossiers temporaires.
+
+#[path = "common/copying.rs"]
+mod copying;
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
+
+use copying::{
+    NO_LIMIT, OnPart, again, client, copy, copy_with, fresh, only_folder, opened, plant, table,
+    walk,
+};
+use ma_open::ott::RepRef;
+use ma_open::ott::copy::dir::CopyDir;
+use ma_open::ott::copy::names::{CopyDate, CopyName, Names};
+use ma_open::ott::copy::resume::{Launch, candidates, launch, sweep_copies};
+use ma_open::ott::copy::table::{Entry, TABLE, TableChoice};
+use ma_open::ott::copy::{
+    CopyChoice, CopyError, CopyOutcome, CopyPlan, CopyTarget, DashCopyChoice, MissingReason,
+    plan_dash, plan_hls,
+};
+use ma_testkit::dash::{DashFixture, DashSpec};
+use ma_testkit::hls::{HlsFixture, HlsSpec};
+use ma_testkit::http::{Fault, TestServer};
+use ma_trace::covers;
+use url::Url;
+
+/// Contenu HLS servi, et la destination de ses copies.
+struct Hls {
+    fx: HlsFixture,
+    server: TestServer,
+    dest: tempfile::TempDir,
+}
+
+fn hls(variants: usize, segments: usize) -> Hls {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", variants, segments));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let dest = tempfile::tempdir().unwrap();
+    Hls { fx, server, dest }
+}
+
+fn variants(v: &[u32]) -> CopyChoice {
+    CopyChoice {
+        variants: Some(v.to_vec()),
+        ..CopyChoice::default()
+    }
+}
+
+impl Hls {
+    fn url(&self) -> Url {
+        self.server.url(self.fx.master())
+    }
+
+    fn plan(&self, choice: &CopyChoice) -> CopyPlan {
+        let none = AtomicBool::new(false);
+        plan_hls(&client(), &self.url(), choice, Names::new(), true, &none).expect("plan")
+    }
+
+    /// Copie arrêtée dès que `files` fichiers sont faits, un à la fois.
+    fn stopped(&self, p: &CopyPlan, target: &CopyTarget, files: u32) -> PathBuf {
+        let stop = AtomicBool::new(false);
+        let r = copy_with(p, self.dest.path(), target, 1, &NO_LIMIT, &stop, &|x| {
+            stop.store(x.files_done >= files, Ordering::SeqCst);
+        });
+        assert!(matches!(r, Err(CopyError::Net(_))), "{r:?}");
+        std::fs::canonicalize(only_folder(self.dest.path())).unwrap()
+    }
+
+    /// Copie comme l'application la lance : reprise si elle peut l'être.
+    fn launch(&self, choice: &CopyChoice) -> Launch {
+        started(
+            &self.url(),
+            &TableChoice::Hls(choice.clone()),
+            self.dest.path(),
+        )
+    }
+
+    fn run(&self, choice: &CopyChoice) -> CopyOutcome {
+        ran(&self.launch(choice), self.dest.path())
+    }
+
+    /// Chemins demandés par `GET` depuis la requête `from`, sondages de tête exclus.
+    fn gets(&self, from: usize) -> Vec<String> {
+        let all = self.server.requests().split_off(from);
+        let whole = all.into_iter().filter(|r| r.0 == "GET" && r.2.is_none());
+        whole.map(|r| r.1).collect()
+    }
+
+    fn segment(&self, v: usize, k: usize) -> String {
+        format!("/{}", self.fx.segment(v, k))
+    }
+
+    /// Donne au segment `k` de la variante 0, sur le serveur, `bytes`.
+    fn serve(&self, k: usize, bytes: &[u8]) {
+        std::fs::write(self.fx.dir().join(self.fx.segment(0, k)), bytes).unwrap();
+    }
+
+    fn served(&self, k: usize) -> Vec<u8> {
+        std::fs::read(self.fx.dir().join(self.fx.segment(0, k))).unwrap()
+    }
+}
+
+fn started(url: &Url, choice: &TableChoice, dest: &Path) -> Launch {
+    let (c, none) = (client(), AtomicBool::new(false));
+    let name = CopyName::new(url, &CopyDate::parse("2026-12-30").unwrap());
+    let make = |choice: &TableChoice, names: Names| match choice {
+        TableChoice::Hls(h) => plan_hls(&c, url, h, names, true, &none),
+        TableChoice::Dash(d) => plan_dash(&c, url, d, names, &none),
+    };
+    launch(dest, url, choice, &name, &make, &none).expect("lancement")
+}
+
+fn ran(l: &Launch, dest: &Path) -> CopyOutcome {
+    let none = AtomicBool::new(false);
+    copy_with(&l.plan, dest, &l.target, 4, &NO_LIMIT, &none, &|_| {}).expect("copie")
+}
+
+/// Contenu, inœud et date de chaque fichier de `folder`.
+fn state(folder: &Path) -> BTreeMap<String, (Vec<u8>, u64, SystemTime)> {
+    let of = |f: String| {
+        let path = folder.join(&f);
+        let m = std::fs::metadata(&path).unwrap();
+        let id = (
+            std::fs::read(&path).unwrap(),
+            m.ino(),
+            m.modified().unwrap(),
+        );
+        (f, id)
+    };
+    walk(folder).into_iter().map(of).collect()
+}
+
+fn reasons(out: &CopyOutcome) -> Vec<&MissingReason> {
+    out.missing.iter().map(|m| &m.reason).collect()
+}
+
+fn witness(path: &Path) {
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        b"temoin",
+        "{}",
+        path.display()
+    );
+}
+
+/// Fichier étranger posé pendant une **reprise**, à une place que la table disait attendue : cette
+/// reprise le voit, les suivantes ne le remplacent pas.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn a_foreign_file_met_by_a_resume_stays_foreign() {
+    let h = hls(1, 4);
+    let p = h.plan(&CopyChoice::default());
+    let folder = h.stopped(&p, &fresh(&p.origin), 1);
+    let mine = folder.join("v1/seg-00002.ts");
+    let old = CopyTarget::Existing(folder.clone());
+    let stop = AtomicBool::new(false);
+    // Posé pendant le `GET` de ce segment : la place était libre au contrôle.
+    let budget = OnPart::new(|_, at: &Path| {
+        let asked = h.server.requests().iter().any(|r| r.1.ends_with("seg1.ts"));
+        if !at.join("v1/seg-00002.ts").exists() && (asked || at.join("v1/seg-00001.ts").exists()) {
+            plant(at, "v1/seg-00002.ts");
+        }
+    });
+    let r = copy_with(&p, h.dest.path(), &old, 1, &budget, &stop, &|x| {
+        stop.store(x.files_done >= 2, Ordering::SeqCst);
+    });
+    assert!(matches!(r, Err(CopyError::Net(_))), "{r:?}");
+    witness(&mine);
+    for _ in 0..2 {
+        let out = again(&p, &folder, NO_LIMIT).expect("reprise");
+        witness(&mine);
+        let taken = MissingReason::Occupied { path: mine.clone() };
+        assert_eq!(reasons(&out), [&taken]);
+    }
+}
+
+/// Même chose pour un manifeste : `master.m3u8`, jamais écrit, posé pendant une reprise.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn a_foreign_manifest_met_by_a_resume_stays_foreign() {
+    let h = hls(1, 3);
+    let p = h.plan(&CopyChoice::default());
+    let folder = h.stopped(&p, &fresh(&p.origin), 1);
+    let mine = folder.join("master.m3u8");
+    let old = CopyTarget::Existing(folder.clone());
+    let none = AtomicBool::new(false);
+    let budget = OnPart::new(|_, at: &Path| {
+        if !at.join("master.m3u8").exists() && at.join("v1/seg-00002.ts").exists() {
+            plant(at, "master.m3u8");
+        }
+    });
+    let r = copy_with(&p, h.dest.path(), &old, 1, &budget, &none, &|_| {});
+    assert!(matches!(r, Err(CopyError::Occupied { .. })), "{r:?}");
+    for _ in 0..2 {
+        let r = again(&p, &folder, NO_LIMIT);
+        assert!(
+            matches!(&r, Err(CopyError::Occupied { path, folder: false }) if *path == mine),
+            "{r:?}"
+        );
+        witness(&mine);
+    }
+}
+
+/// Fichiers posés par l'utilisateur **après** l'arrêt, ou pendant une exécution tuée (sa table n'a rien
+/// pu noter) : ni un segment attendu, ni un manifeste pas encore écrit ne sont pris pour ceux de la
+/// copie. Ce que la copie a bien écrit, lui, est repris.
+#[covers("COPY.SAFE.01", "COPY.RESUME.01")]
+#[test]
+fn files_put_after_the_stop_are_not_taken_for_ours() {
+    let h = hls(1, 4);
+    let p = h.plan(&CopyChoice::default());
+    let folder = h.stopped(&p, &fresh(&p.origin), 2);
+    plant(&folder, "v1/seg-00003.ts");
+    let seg = folder.join("v1/seg-00003.ts");
+    let before = h.server.requests().len();
+    let out = again(&p, &folder, NO_LIMIT).expect("reprise");
+    let taken = MissingReason::Occupied { path: seg.clone() };
+    assert_eq!(reasons(&out), [&taken]);
+    witness(&seg);
+    let asked = h.server.requests()[before..].to_vec();
+    let got: Vec<_> = asked.iter().filter(|r| r.0 == "GET").collect();
+    assert_eq!(got.len(), 1, "{got:?}");
+
+    let h = hls(1, 3);
+    let p = h.plan(&CopyChoice::default());
+    let folder = h.stopped(&p, &fresh(&p.origin), 1);
+    plant(&folder, "master.m3u8");
+    let r = again(&p, &folder, NO_LIMIT);
+    assert!(matches!(r, Err(CopyError::Occupied { .. })), "{r:?}");
+    witness(&folder.join("master.m3u8"));
+}
+
+/// Copie élargie, arrêtée juste avant ou juste après le retour de sa table à « en-cours » : les
+/// originaux qu'elle venait d'écrire sont à elle, la reprise suivante aboutit.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn extension_stopped_around_its_table_is_resumed() {
+    // À la création de chacun des premiers partiels : originaux, table, segments.
+    for nth in 1..=5 {
+        let h = hls(2, 2);
+        let one = h.plan(&variants(&[0]));
+        let all = h.plan(&CopyChoice::default());
+        let folder = copy(&one, h.dest.path()).folder;
+        let old = CopyTarget::Existing(folder.clone());
+        let stop = AtomicBool::new(false);
+        let budget = OnPart::new(|n, _: &Path| stop.store(n >= nth, Ordering::SeqCst));
+        let r = copy_with(&all, h.dest.path(), &old, 1, &budget, &stop, &|_| {});
+        assert!(matches!(r, Err(CopyError::Net(_))), "{nth} : {r:?}");
+        let out = again(&all, &folder, NO_LIMIT).expect("reprise");
+        assert!(out.missing.is_empty(), "{nth} : {:?}", out.missing);
+        assert!(table(&folder).head.done);
+    }
+}
+
+/// Le bon fichier déjà copié survit à un échec passager : longueur nulle annoncée, page d'erreur servie
+/// en 200, 503, coupure. Il est compté non vérifié ; seul un 404 ou un 410 le retire.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn transient_failure_keeps_the_good_file() {
+    let page = b"<!DOCTYPE html>\n<html><body>Service indisponible</body></html>\n";
+    let list = b"#EXTM3U\n#EXT-X-ENDLIST\n";
+    let on_get = |f: Fault| Some(Fault::OnGet(Box::new(f)));
+    for (what, body, fault, kept) in [
+        ("longueur 0", &b""[..], None, true),
+        ("page d'erreur", page, None, true),
+        ("playlist", list, None, true),
+        ("503", &[0x47; 188], on_get(Fault::Status(503)), true),
+        ("coupure", &[0x47; 1880], on_get(Fault::CutAfter(100)), true),
+        ("404", &[0x47; 188], on_get(Fault::NotFound), false),
+        ("404 partout", &[0x47; 188], Some(Fault::NotFound), false),
+        ("410", &[0x47; 188], on_get(Fault::Status(410)), false),
+    ] {
+        let h = hls(1, 2);
+        let p = h.plan(&CopyChoice::default());
+        let folder = copy(&p, h.dest.path()).folder;
+        let good = h.served(1);
+        h.serve(1, body);
+        if let Some(f) = fault {
+            h.server.fault(&h.fx.segment(0, 1), f);
+        }
+        let out = again(&p, &folder, NO_LIMIT).expect("reprise");
+        let file = folder.join("v1/seg-00002.ts");
+        assert_eq!(out.replaced, 0, "{what}");
+        if kept {
+            assert_eq!(std::fs::read(&file).unwrap(), good, "{what}");
+            assert_eq!((out.missing.len(), out.unverified), (0, 1), "{what}");
+            let len = good.len() as u64;
+            let is = |e: &Entry| matches!(e, Entry::Copied { len: l, .. } if *l == len);
+            assert!(is(&table(&folder).entries[1]), "{what}");
+        } else {
+            assert!(!file.exists(), "{what}");
+            assert_eq!((out.missing.len(), out.unverified), (1, 0), "{what}");
+        }
+    }
+}
+
+/// Table remise à « en-cours » : elle garde ce que la copie a déjà, avec ses tailles.
+#[covers("COPY.TABLE.01")]
+#[test]
+fn a_resumed_table_keeps_what_the_copy_has() {
+    let h = hls(2, 2);
+    let folder = copy(&h.plan(&variants(&[0])), h.dest.path()).folder;
+    let all = h.plan(&CopyChoice::default());
+    let old = CopyTarget::Existing(folder.clone());
+    let seen = std::sync::Mutex::new(None);
+    let budget = OnPart::new(|_, at: &Path| {
+        let t = table(at);
+        if !t.head.done {
+            seen.lock().unwrap().get_or_insert(t.entries);
+        }
+    });
+    let none = AtomicBool::new(false);
+    copy_with(&all, h.dest.path(), &old, 1, &budget, &none, &|_| {}).unwrap();
+    let seen = seen.into_inner().unwrap().expect("table en cours");
+    let kinds: Vec<bool> = seen
+        .iter()
+        .map(|e| matches!(e, Entry::Copied { .. }))
+        .collect();
+    assert_eq!(kinds, [true, true, false, false], "{seen:?}");
+    assert!(folder.join(TABLE).is_file());
+}
+
+/// Reprise d'une copie arrêtée : seuls les fichiers manquants sont demandés, dans le même dossier.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn resume_skips_complete_files() {
+    let h = hls(1, 5);
+    let all = CopyChoice::default();
+    let first = h.launch(&all);
+    assert!(matches!(first.target, CopyTarget::New(_)));
+    let folder = h.stopped(&first.plan, &first.target, 3);
+    let kept = state(&folder);
+    let again = h.launch(&all);
+    assert_eq!(again.target, CopyTarget::Existing(folder.clone()));
+    let size = |k| h.served(k).len() as u64;
+    assert_eq!(again.present_bytes, size(0) + size(1) + size(2));
+    let from = h.server.requests().len();
+    let out = ran(&again, h.dest.path());
+    assert_eq!(out.folder, folder);
+    let mut asked = h.gets(from);
+    asked.sort();
+    assert_eq!(asked, [3, 4].map(|k| h.segment(0, k)));
+    let now = state(&folder);
+    for f in kept
+        .keys()
+        .filter(|f| f.starts_with("v1/") || f.starts_with("origine/"))
+    {
+        assert_eq!(kept[f], now[f], "{f}");
+    }
+    // Finie, puis relancée : plus rien à demander, aucun manifeste réécrit.
+    let from = h.server.requests().len();
+    let l = h.launch(&all);
+    let read = h.gets(from).len();
+    ran(&l, h.dest.path());
+    assert_eq!(h.gets(from).len(), read);
+    let mut last = state(&folder);
+    let mut now = now;
+    for f in [TABLE, ".verrou"] {
+        last.remove(f);
+        now.remove(f);
+    }
+    assert_eq!(last, now);
+    // Dossier renommé : c'est toujours elle.
+    let moved = folder.with_file_name("Mon film");
+    std::fs::rename(&folder, &moved).unwrap();
+    assert_eq!(h.launch(&all).target, CopyTarget::Existing(moved));
+}
+
+/// Choix élargi : la même copie s'étend. Noms, inœuds et dates des segments déjà là ne changent pas,
+/// même si le nouveau choix, seul, les aurait rangés ailleurs.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn wider_choice_extends_without_renaming() {
+    let spec = HlsSpec {
+        audio_rendition: Some("fr".to_owned()),
+        ..HlsSpec::new("ts_ref", 2, 2)
+    };
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let dest = tempfile::tempdir().unwrap();
+    let h = Hls { fx, server, dest };
+    // Le rendu audio cite les segments de la variante 0 : sans elle, ils vont dans `a1`.
+    let second = CopyChoice {
+        audio: true,
+        ..variants(&[1])
+    };
+    let one = h.run(&second);
+    let before = state(&one.folder);
+    assert!(
+        before.contains_key("a1/seg-00001.ts"),
+        "{:?}",
+        before.keys()
+    );
+    let from = h.server.requests().len();
+    let l = h.launch(&variants(&[0]));
+    assert_eq!(l.target, CopyTarget::Existing(one.folder.clone()));
+    let out = ran(&l, h.dest.path());
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    assert_eq!((out.folder.clone(), out.foreign.len()), (one.folder, 0));
+    let segments = h.gets(from).into_iter().filter(|u| u.contains("/seg"));
+    assert_eq!(segments.count(), 0, "tous déjà là");
+    let after = state(&out.folder);
+    let rewritten = ["master.m3u8", TABLE, ".verrou"];
+    for (f, was) in before
+        .iter()
+        .filter(|(f, _)| !rewritten.contains(&f.as_str()))
+    {
+        assert_eq!(after.get(f), Some(was), "{f}");
+    }
+    let new: Vec<_> = after.keys().filter(|f| !before.contains_key(*f)).collect();
+    assert_eq!(new, ["origine/v1-index.m3u8", "v1/index.m3u8"]);
+    let text = std::fs::read_to_string(out.folder.join("v1/index.m3u8")).unwrap();
+    assert!(text.contains("\n../a1/seg-00001.ts\n"), "{text}");
+    let choice = table(&out.folder).head.choice;
+    let want = CopyChoice {
+        audio: true,
+        ..variants(&[0, 1])
+    };
+    assert_eq!(choice, TableChoice::Hls(want));
+    opened(&out.manifest).expect("copie ouverte");
+}
+
+/// Choix plus étroit : rien n'est retiré, la table garde l'union.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn narrower_choice_removes_nothing() {
+    let h = hls(2, 2);
+    let all = h.run(&CopyChoice::default());
+    let before = state(&all.folder);
+    let out = h.run(&variants(&[1]));
+    assert_eq!(out.folder, all.folder);
+    let after = state(&all.folder);
+    assert!(before.keys().eq(after.keys()));
+    assert_eq!(before["master.m3u8"], after["master.m3u8"]);
+    let choice = table(&all.folder).head.choice;
+    assert_eq!(choice, TableChoice::Hls(CopyChoice::default()));
+}
+
+/// Manifestes changés, dont ceux d'un direct : nouvelle copie, la première intacte, tous les segments
+/// redemandés.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn changed_manifest_makes_a_second_copy() {
+    for live in [false, true] {
+        let h = hls(1, 3);
+        let path = h.fx.dir().join(h.fx.media(0));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = if live {
+            text.replace("#EXT-X-ENDLIST\n", "")
+        } else {
+            text
+        };
+        std::fs::write(&path, &text).unwrap();
+        let one = h.run(&CopyChoice::default());
+        assert_eq!(one.live, live);
+        let before = state(&one.folder);
+        std::fs::write(&path, text.replacen("#EXTINF", "# changé\n#EXTINF", 1)).unwrap();
+        let from = h.server.requests().len();
+        let two = h.run(&CopyChoice::default());
+        let name = one.folder.file_name().unwrap().to_str().unwrap();
+        assert_eq!(two.folder, one.folder.with_file_name(format!("{name}-2")));
+        assert_eq!(state(&one.folder), before);
+        let asked = h.gets(from);
+        for k in 0..3 {
+            assert!(asked.contains(&h.segment(0, k)), "{asked:?}");
+        }
+        // La plus récente aux mêmes manifestes est reprise.
+        assert_eq!(h.run(&CopyChoice::default()).folder, two.folder);
+    }
+}
+
+/// Même texte, autre adresse finale : les URI relatives mènent ailleurs, ce n'est pas la même copie. Un
+/// jeton qui change dans la requête n'y fait rien.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn same_text_from_elsewhere_is_another_copy() {
+    let h = hls(1, 1);
+    let at = |p: &str| {
+        let all = std::fs::read(h.fx.dir().join(h.fx.media(0))).unwrap();
+        std::fs::create_dir_all(h.fx.dir().join(p).parent().unwrap()).unwrap();
+        std::fs::write(h.fx.dir().join(p), all).unwrap();
+    };
+    at("un/x.m3u8");
+    at("deux/x.m3u8");
+    let asked = format!("/{}", h.fx.media(0));
+    let mut folders = Vec::new();
+    for to in ["un/x.m3u8?j=1", "un/x.m3u8?j=2", "deux/x.m3u8?j=2"] {
+        h.server.clear_faults(&asked);
+        h.server
+            .fault(&asked, Fault::Redirect(h.server.url(to).to_string()));
+        folders.push(h.run(&CopyChoice::default()).folder);
+    }
+    assert_eq!(folders[0], folders[1]);
+    assert_ne!(folders[1], folders[2]);
+}
+
+/// MPD en direct : jamais repris, même au texte identique ; ses segments dépendent de l'heure.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn dynamic_mpd_is_never_resumed() {
+    let choice = TableChoice::Dash(DashCopyChoice::default());
+    for (source, live) in [("dash_dynamic", true), ("dash_template_number", false)] {
+        let fx = DashFixture::build(&DashSpec::new(source));
+        let server = TestServer::start(fx.dir.path().to_path_buf());
+        let dest = tempfile::tempdir().unwrap();
+        let url = server.url("/manifest.mpd");
+        let one = started(&url, &choice, dest.path());
+        assert_eq!(one.plan.live, live, "{source}");
+        let one = ran(&one, dest.path());
+        let two = started(&url, &choice, dest.path());
+        assert_eq!(matches!(two.target, CopyTarget::New(_)), live, "{source}");
+        assert_eq!(
+            ran(&two, dest.path()).folder != one.folder,
+            live,
+            "{source}"
+        );
+    }
+}
+
+/// « Les vidéos » est écrit en liste : une Representation demandée par son rang n'est pas perdue quand
+/// une autre copie s'y ajoute, et rien n'est renommé.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn dash_choices_add_up() {
+    let fx = DashFixture::build(&DashSpec::new("dash_template_number"));
+    // La deuxième n'est pas une vidéo : seul son rang la demande.
+    let text = std::fs::read_to_string(&fx.mpd).unwrap();
+    let at = text.rfind("<Representation").unwrap();
+    let odd = format!(
+        "{}<Representation mimeType=\"x/y\"{}",
+        &text[..at],
+        &text[at + 15..]
+    );
+    let odd = odd.replacen("contentType=\"video\"", "", 1);
+    std::fs::write(&fx.mpd, odd).unwrap();
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let dest = tempfile::tempdir().unwrap();
+    let url = server.url("/manifest.mpd");
+    let ask = |reps: Option<Vec<RepRef>>| {
+        let choice = DashCopyChoice {
+            reps,
+            ..DashCopyChoice::default()
+        };
+        started(&url, &TableChoice::Dash(choice), dest.path())
+    };
+    let videos = ask(None);
+    let every: Vec<RepRef> = videos.plan.reps.iter().map(|r| r.rep).collect();
+    let TableChoice::Dash(DashCopyChoice { reps: Some(v), .. }) = &videos.plan.choice else {
+        panic!("{:?}", videos.plan.choice);
+    };
+    assert!(v.len() < every.len(), "{:?}", videos.plan.reps);
+    let other: Vec<RepRef> = every.iter().filter(|r| !v.contains(r)).copied().collect();
+    let one = ran(&ask(Some(other)), dest.path());
+    let before = state(&one.folder);
+    let out = ran(&ask(None), dest.path());
+    assert_eq!(out.folder, one.folder);
+    let TableChoice::Dash(got) = table(&out.folder).head.choice else {
+        panic!("copie DASH");
+    };
+    assert_eq!(got.reps, Some(every));
+    let after = state(&out.folder);
+    for f in before
+        .keys()
+        .filter(|f| f.contains("seg-") || f.contains("init"))
+    {
+        assert_eq!(after.get(f), Some(&before[f]), "{f}");
+    }
+    assert!(after.len() > before.len());
+}
+
+/// Fichiers qui ne sont pas de la copie : cités, jamais touchés ; au-delà de cent, comptés.
+#[covers("COPY.SAFE.01", "COPY.RESUME.01")]
+#[test]
+fn unlisted_file_is_reported_and_kept() {
+    let h = hls(1, 2);
+    let folder = h.run(&CopyChoice::default()).folder;
+    for f in ["notes.txt", "v1/seg-00009.ts", "origine/x.m3u8"] {
+        plant(&folder, f);
+    }
+    let out = h.run(&CopyChoice::default());
+    assert_eq!(
+        out.foreign,
+        ["notes.txt", "origine/x.m3u8", "v1/seg-00009.ts"]
+    );
+    assert_eq!(out.foreign_more, 0);
+    for k in 0..200 {
+        plant(&folder, &format!("photos-{k}"));
+    }
+    let out = h.run(&CopyChoice::default());
+    assert_eq!((out.foreign.len(), out.foreign_more), (100, 103));
+    witness(&folder.join("v1/seg-00009.ts"));
+    // Le segment altéré n'est plus celui de la copie : ni remplacé, ni tu.
+    let seg = folder.join("v1/seg-00001.ts");
+    std::fs::write(&seg, b"temoin").unwrap();
+    let out = h.run(&CopyChoice::default());
+    let taken = MissingReason::Occupied { path: seg.clone() };
+    assert_eq!(reasons(&out), [&taken]);
+    witness(&seg);
+}
+
+/// Copie élargie, interrompue : l'ancienne s'ouvre toujours, et se dit incomplète.
+#[covers("COPY.RESUME.01", "COPY.OPEN.01")]
+#[test]
+fn interrupted_extension_still_opens() {
+    let h = hls(2, 3);
+    let one = h.run(&variants(&[0]));
+    let l = h.launch(&CopyChoice::default());
+    let folder = h.stopped(&l.plan, &l.target, 4);
+    assert_eq!(folder, one.folder);
+    assert!(!table(&folder).head.done);
+    let (m, r) = opened(&one.manifest).expect("copie ouverte");
+    assert_ne!(m.variants.len(), 0);
+    let read =
+        |v: usize, k: usize| r.open(&ma_open::Location::Url(h.server.url(&h.fx.segment(v, k))));
+    let from = h.server.requests().len();
+    for k in 0..3 {
+        assert!(read(0, k).is_ok(), "{k}");
+    }
+    assert!(read(1, 0).is_ok(), "reçu avant l'arrêt");
+    assert!(read(1, 2).is_err(), "pas reçu");
+    assert_eq!(h.server.requests().len(), from);
+}
+
+/// Même contenu demandé avec d'autres identifiants, ou une autre requête : une autre adresse.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn other_credentials_are_another_address() {
+    let h = hls(1, 1);
+    let choice = TableChoice::Hls(CopyChoice::default());
+    let mut folders = Vec::new();
+    for (user, query) in [
+        ("demo", None),
+        ("autre", None),
+        ("demo", Some("x=1")),
+        ("demo", None),
+    ] {
+        let mut url = h.url();
+        url.set_username(user).unwrap();
+        url.set_password(Some("motdepasse")).unwrap();
+        url.set_query(query);
+        folders.push(ran(&started(&url, &choice, h.dest.path()), h.dest.path()).folder);
+    }
+    assert_eq!(folders[0], folders[3]);
+    folders.sort();
+    folders.dedup();
+    assert_eq!(folders.len(), 3);
+}
+
+/// Un lien vers une copie, un dossier ordinaire, une table abîmée ou trop profonde ne sont pas des
+/// copies à reprendre.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn only_real_copies_are_candidates() {
+    let h = hls(1, 1);
+    let folder = h.run(&CopyChoice::default()).folder;
+    let away = tempfile::tempdir().unwrap();
+    let real = away.path().join("copie");
+    std::fs::rename(&folder, &real).unwrap();
+    std::os::unix::fs::symlink(&real, h.dest.path().join("lien")).unwrap();
+    std::fs::create_dir_all(h.dest.path().join("films/copie")).unwrap();
+    let deep = h.dest.path().join("films/copie").join(TABLE);
+    std::fs::copy(real.join(TABLE), deep).unwrap();
+    let none = AtomicBool::new(false);
+    assert_eq!(candidates(h.dest.path(), &h.url(), &none).len(), 0);
+    // En-tête juste, corps abîmé : trouvée, mais pas reprise.
+    let torn = h.dest.path().join("abimee");
+    std::fs::create_dir(&torn).unwrap();
+    let mut text = std::fs::read(real.join(TABLE)).unwrap();
+    text.extend(b"abime\n");
+    std::fs::write(torn.join(TABLE), text).unwrap();
+    assert_eq!(candidates(h.dest.path(), &h.url(), &none).len(), 1);
+    assert!(matches!(
+        h.launch(&CopyChoice::default()).target,
+        CopyTarget::New(_)
+    ));
+}
+
+/// Une copie qui s'écrit ailleurs : la relance le dit, sans en faire une seconde.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn a_copy_being_written_is_busy_not_doubled() {
+    let h = hls(1, 2);
+    let folder = h.run(&CopyChoice::default()).folder;
+    let held = CopyDir::open(&folder).unwrap();
+    let _lock = held.lock().unwrap();
+    let l = h.launch(&CopyChoice::default());
+    let none = AtomicBool::new(false);
+    let r = copy_with(
+        &l.plan,
+        h.dest.path(),
+        &l.target,
+        1,
+        &NO_LIMIT,
+        &none,
+        &|_| {},
+    );
+    assert!(
+        matches!(&r, Err(CopyError::Busy { path }) if *path == folder),
+        "{r:?}"
+    );
+    assert_eq!(std::fs::read_dir(h.dest.path()).unwrap().count(), 1);
+}
+
+/// Partiels d'une instance disparue : retirés à la racine des seules copies à table valide, non
+/// verrouillées ; ni plus bas, ni derrière un lien.
+#[covers("COPY.RESUME.01", "NET.DL.01")]
+#[test]
+fn only_free_copies_are_swept() {
+    let h = hls(1, 1);
+    let copy = h.run(&CopyChoice::default()).folder;
+    let part = ".media-analyzer-copy-999999999-1a2b-0-0.part";
+    let dir = |n: &str| {
+        let d = h.dest.path().join(n);
+        std::fs::create_dir(&d).unwrap();
+        d
+    };
+    let twin = |n: &str| {
+        let d = dir(n);
+        std::fs::copy(copy.join(TABLE), d.join(TABLE)).unwrap();
+        d
+    };
+    let (held, bad, plain, lockless) = (twin("tenue"), twin("abimee"), dir("films"), twin("libre"));
+    std::fs::write(bad.join(TABLE), "media-analyzer correspondance 1\n").unwrap();
+    std::fs::create_dir(copy.join("v2")).unwrap();
+    let away = tempfile::tempdir().unwrap();
+    std::fs::copy(copy.join(TABLE), away.path().join(TABLE)).unwrap();
+    std::os::unix::fs::symlink(away.path(), h.dest.path().join("lien")).unwrap();
+    let kept = [
+        held.clone(),
+        bad,
+        plain,
+        copy.join("v2"),
+        away.path().to_owned(),
+    ];
+    for d in kept.iter().chain([&copy, &lockless]) {
+        std::fs::write(d.join(part), b"x").unwrap();
+    }
+    let user = copy.join("film.ts.part");
+    std::fs::write(&user, b"temoin").unwrap();
+    let tenue = CopyDir::open(&held).unwrap();
+    let lock = tenue.lock().unwrap();
+    sweep_copies(h.dest.path());
+    assert!(!copy.join(part).exists() && !lockless.join(part).exists());
+    assert!(!lockless.join(".verrou").exists(), "rien n'y est créé");
+    for d in &kept {
+        assert!(d.join(part).exists(), "{d:?}");
+    }
+    witness(&user);
+    drop(lock);
+    sweep_copies(h.dest.path());
+    assert!(!held.join(part).exists());
+}
+
+/// Fichier de verrou d'un autre programme, non vide : la copie s'arrête et le nomme, sans y toucher.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn a_foreign_lock_file_is_not_written() {
+    let h = hls(1, 1);
+    let folder = h.run(&CopyChoice::default()).folder;
+    let before = state(&folder);
+    plant(&folder, ".verrou");
+    let p = h.plan(&CopyChoice::default());
+    let r = again(&p, &folder, NO_LIMIT);
+    let lock = folder.join(".verrou");
+    assert!(
+        matches!(&r, Err(CopyError::Occupied { path, folder: false }) if *path == lock),
+        "{r:?}"
+    );
+    witness(&lock);
+    let mut after = state(&folder);
+    after.insert(".verrou".to_owned(), before[".verrou"].clone());
+    assert_eq!(after, before);
+}
+
+/// Dossier recopié sans ses dates : le journal ne prouve plus rien. Les segments de la bonne taille
+/// sont gardés ; ceux que le serveur a changés, ou qu'il n'a plus, sont laissés et dits.
+#[covers("COPY.RESUME.01", "COPY.SAFE.01")]
+#[test]
+fn a_copy_without_its_dates_is_kept_not_replaced() {
+    let h = hls(1, 3);
+    let folder = h.run(&CopyChoice::default()).folder;
+    for f in walk(&folder) {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(folder.join(f))
+            .unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    }
+    let good = std::fs::read(folder.join("v1/seg-00002.ts")).unwrap();
+    h.serve(1, &good[188..]);
+    h.server.fault(&h.fx.segment(0, 2), Fault::NotFound);
+    let out = h.run(&CopyChoice::default());
+    assert_eq!(out.folder, folder);
+    let path = folder.join("v1/seg-00002.ts");
+    assert_eq!(std::fs::read(&path).unwrap(), good);
+    assert_eq!(reasons(&out), [&MissingReason::Occupied { path }]);
+    assert_eq!((out.replaced, out.unverified), (0, 1));
+    assert!(folder.join("v1/seg-00003.ts").exists());
+}

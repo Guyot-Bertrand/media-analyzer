@@ -32,9 +32,10 @@
 //! `DownloadRequest::dash`) : plan lu par [`ma_open::ott::copy::plan_hls`] (maître, playlists
 //! choisies) ou [`ma_open::ott::copy::plan_dash`] (MPD) ; estimation (Σ débit déclaré × durée
 //! / 8) au-delà de la place (même calcul que pour une ressource seule) ⇒ refus avant toute
-//! requête de segment (`download-no-space`) ; puis [`ma_open::ott::copy::run_copy`] dans un
-//! dossier neuf de la destination, au nom de l'hôte et du jour, [`ma_open::ott::NET_CONNECTIONS`]
-//! requêtes au plus. Le chemin choisi est jugé avant la première requête. Annulée, la copie garde ses fichiers complets ; finie,
+//! requête de segment (`download-no-space`) ; puis [`ma_open::ott::copy::run_copy`],
+//! [`ma_open::ott::NET_CONNECTIONS`] requêtes au plus, dans le dossier d'une copie de la même adresse
+//! aux mêmes manifestes, complétée ([`ma_open::ott::copy::resume::launch`]), ou dans un dossier neuf de
+//! la destination, au nom de l'hôte et du jour. Le chemin choisi est jugé avant la première requête. Annulée, la copie garde ses fichiers complets ; finie,
 //! `path` est le manifeste local et `missing` les ressources absentes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -49,8 +50,10 @@ use std::time::{Duration, Instant};
 use ma_net::download::{Linked, link_new, local_name, unique_path};
 use ma_net::{HttpClient, NetError, NetErrorKind};
 use ma_open::ott::copy::names::{CopyDate, CopyName, Names};
+use ma_open::ott::copy::resume::{Launch, launch, sweep_copies};
+use ma_open::ott::copy::table::TableChoice;
 use ma_open::ott::copy::{
-    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, CopyTarget, DISK_BLOCK,
+    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, DISK_BLOCK,
     DashCopyChoice, FileSizes, LocationCause, ManifestKind, Missing, MissingReason, PlanLimits,
     check_destination, create_part, head_of, manifest_kind, plan_dash_sized, plan_hls, run_copy,
     sweep_dead_parts,
@@ -624,22 +627,37 @@ impl LocalCopy {
     }
 
     /// `probe` : la tête d'un segment HLS est lue pour choisir son extension ; inutile à la fenêtre de
-    /// choix.
+    /// choix. `names` : noms déjà donnés par la copie à reprendre.
     fn plan(
         &self,
         client: &HttpClient,
         url: &Url,
+        names: Names,
         probe: bool,
         sizes: &FileSizes,
         cancel: &AtomicBool,
     ) -> Result<CopyPlan, CopyError> {
-        let names = Names::new();
         match self {
             LocalCopy::Hls(c) => plan_hls(client, url, c, names, probe, cancel),
             LocalCopy::Dash(c) => {
                 let limits = PlanLimits::default();
                 plan_dash_sized(client, url, c, names, cancel, &limits, sizes)
             }
+        }
+    }
+
+    /// Choix, dans la forme que garde la table d'une copie.
+    fn choice(&self) -> TableChoice {
+        match self {
+            LocalCopy::Hls(c) => TableChoice::Hls(c.clone()),
+            LocalCopy::Dash(c) => TableChoice::Dash(c.clone()),
+        }
+    }
+
+    fn of(choice: &TableChoice) -> LocalCopy {
+        match choice {
+            TableChoice::Hls(c) => LocalCopy::Hls(c.clone()),
+            TableChoice::Dash(c) => LocalCopy::Dash(c.clone()),
         }
     }
 
@@ -892,8 +910,8 @@ fn is_playlist(ext: Option<&str>) -> bool {
 }
 
 /// Retire des téléchargements des espaces de travail `work` et de `user` (dossier Téléchargements),
-/// au premier niveau seul, les fichiers partiels d'instances disparues ([`sweep_dead_parts`]), sur
-/// un fil à part : un dossier lent (réseau) ne retarde rien. Jamais d'erreur : dossier absent,
+/// les fichiers partiels d'instances disparues, au premier niveau ([`sweep_dead_parts`]) et à la racine
+/// des copies locales qui s'y trouvent ([`sweep_copies`]), sur un fil à part : un dossier lent (réseau) ne retarde rien. Jamais d'erreur : dossier absent,
 /// illisible, ou fil impossible à créer, rien n'est retiré.
 pub(crate) fn sweep_unfinished(work: [Option<PathBuf>; 2], user: Option<PathBuf>) {
     let _ = std::thread::Builder::new()
@@ -901,7 +919,10 @@ pub(crate) fn sweep_unfinished(work: [Option<PathBuf>; 2], user: Option<PathBuf>
         .spawn(move || {
             let work = work.into_iter().flatten();
             let work = work.filter_map(|d| Workspace::existing_downloads_dir(&d));
-            work.chain(user).for_each(|d| sweep_dead_parts(&d));
+            work.chain(user).for_each(|d| {
+                sweep_dead_parts(&d);
+                sweep_copies(&d);
+            });
         });
 }
 
@@ -1215,7 +1236,7 @@ fn plan_bounded(
     std::thread::Builder::new()
         .name("ma-download-plan".into())
         .spawn(move || {
-            let _ = tx.send(copy.plan(&c, &u, false, &sizes, &k));
+            let _ = tx.send(copy.plan(&c, &u, Names::new(), false, &sizes, &k));
         })
         .map_err(|_| ApiError::Internal {
             message: MsgRef::plain(messages::API_INTERNAL),
@@ -1378,16 +1399,26 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
     if let Err(e) = check_destination(copy.format(), &dir) {
         return failed(&e, 0);
     }
-    let plan = match copy.plan(&job.client, &job.url, true, &FileSizes::default(), cancel) {
-        Ok(p) => p,
+    let today = CopyDate::utc(SystemClock.now().unix_ns);
+    let name = CopyName::new(&job.url, &today);
+    let sizes = FileSizes::default();
+    let make = |choice: &TableChoice, names: Names| {
+        LocalCopy::of(choice).plan(&job.client, &job.url, names, true, &sizes, cancel)
+    };
+    let Launch {
+        plan,
+        target,
+        present_bytes,
+    } = match launch(&dir, &job.url, &copy.choice(), &name, &make, cancel) {
+        Ok(l) => l,
         Err(e) => return failed(&e, 0),
     };
-    let today = CopyDate::utc(SystemClock.now().unix_ns);
-    let place = CopyTarget::New(CopyName::new(&job.url, &today));
     // Place : l'estimation, calculée et réservée sous le verrou des téléchargements, avant
     // toute requête de segment ; la réservation grandit ensuite au fil des écritures (`Grant`,
     // budget de la copie).
-    let estimate = plan.estimate_bytes;
+    // Une copie reprise n'écrit que ce qui lui manque.
+    let total = plan.estimate_bytes;
+    let estimate = total.saturating_sub(present_bytes);
     let grant = {
         let _room = job.downloads.lock_room();
         let Some(cap) = job
@@ -1405,7 +1436,7 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
     let files_total = u32::try_from(plan.files()).unwrap_or(u32::MAX);
     let info = job.entry.update(|i| {
         i.files_total = Some(files_total);
-        i.total = (estimate > 0).then_some(estimate);
+        i.total = (total > 0).then_some(total);
     });
     emit(&job.hub, info);
     let meter = CopyMeter {
@@ -1419,7 +1450,7 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
         &job.client,
         &plan,
         &dir,
-        &place,
+        &target,
         NET_CONNECTIONS,
         &grant,
         cancel,

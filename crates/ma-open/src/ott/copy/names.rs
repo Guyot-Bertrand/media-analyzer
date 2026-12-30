@@ -309,6 +309,13 @@ impl Media {
         }
     }
 
+    /// Type d'après l'extension d'un nom déjà donné.
+    #[must_use]
+    pub fn of_name(n: &LocalName) -> Option<Media> {
+        let (_, ext) = n.as_str().rsplit_once('.')?;
+        KNOWN.into_iter().find(|m| m.ext() == ext)
+    }
+
     /// Extension de l'adresse, si elle est dans la liste fermée.
     #[must_use]
     pub fn of_url(u: &Url) -> Option<Media> {

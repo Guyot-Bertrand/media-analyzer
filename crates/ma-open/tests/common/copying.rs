@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::names::{CopyDate, CopyName};
@@ -128,4 +128,38 @@ pub fn opened(path: &Path) -> Result<(Arc<OttManifest>, Arc<dyn Resolver>), Open
         open_manifest(&loc, &r, &no)
     }?;
     Ok((m, r))
+}
+
+/// Budget sans borne qui appelle `.1` à chaque fichier partiel créé, avant toute écriture, avec son rang
+/// (à partir de 1) et le dossier de la copie.
+pub struct OnPart<F>(AtomicUsize, F);
+
+impl<F: Fn(usize, &Path) + Sync> OnPart<F> {
+    pub fn new(f: F) -> OnPart<F> {
+        OnPart(AtomicUsize::new(0), f)
+    }
+}
+
+impl<F: Fn(usize, &Path) + Sync> CopyBudget for OnPart<F> {
+    fn allow(&self, _: u64, _: u64) -> u64 {
+        u64::MAX
+    }
+
+    fn ceiling(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn opened(&self, part: &Path, _: &std::fs::File) {
+        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        (self.1)(n, part.parent().unwrap());
+    }
+}
+
+/// Pose `name`, d'un autre programme, dans `folder` ; un fichier déjà là est remplacé, pas réécrit.
+pub fn plant(folder: &Path, name: &str) {
+    let path = folder.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let new = folder.join("neuf");
+    std::fs::write(&new, b"temoin").unwrap();
+    std::fs::rename(&new, &path).unwrap();
 }

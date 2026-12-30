@@ -141,6 +141,7 @@ pub struct ManifestLine {
 /// Une ressource de la copie.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Entry {
+    /// Reçue ; dans une table `en-cours`, déjà là quand la copie a été reprise.
     Copied {
         local: LocalName,
         len: u64,

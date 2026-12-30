@@ -16,7 +16,7 @@ use url::Url;
 
 mod localize;
 
-pub(super) use localize::{RepFate, Uncopiable, localize, pattern};
+pub(super) use localize::{RepFate, localize, pattern};
 
 /// Octets d'URI (résolues, développées, comparées) examinés au plus pour un MPD, chaque examen en
 /// comptant [`WORK_STEP`] de plus ; au-delà, `ManifestBudget`.

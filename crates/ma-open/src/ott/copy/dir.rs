@@ -15,6 +15,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxAttributes,
@@ -25,9 +26,9 @@ use rustix::io::{Errno, retry_on_intr};
 
 use super::names::{CopyName, LocalName};
 use super::table::TABLE;
-use super::{CREATE_ATTEMPTS, orphan_pid, part_name};
+use super::{CREATE_ATTEMPTS, MAX_SWEPT_ENTRIES, abandoned, orphan_pid, part_name};
 
-/// Fichier verrouillé tant qu'une copie s'écrit ; gardé ensuite.
+/// Fichier verrouillé tant qu'une copie s'écrit, et son journal ([`super::journal`]) ; gardé ensuite.
 const LOCK: &str = ".verrou";
 /// Noms essayés au plus par [`CopyDir::create`].
 const MAX_NUMBERED: u32 = 10_000;
@@ -90,8 +91,9 @@ pub struct CopyDir {
     shown: PathBuf,
     how: Confinement,
     naming: Naming,
-    /// Fichier de verrou que ce [`CopyDir`] a créé lui-même.
-    lock: OnceLock<Identity>,
+    /// Fichier de verrou que ce [`CopyDir`] a créé lui-même, tenu ouvert : son inœud ne peut pas
+    /// resservir à un autre.
+    lock: OnceLock<OwnedFd>,
     /// Appelé entre le contrôle d'un emplacement et son usage.
     #[cfg(test)]
     hook: Option<Box<dyn Fn() + Send + Sync>>,
@@ -106,7 +108,7 @@ pub struct CopyDir {
 /// Verrou d'une copie, rendu à sa destruction.
 #[derive(Debug)]
 pub struct CopyLock {
-    _file: File,
+    file: File,
 }
 
 /// Fichier partiel, verrouillé, à la racine de la copie ; supprimé s'il n'est pas validé par
@@ -184,11 +186,18 @@ type Identity = (u64, u64);
 pub struct Placed {
     name: String,
     id: Identity,
+    /// Taille et date de changement : un autre fichier peut recevoir l'inœud d'un fichier supprimé.
+    state: [i128; 3],
 }
 
-/// Supprime `name`, dans `at`, si c'est encore `id` ; même limite qu'[`unlink_ours`].
-fn unlink_same(at: &OwnedFd, name: &str, id: Identity) {
-    if statat(at, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| identity(&s) == id) {
+fn state(s: &Stat) -> [i128; 3] {
+    [s.st_size.into(), s.st_ctime.into(), s.st_ctime_nsec.into()]
+}
+
+/// Supprime `name`, dans `at`, si c'est encore `file` ; même limite qu'[`unlink_ours`].
+fn unlink_placed(at: &OwnedFd, name: &str, file: &Placed) {
+    let same = |s: &Stat| identity(s) == file.id && state(s) == file.state;
+    if statat(at, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| same(&s)) {
         let _ = unlinkat(at, name, AtFlags::empty());
     }
 }
@@ -385,10 +394,8 @@ impl CopyDir {
     pub fn lock(&self) -> Result<Option<CopyLock>, DirError> {
         // En exclusif d'abord : seul un fichier créé ici sera retiré par [`CopyDir::discard`].
         let new = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL;
-        if let Ok(fd) = self.open_at(&self.root, LOCK, new)
-            && let Ok(s) = fstat(&fd)
-        {
-            let _ = self.lock.set(identity(&s));
+        if let Ok(fd) = self.open_at(&self.root, LOCK, new) {
+            let _ = self.lock.set(fd);
         }
         let flags = OFlags::RDWR | OFlags::CREATE;
         for _ in 0..CREATE_ATTEMPTS {
@@ -396,7 +403,7 @@ impl CopyDir {
             match file.try_lock() {
                 // Effacé ou remplacé avant le verrou : un autre pourrait verrouiller le nouveau.
                 Ok(()) if !same(&self.root, LOCK, &file) => {}
-                Ok(()) => return Ok(Some(CopyLock { _file: file })),
+                Ok(()) => return Ok(Some(CopyLock { file })),
                 Err(TryLockError::WouldBlock) => {
                     return Err(DirError::Busy {
                         path: self.shown.clone(),
@@ -406,6 +413,63 @@ impl CopyDir {
             }
         }
         Err(io::Error::from(io::ErrorKind::AlreadyExists).into())
+    }
+
+    /// Fichier de verrou, à lire et compléter : celui que tient `lock`, seul lisible là où un verrou
+    /// interdit toute autre lecture (SMB).
+    ///
+    /// # Errors
+    /// Celles de [`CopyDir::lock`], sauf `Busy`.
+    pub(super) fn lock_file(&self, lock: Option<&CopyLock>) -> Result<File, DirError> {
+        match lock {
+            Some(lock) => Ok(lock.file.try_clone()?),
+            None => self.open_file(&self.root, LOCK, LOCK, OFlags::RDWR | OFlags::CREATE),
+        }
+    }
+
+    /// Chemin montré du fichier de verrou.
+    pub(super) fn lock_path(&self) -> PathBuf {
+        self.shown.join(LOCK)
+    }
+
+    /// Une copie s'écrit dans le dossier. Ne crée rien : sans fichier de verrou, personne ne le tient.
+    pub(super) fn held(&self) -> bool {
+        let file = self.open_file(&self.root, LOCK, LOCK, OFlags::RDWR);
+        file.is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+    }
+
+    /// Retire de la racine les fichiers partiels abandonnés, selon la règle [`abandoned`] ; `dry` :
+    /// dit seulement s'il y en a.
+    pub(super) fn sweep(&self, max_age: Option<Duration>, dry: bool) -> bool {
+        let mut names = Vec::new();
+        let mut left = MAX_SWEPT_ENTRIES;
+        let _ = list(&self.root, |name, kind| {
+            left -= 1;
+            if kind == FileType::RegularFile && orphan_pid(&name).is_some() {
+                names.push(name);
+            }
+            left > 0
+        });
+        let mut found = false;
+        for name in names {
+            let Ok(s) = statat(&self.root, &name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            let secs = u64::try_from(s.st_mtime).unwrap_or(0);
+            let modified = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs));
+            if !abandoned(&name, modified, max_age) {
+                continue;
+            }
+            found = true;
+            // En écriture aussi : NFS ne donne pas de verrou exclusif à une lecture.
+            if !dry
+                && let Ok(file) = self.open_file(&self.root, &name, &name, OFlags::RDWR)
+                && file.try_lock().is_ok()
+            {
+                unlink_ours(&self.root, &name, &file);
+            }
+        }
+        found
     }
 
     /// Ouvre en lecture un fichier ordinaire.
@@ -515,11 +579,12 @@ impl CopyDir {
         p.placed = true;
         // Relevée sous le nom final, pas sur `p` : là où un lien dur a remplacé le renommage, des
         // systèmes de fichiers (sshfs) lui donnent un autre inœud.
-        let id = match statat(&*at, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(s) => identity(&s),
+        let found = match statat(&*at, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(s) => s,
             Err(Errno::NOENT) => return Err(Errno::NOENT.into()),
-            Err(_) => identity(&fstat(&p.file)?),
+            Err(_) => fstat(&p.file)?,
         };
+        let id = identity(&found);
         #[cfg(test)]
         if let Some(hook) = &self.placed_hook {
             hook();
@@ -533,6 +598,7 @@ impl CopyDir {
             Ok(()) | Err(_) => Ok(Placed {
                 name: rel.to_owned(),
                 id,
+                state: state(&found),
             }),
         }
     }
@@ -601,6 +667,13 @@ impl CopyDir {
         unlinkat(&*at, name, AtFlags::empty()).map_err(|e| self.why(&at, name, rel, e))
     }
 
+    /// Supprime `n` si c'est encore `file` ; même limite qu'[`unlink_ours`].
+    pub(super) fn remove_same(&self, n: &LocalName, file: &File) {
+        if let Ok((at, name)) = self.enter(n.as_str()) {
+            unlink_ours(&at, name, file);
+        }
+    }
+
     /// Retire ce que l'application a mis dans une copie qu'elle vient de créer et qui échoue avant sa
     /// table : les fichiers `made` et le verrou, tant que ce sont encore les siens, `origine/`, puis
     /// le dossier. Ce qu'un autre programme y a posé reste, et le dossier avec : seul un dossier vide
@@ -608,12 +681,18 @@ impl CopyDir {
     pub fn discard(&self, made: &[Placed]) {
         for f in made {
             if let Ok((at, name)) = self.enter(&f.name) {
-                unlink_same(&at, name, f.id);
+                unlink_placed(&at, name, f);
             }
         }
         let _ = unlinkat(&*self.root, "origine", AtFlags::REMOVEDIR);
-        if let Some(&id) = self.lock.get() {
-            unlink_same(&self.root, LOCK, id);
+        if let Some(lock) = self.lock.get()
+            && let (Ok(here), Ok(held)) = (
+                statat(&self.root, LOCK, AtFlags::SYMLINK_NOFOLLOW),
+                fstat(lock),
+            )
+            && identity(&here) == identity(&held)
+        {
+            let _ = unlinkat(&self.root, LOCK, AtFlags::empty());
         }
         let cwd = rustix::fs::CWD;
         let here = statat(cwd, &self.shown, AtFlags::SYMLINK_NOFOLLOW);
@@ -624,51 +703,64 @@ impl CopyDir {
         }
     }
 
-    /// Noms présents, triés, `max` au plus : « v1/x.ts », et tels quels les liens, les dossiers que
-    /// la copie ne fabrique pas et tout ce qui n'est pas un fichier, sans y descendre. La table, le
-    /// verrou et les fichiers partiels de l'application n'y sont pas.
+    /// Noms présents, triés, `max` au plus ([`CopyDir::visit`]).
     ///
     /// # Errors
     /// `Io` : dossier illisible.
     pub fn files(&self, max: usize) -> Result<Vec<String>, DirError> {
         let mut found = Vec::new();
+        self.visit(&mut |name| {
+            if found.len() < max {
+                found.push(name);
+            }
+            found.len() < max
+        })?;
+        found.sort_unstable();
+        Ok(found)
+    }
+
+    /// Donne chaque nom présent à `each`, tant qu'il rend vrai : « v1/x.ts », et tels quels les liens,
+    /// les dossiers que la copie ne fabrique pas et tout ce qui n'est pas un fichier, sans y descendre.
+    /// La table, le verrou et les fichiers partiels de l'application n'y sont pas.
+    ///
+    /// # Errors
+    /// `Io` : dossier illisible.
+    pub fn visit(&self, each: &mut dyn FnMut(String) -> bool) -> Result<(), DirError> {
         let mut folders = Vec::new();
+        let mut go = true;
         list(&self.root, |name, kind| {
             if kind == FileType::Directory && made_here(&name) {
                 folders.push(name);
             } else if kind != FileType::RegularFile
                 || !(name == TABLE || name == LOCK || orphan_pid(&name).is_some())
             {
-                found.push(name);
+                go = each(name);
             }
-            found.len() < max
+            go
         })?;
         for folder in folders {
-            if found.len() >= max {
+            if !go {
                 break;
             }
-            self.list_folder(folder, max, &mut found)?;
+            self.visit_folder(folder, &mut |name| {
+                go = each(name);
+                go
+            })?;
         }
-        found.truncate(max);
-        found.sort_unstable();
-        Ok(found)
+        Ok(())
     }
 
-    /// Ajoute à `found` les noms du sous-dossier `folder`, jusqu'à `max` en tout.
-    fn list_folder(
+    /// [`CopyDir::visit`] du sous-dossier `folder`.
+    fn visit_folder(
         &self,
         folder: String,
-        max: usize,
-        found: &mut Vec<String>,
+        each: &mut dyn FnMut(String) -> bool,
     ) -> Result<(), DirError> {
         match self.enter(&format!("{folder}/")) {
-            Ok((at, _)) => list(&at, |name, _| {
-                found.push(format!("{folder}/{name}"));
-                found.len() < max
-            }),
+            Ok((at, _)) => list(&at, |name, _| each(format!("{folder}/{name}"))),
             // Monté, ou remplacé depuis la lecture de la racine : dit sous son nom.
             Err(DirError::Link { .. } | DirError::Occupied { .. } | DirError::Mount { .. }) => {
-                found.push(folder);
+                each(folder);
                 Ok(())
             }
             // Disparu depuis.

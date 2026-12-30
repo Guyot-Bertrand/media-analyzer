@@ -16,13 +16,13 @@ mod copying;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use copying::{
-    NO_LIMIT, again, client, copy, copy_with, fresh, only_folder, opened, received, table,
-    try_copy, walk,
+    NO_LIMIT, OnPart, again, client, copy, copy_with, fresh, only_folder, opened, plant, received,
+    table, try_copy, walk,
 };
 use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
@@ -1266,7 +1266,7 @@ impl CopyBudget for FileLog {
 }
 
 /// Le budget apprend le sort de chaque fichier que la copie crée : vide à sa création, puis gardé
-/// ou supprimé, une fois (original, tables, segment, segment absent, playlist réécrite).
+/// ou supprimé, une fois (verrou, original, tables, segment, segment absent, playlist réécrite).
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn budget_learns_the_fate_of_every_file() {
@@ -1289,7 +1289,7 @@ fn budget_learns_the_fate_of_every_file() {
         copy_with(&p, dest.path(), &new, NET_CONNECTIONS, &log, &none, &|_| {}).expect("copie");
     assert_eq!(out.missing.len(), 1);
     let (kept, removed) = (log.of("kept"), log.of("removed"));
-    assert_eq!((kept.len(), removed.len()), (5, 1), "{kept:?} {removed:?}");
+    assert_eq!((kept.len(), removed.len()), (6, 1), "{kept:?} {removed:?}");
     let mut ended = [kept, removed].concat();
     ended.sort();
     assert_eq!(log.of("opened"), ended);
@@ -1890,40 +1890,6 @@ fn unlisted_files_are_never_replaced() {
         );
     }
     assert_eq!(walk(&plain), ["a.ts"]);
-}
-
-/// Budget sans borne qui appelle `.1` à chaque fichier partiel créé, avant toute écriture, avec son rang
-/// (à partir de 1) et le dossier de la copie.
-struct OnPart<F>(AtomicUsize, F);
-
-impl<F: Fn(usize, &Path) + Sync> OnPart<F> {
-    fn new(f: F) -> OnPart<F> {
-        OnPart(AtomicUsize::new(0), f)
-    }
-}
-
-impl<F: Fn(usize, &Path) + Sync> CopyBudget for OnPart<F> {
-    fn allow(&self, _: u64, _: u64) -> u64 {
-        u64::MAX
-    }
-
-    fn ceiling(&self) -> u64 {
-        u64::MAX
-    }
-
-    fn opened(&self, part: &Path, _: &std::fs::File) {
-        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-        (self.1)(n, part.parent().unwrap());
-    }
-}
-
-/// Pose `name`, d'un autre programme, dans `folder` ; un fichier déjà là est remplacé, pas réécrit.
-fn plant(folder: &Path, name: &str) {
-    let path = folder.join(name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let new = folder.join("neuf");
-    std::fs::write(&new, b"temoin").unwrap();
-    std::fs::rename(&new, &path).unwrap();
 }
 
 fn assert_occupied(r: &Result<CopyOutcome, CopyError>, at: &Path) {

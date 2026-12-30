@@ -428,9 +428,79 @@ fn child_downloads_until_killed() {
     let ws = Arc::new(Workspace::open(&root.join("work")).unwrap().0);
     let t = engine(&ws, Some(root.join("user")));
     for dest in [DownloadDest::Workspace, DownloadDest::Downloads] {
-        t.download_start(request(&url, dest)).unwrap();
+        let copy = Path::new(&url).extension().is_some_and(|e| e == "m3u8");
+        let r = if copy {
+            hls_request(&url, dest, HlsCopyChoice::default())
+        } else {
+            request(&url, dest)
+        };
+        t.download_start(r).unwrap();
     }
     std::thread::sleep(WAIT * 2);
+}
+
+/// Copie tuée (`kill -9`) : au lancement suivant, ses fichiers partiels disparaissent, dans l'espace de
+/// travail et dans Téléchargements ; elle se reprend ensuite dans son dossier.
+#[ma_trace::covers("COPY.RESUME.01", "NET.DL.01")]
+#[test]
+fn killed_copy_is_swept_at_launch() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let stalled = fx.segment(0, 1);
+    server.fault(&stalled, Fault::OnGet(Box::new(Fault::StallAfter(1000))));
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    std::fs::create_dir(&user).unwrap();
+    let mut dead = other_instance(root.path(), server.url(fx.master()).as_str());
+    let of = format!(".media-analyzer-copy-{}-", dead.0.id());
+    let deadline = Instant::now() + WAIT;
+    // Partiels à la racine de chaque copie, une fois le segment bloqué commencé.
+    let parts = |d: &Path| -> Vec<PathBuf> {
+        let copies = std::fs::read_dir(d).into_iter().flatten().flatten();
+        let copies = copies.map(|e| e.path()).filter(|p| p.is_dir());
+        let files = copies.flat_map(|c| names(&c).into_iter().map(move |n| c.join(n)));
+        let ours = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().starts_with(&of);
+        files.filter(ours).collect()
+    };
+    let in_ws = root.path().join("work/downloads");
+    let stuck = |d: &Path| {
+        let found = parts(d);
+        let ready = found.iter().any(|p| {
+            let first = p.with_file_name("v1").join("seg-00001.ts");
+            first.exists() && std::fs::metadata(p).is_ok_and(|m| m.len() > 0)
+        });
+        ready.then_some(found)
+    };
+    let left = loop {
+        if let (Some(a), Some(b)) = (stuck(&in_ws), stuck(&user)) {
+            break [a, b].concat();
+        }
+        assert!(Instant::now() < deadline, "{:?}", names(&user));
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    dead.0.kill().unwrap();
+    dead.0.wait().unwrap();
+    assert!(left.iter().all(|p| p.exists()), "{left:?}");
+    server.clear_faults(&stalled);
+
+    let ws = Arc::new(Workspace::open(&root.path().join("work")).unwrap().0);
+    let t = engine(&ws, Some(user.clone()));
+    t.sweep_unfinished_downloads();
+    let deadline = Instant::now() + WAIT;
+    while left.iter().any(|p| p.exists()) {
+        assert!(Instant::now() < deadline, "{left:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let r = hls_request(
+        server.url(fx.master()).as_str(),
+        DownloadDest::Downloads,
+        HlsCopyChoice::default(),
+    );
+    let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    assert_eq!(info.missing_detail, Some(vec![]));
+    let folder = left[1].parent().unwrap();
+    assert!(Path::new(&info.path.unwrap()).starts_with(folder.canonicalize().unwrap()));
 }
 
 /// Décision du porteur (2026-12-26) : au lancement, les fichiers partiels d'une instance tuée
@@ -1633,10 +1703,99 @@ fn hls_copy_reserves_its_room_against_concurrent_downloads() {
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
 }
 
-/// Une copie relancée va dans un dossier neuf : la première n'est ni reprise ni touchée.
-#[ma_trace::covers("NET.DL.02", "COPY.SAFE.01")]
+/// Revue de sécurité S18 : la réservation d'une copie HLS suit la place que la copie occupe
+/// réellement (son budget), jamais la progression affichée, qui compte aussi les fichiers déjà
+/// présents (reprise). Reprise d'une copie dont un gros fichier est déjà là, téléchargement
+/// simultané : la borne de l'espace de travail tient.
+#[ma_trace::covers("NET.DL.02")]
 #[test]
-fn a_second_copy_takes_a_new_folder() {
+fn resumed_copy_reserves_what_it_writes_not_what_it_skips() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), vec![0x47u8; 3 << 20]).unwrap();
+    std::fs::write(dir.path().join("b.ts"), vec![0x47u8; 2 << 20]).unwrap();
+    std::fs::write(dir.path().join("other.ts"), pattern(5 << 19)).unwrap();
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\na.ts\n#EXTINF:2.000,\nb.ts\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/media.m3u8").to_string();
+    // 1re copie : b absent (404), a copié.
+    server.fault("/b.ts", Fault::NotFound);
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    server.clear_faults("/b.ts");
+    // Reprise : a sauté (3 Mio de progression), b retenu ; 4 Mio de place.
+    server.fault("/b.ts", Fault::OnGet(Box::new(Fault::Hold)));
+    let used = ws.usage().unwrap().instance_bytes;
+    ws.set_max_bytes(Some(used + (4 << 20)));
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    wait_get(&server, "/b.ts");
+    // 2,5 Mio annoncés : la place de la copie (4 Mio, presque rien encore écrit) est réservée.
+    let other = t
+        .download_start(request(
+            server.url("/other.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, oinfo) = wait_download(&t.rx, other);
+    server.clear_faults("/b.ts");
+    let (_, info) = wait_download(&t.rx, id);
+    let max = ws.max_bytes().unwrap();
+    let now = ws.usage().unwrap().instance_bytes;
+    assert!(now <= max, "{now} > {max} ({oinfo:?}, {info:?})");
+    assert_eq!(oinfo.state, DownloadState::Failed, "{oinfo:?}");
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}
+
+/// Relecture z1-I2 : le bilan d'une copie relancée compte les fichiers remplacés et ceux gardés
+/// sans vérification.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn relaunched_copy_reports_replaced_and_unverified_files() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let copy = || {
+        let r = hls_request(
+            server.url(fx.master()).as_str(),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        );
+        let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
+        assert_eq!(info.state, DownloadState::Done, "{info:?}");
+        (info.replaced, info.unverified)
+    };
+    assert_eq!(copy(), (Some(0), Some(0)));
+    let seg = fx.dir().join(fx.segment(0, 0));
+    let bytes = std::fs::read(&seg).unwrap();
+    std::fs::write(&seg, &bytes[188..]).unwrap();
+    server.fault(&fx.segment(0, 2), Fault::NoHead);
+    assert_eq!(copy(), (Some(1), Some(1)));
+}
+
+/// Une copie relancée est reprise dans son dossier ; un fichier que l'utilisateur a changé y reste, dit
+/// à la place d'un segment.
+#[ma_trace::covers("NET.DL.02", "COPY.SAFE.01", "COPY.RESUME.01")]
+#[test]
+fn a_relaunched_copy_keeps_a_file_it_did_not_write() {
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
     let server = TestServer::start(fx.dir().to_owned());
     let ws = workspace();
@@ -1650,20 +1809,52 @@ fn a_second_copy_takes_a_new_folder() {
         let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
         assert_eq!(info.state, DownloadState::Done, "{info:?}");
         assert_eq!((info.replaced, info.unverified), (Some(0), Some(0)));
-        let path = PathBuf::from(info.path.unwrap());
-        copy_folder(&ws.dir().join("downloads"), &server, &path)
+        let path = PathBuf::from(info.path.as_ref().unwrap());
+        let folder = copy_folder(&ws.dir().join("downloads"), &server, &path);
+        (folder, info.missing_detail.unwrap())
     };
-    let first = copy();
+    let (first, missing) = copy();
+    assert_eq!(missing, []);
     let seg = first.join("v1/seg-00001.ts");
     std::fs::write(&seg, b"temoin").unwrap();
-    let second = copy();
-    assert_ne!(first, second);
+    let (second, missing) = copy();
+    assert_eq!(first, second);
     assert_eq!(std::fs::read(&seg).unwrap(), b"temoin");
-    let whole = std::fs::read(second.join("v1/seg-00001.ts")).unwrap();
-    assert_eq!(
-        whole,
-        std::fs::read(fx.dir().join(fx.segment(0, 0))).unwrap()
-    );
+    let path = seg.to_str().unwrap().to_owned();
+    let causes: Vec<_> = missing.into_iter().map(|m| m.cause).collect();
+    assert_eq!(causes, [MissingCause::Occupied { path }]);
+}
+
+/// Dans le dossier Téléchargements aussi, un segment de la copie dont la taille a changé est remplacé ;
+/// les fichiers de l'utilisateur, non.
+#[ma_trace::covers("NET.DL.02", "COPY.RESUME.01")]
+#[test]
+fn changed_size_is_replaced_in_downloads() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let downloads = tempfile::tempdir().unwrap();
+    let t = engine(&ws, Some(downloads.path().to_owned()));
+    let copy = || {
+        let r = hls_request(
+            server.url(fx.master()).as_str(),
+            DownloadDest::Downloads,
+            HlsCopyChoice::default(),
+        );
+        let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
+        assert_eq!(info.state, DownloadState::Done, "{info:?}");
+        let path = PathBuf::from(info.path.as_ref().unwrap());
+        (copy_folder(downloads.path(), &server, &path), info.replaced)
+    };
+    let (first, _) = copy();
+    std::fs::write(first.join("notes.txt"), b"temoin").unwrap();
+    let source = fx.dir().join(fx.segment(0, 1));
+    let bytes = std::fs::read(&source).unwrap();
+    std::fs::write(&source, &bytes[188..]).unwrap();
+    assert_eq!(copy(), (first.clone(), Some(1)));
+    let now = std::fs::read(first.join("v1/seg-00002.ts")).unwrap();
+    assert_eq!(now, &bytes[188..]);
+    assert_eq!(std::fs::read(first.join("notes.txt")).unwrap(), b"temoin");
 }
 
 /// Relecture du lot 1 (I1, m1) : dans le dossier Téléchargements, rien n'est remplacé : un dossier ou

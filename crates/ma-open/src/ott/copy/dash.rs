@@ -10,8 +10,12 @@
 //!   toute réécriture ; ses octets d'origine vont dans `origine/`.
 //! - **Direct** : les segments listés, ou ceux de la fenêtre à l'heure de la copie ([`CopyPlan::at`]).
 //! - **Representation non copiable** : adressage incalculable, modèle qui n'est pas en `http(s)`, ou que
-//!   le MPD réécrit ne désignerait pas ([`uris::Uncopiable`]). Rien n'en est copié, et elle est dite
-//!   absente avec sa raison, que la table garde ([`CopyPlan::uncopiable`]). Une entrée refusée d'une liste ne coûte qu'elle-même.
+//!   le MPD réécrit ne désignerait pas ([`uris::localize`]). Rien n'en est copié, et elle est dite
+//!   absente avec sa raison. La table garde celles de ses adresses qui se calculent et que rien d'autre
+//!   ne demande ([`CopyPlan::uncopiable`]) : aucune, si son adressage est incalculable. Une entrée d'une
+//!   liste qui n'est pas en `http(s)` ne coûte qu'elle-même ; irrésoluble, la Representation entière.
+//! - **Choix gardé** : la liste des Representations est explicite, « les vidéos » comprises : jointe à un
+//!   autre choix ([`TableChoice::union`]), aucune ne se perd.
 
 use super::names::{Group, LocalName, Media, Names, Role};
 use super::table::{TableChoice, Why};
@@ -178,7 +182,7 @@ pub fn plan_dash_sized(
             if live || period.is_none() {
                 duration = span(&segs).unwrap_or(duration);
             }
-            let media = media(client, r, &segs, &mut probes, cancel);
+            let media = media(client, r, &segs, &b.names, &mut probes, cancel);
             let bytes = estimate(r.bandwidth.unwrap_or(0), secs(duration));
             let whole = named_all(&mut b, &segs, &folder, media, &mut ticker, mpd)?;
             if !whole {
@@ -224,10 +228,11 @@ pub fn plan_dash_sized(
         let out = uris::localize(
             &page.text, &model, &base, &fates, &b.names, &mut room, cancel,
         )?;
-        for (rep, why) in out.uncopiable {
+        for (rep, _) in out.uncopiable {
             fates.insert(rep, uris::RepFate::Refused);
             let at = served.witness(&mut sg, rep);
-            b.missing.push(at, not_copied(&why));
+            // Pas « refusée » : l'adresse montrée est valide, c'est la Representation qui ne va pas.
+            b.missing.push(at, MissingReason::Uncopiable);
         }
         for u in out.refused {
             b.missing.push(u, MissingReason::Refused);
@@ -246,7 +251,7 @@ pub fn plan_dash_sized(
         uncopiable,
         items: b.items,
         pages,
-        choice: TableChoice::Dash(choice.clone()),
+        choice: TableChoice::Dash(explicit(choice, &reps)),
         remote: b.remote,
         estimate_bytes,
         live,
@@ -261,6 +266,16 @@ pub fn plan_dash_sized(
     })
 }
 
+/// `choice`, sa liste écrite en entier : `None` y vaut les vidéos de `reps`.
+fn explicit(choice: &DashCopyChoice, reps: &[CopyRep]) -> DashCopyChoice {
+    let videos = reps.iter().filter(|r| r.kind == ContentKind::Video);
+    let videos = || videos.map(|r| r.rep).collect();
+    DashCopyChoice {
+        reps: Some(choice.reps.clone().unwrap_or_else(videos)),
+        ..choice.clone()
+    }
+}
+
 fn group(kind: ContentKind) -> Group {
     match kind {
         ContentKind::Video => Group::Video,
@@ -271,22 +286,13 @@ fn group(kind: ContentKind) -> Group {
     }
 }
 
-/// Raison, dite à l'utilisateur, d'une Representation que le MPD réécrit ne peut pas désigner.
-fn not_copied(why: &uris::Uncopiable) -> MissingReason {
-    match why {
-        // Une adresse irrésoluble.
-        uris::Uncopiable::Init | uris::Uncopiable::Segment(_) => MissingReason::Refused,
-        uris::Uncopiable::Addressing(_)
-        | uris::Uncopiable::InitElsewhere
-        | uris::Uncopiable::Unfaithful => MissingReason::Uncopiable,
-    }
-}
-
-/// Type des segments de `r` : celui du MPD, sinon l'extension de leur adresse, sinon leur tête.
+/// Type des segments de `r` : celui du MPD, sinon celui de `names`, sinon l'extension de leur adresse,
+/// sinon leur tête.
 fn media(
     client: &HttpClient,
     r: &Representation,
     segs: &SegmentIter,
+    names: &Names,
     probes: &mut u32,
     cancel: &AtomicBool,
 ) -> Media {
@@ -295,7 +301,9 @@ fn media(
         Media::Other => {
             let first = resource(segs, 1).map(|r| r.url).filter(web);
             first.and_then(|u| {
-                Media::of_url(&u).or_else(|| {
+                // Déjà nommé par la copie à reprendre : une sonde manquée ne le renomme pas.
+                let known = names.get(&u).and_then(Media::of_name);
+                known.or_else(|| Media::of_url(&u)).or_else(|| {
                     *probes += 1;
                     let ask = *probes <= MAX_PROBES;
                     ask.then(|| probed(client, &(u, 0), cancel)).flatten()

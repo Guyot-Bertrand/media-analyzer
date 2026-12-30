@@ -419,13 +419,15 @@ fn discard_removes_only_what_was_placed() {
         let at = Place::new(how);
         let d = at.open();
         let lock = d.lock().unwrap();
-        let made: Vec<Placed> = ["origine/a.mpd", "origine/b.mpd"]
+        let made: Vec<Placed> = ["origine/a.mpd", "origine/b.mpd", "origine/c.mpd"]
             .map(|n| d.commit(part(&d, "a"), &name(n), false).unwrap())
             .into();
         swap(&at.copy().join("origine/b.mpd"));
+        // Même inœud, autre contenu : comme un fichier qui aurait reçu l'inœud d'un fichier supprimé.
+        fs::write(at.copy().join("origine/c.mpd"), "autre").unwrap();
         fs::write(at.copy().join(TABLE), "autre").unwrap();
         d.discard(&made);
-        assert_eq!(d.files(10).unwrap(), ["origine/b.mpd"]);
+        assert_eq!(d.files(10).unwrap(), ["origine/b.mpd", "origine/c.mpd"]);
         assert_eq!(text(&d, "origine/b.mpd"), "autre");
         assert_eq!(fs::read_to_string(at.copy().join(TABLE)).unwrap(), "autre");
         assert!(!at.copy().join(LOCK).exists());
@@ -472,11 +474,18 @@ fn a_list_survives_a_mount_and_a_vanished_folder() {
     for how in BOTH {
         let d = CopyDir::open(Path::new("/")).unwrap().with(how);
         let mut found = Vec::new();
-        d.list_folder("v7-disparu".to_owned(), 10, &mut found)
-            .unwrap();
+        d.visit_folder("v7-disparu".to_owned(), &mut |n| {
+            found.push(n);
+            true
+        })
+        .unwrap();
         assert_eq!(found, [] as [String; 0]);
         if dev("/proc").is_some() && dev("/proc") != dev("/") {
-            d.list_folder("proc".to_owned(), 10, &mut found).unwrap();
+            d.visit_folder("proc".to_owned(), &mut |n| {
+                found.push(n);
+                true
+            })
+            .unwrap();
             assert_eq!(found, ["proc"]);
         }
     }

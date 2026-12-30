@@ -35,7 +35,8 @@
 //! - **Destination** ([`check_destination`], module `place`) : seule partie du chemin que
 //!   l'application ne choisit pas ; refusée si des lecteurs la liraient autrement que le disque.
 //! - **Exécution** ([`run_copy`], module `run`) : dossier verrouillé et confiné ([`dir`]), table écrite
-//!   avant le premier segment.
+//!   avant le premier segment ; ce que la copie a écrit est prouvé par son journal (module `journal`).
+//! - **Reprise et balayage** ([`resume`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -44,7 +45,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ma_hls::{KeyMethod, MediaPlaylist, Playlist, RenditionKind, Uri, tag_attributes};
 use ma_io::NetErrorKind;
@@ -54,10 +55,12 @@ use url::Url;
 mod dash;
 pub mod dir;
 mod hls;
+mod journal;
 mod mpd;
 pub mod names;
 pub mod open;
 mod place;
+pub mod resume;
 mod run;
 pub mod table;
 
@@ -65,6 +68,7 @@ pub use dash::{CopyRep, DashCopyChoice, FileSizes, plan_dash, plan_dash_sized, p
 pub use place::{PathRisk, check_destination};
 pub use run::{CopyBudget, CopyTarget, DISK_BLOCK, run_copy};
 
+use dir::CopyDir;
 use names::{Group, LocalName, Media, Names, Role};
 use table::{ManifestLine, TableChoice, Why, fingerprint};
 
@@ -91,6 +95,8 @@ pub const MAX_URI_SPANS: usize = 64;
 /// Absents listés au plus (revue S16) ; au-delà, comptés ([`CopyOutcome::missing_more`]),
 /// jamais tus (Ruling 13).
 pub const MAX_MISSING_LISTED: usize = 10_000;
+/// Fichiers étrangers cités au plus ([`CopyOutcome::foreign`]) ; au-delà, comptés.
+pub const MAX_FOREIGN_LISTED: usize = 100;
 /// Pas d'observation de l'annulation dans les boucles du plan (lignes, URI, segments).
 const CANCEL_EVERY: u32 = 1024;
 /// Octets au plus de l'URI d'origine gardés dans l'URL d'une URI refusée qui ne se résout pas.
@@ -315,8 +321,8 @@ pub struct CopyOutcome {
     /// Fichiers d'une copie précédente gardés sans que le serveur ait donné leur taille : rien ne dit
     /// qu'ils sont encore ceux du serveur.
     pub unverified: u32,
-    /// Fichiers du dossier que la copie n'a pas écrits, et ceux qui ne sont que comptés ; jamais
-    /// touchés.
+    /// Fichiers du dossier qui ne sont pas de la copie ([`MAX_FOREIGN_LISTED`] au plus), et le compte
+    /// des autres ; jamais touchés. Celui qui tient la place d'une ressource est dans `missing`.
     pub foreign: Vec<String>,
     pub foreign_more: u64,
 }
@@ -1611,8 +1617,8 @@ pub fn head_of(file: &File) -> std::io::Result<Vec<u8>> {
 /// appel, caché, reconnu par [`orphan_pid`] après un arrêt brutal.
 fn part_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!(
         "{PART_PREFIX}{}-{nanos:x}-{}-0{PART_SUFFIX}",
@@ -1700,14 +1706,26 @@ fn alive(pid: u32) -> bool {
         || !absent(format!("/proc/{pid}"))
 }
 
-/// Revue N1 (Ruling 38 de M8c) : retire, à la racine de `dest` (sans récursion), les `.part`
+/// Vrai si le `.part` de nom `name`, écrit en dernier à `modified`, est abandonné : d'un processus
+/// disparu, ou d'un autre processus que celui-ci et plus vieux que `max_age` (`None` : l'âge ne décide
+/// pas).
+fn abandoned(name: &str, modified: Option<SystemTime>, max_age: Option<Duration>) -> bool {
+    let Some(pid) = orphan_pid(name).filter(|&pid| pid != std::process::id()) else {
+        return false;
+    };
+    let age = modified.and_then(|t| SystemTime::now().duration_since(t).ok());
+    let old = max_age.is_some_and(|max| age.is_some_and(|a| a > max));
+    old || !alive(pid)
+}
+
+/// Revue N1 (Ruling 38 de M8c) : retire, à la racine de la copie `dir` (sans récursion), les `.part`
 /// laissés par une copie interrompue (arrêt brutal) : ceux d'un processus qui n'est plus
 /// vivant, ou d'un autre processus et vieux de plus de 24 h. Ceux du processus courant (copie
-/// simultanée) ne sont jamais touchés, ni aucun fichier verrouillé ([`remove_free`]) ; un lien ou autre chose qu'un fichier ordinaire est
-/// ignoré, jamais suivi. Au plus [`MAX_SWEPT_ENTRIES`] entrées examinées ; toute erreur est
+/// simultanée) ne sont jamais touchés, ni aucun fichier verrouillé ; un lien ou autre chose qu'un
+/// fichier ordinaire est ignoré, jamais suivi. Au plus [`MAX_SWEPT_ENTRIES`] entrées examinées ; toute erreur est
 /// ignorée. Place rendue au budget : aucune (fichiers hors du compte de la copie).
-fn sweep_orphan_parts(dest: &Path) {
-    sweep_parts(dest, Some(ORPHAN_AGE));
+fn sweep_orphan_parts(dir: &CopyDir) {
+    dir.sweep(Some(ORPHAN_AGE), false);
 }
 
 /// Au lancement de l'application (`NET.DL.01`, décision du porteur du 2026-12-26) : comme
@@ -1716,34 +1734,15 @@ fn sweep_orphan_parts(dest: &Path) {
 /// du nom est peut-être une autre instance qui télécharge : son fichier est gardé. Celui d'une
 /// instance d'un autre poste ou d'un conteneur, que `/proc` ne montre pas, est verrouillé.
 pub fn sweep_dead_parts(dir: &Path) {
-    sweep_parts(dir, None);
-}
-
-/// `max_age` : âge au-delà duquel le `.part` d'un processus vivant est retiré ; `None` : jamais.
-fn sweep_parts(dest: &Path, max_age: Option<Duration>) {
-    let Ok(entries) = std::fs::read_dir(dest) else {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let me = std::process::id();
-    let now = std::time::SystemTime::now();
     for entry in entries.take(MAX_SWEPT_ENTRIES).flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(orphan_pid) else {
-            continue;
-        };
-        if pid == me {
-            continue;
-        }
         // `DirEntry::metadata` ne suit pas les liens.
-        let Ok(md) = entry.metadata() else {
-            continue;
-        };
-        if !md.is_file() {
-            continue;
-        }
-        let age = md.modified().ok().and_then(|t| now.duration_since(t).ok());
-        let old = max_age.is_some_and(|max| age.is_some_and(|a| a > max));
-        if old || !alive(pid) {
+        if name.to_str().is_some_and(|n| abandoned(n, None, None))
+            && entry.metadata().is_ok_and(|m| m.is_file())
+        {
             remove_free(&entry.path());
         }
     }
@@ -1833,7 +1832,7 @@ mod tests {
         let inner = dir.join(format!(".media-analyzer-copy-{dead}-1a2b-4-0.part"));
         File::create(&inner).unwrap().set_modified(old).unwrap();
 
-        sweep_orphan_parts(dest.path());
+        sweep_orphan_parts(&CopyDir::open(dest.path()).unwrap());
 
         assert!(!dead_old.exists() && !dead_new.exists());
         assert!(!alive_old.exists());
@@ -1893,12 +1892,12 @@ mod tests {
         let (dead, dead_lock) = held(999_999_999);
         let (alive, alive_lock) = held(1);
         sweep_dead_parts(dest.path());
-        sweep_orphan_parts(dest.path());
+        sweep_orphan_parts(&CopyDir::open(dest.path()).unwrap());
         assert!(dead.exists() && alive.exists());
         drop((dead_lock, alive_lock));
         sweep_dead_parts(dest.path());
         assert!(!dead.exists() && alive.exists());
-        sweep_orphan_parts(dest.path());
+        sweep_orphan_parts(&CopyDir::open(dest.path()).unwrap());
         assert!(!alive.exists());
     }
 

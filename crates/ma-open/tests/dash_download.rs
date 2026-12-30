@@ -1076,3 +1076,42 @@ fn occupied_segment_is_told_and_kept() {
         assert_eq!(out.missing[0].reason, occupied);
     }
 }
+
+/// Entrée de liste irrésoluble : la Representation entière n'est pas copiée. Le bilan le dit de
+/// l'adresse, valide, qui la désigne, et la table de même, s'il y en a une : cette adresse n'est pas « refusée ».
+#[covers("NET.DL.03", "COPY.TABLE.01")]
+#[test]
+fn a_representation_with_an_unresolvable_entry_is_uncopiable() {
+    for (init, second) in [("i.mp4", "http://["), ("http://[", "b.m4s")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mpd = format!(
+            "<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" \
+             mediaPresentationDuration=\"PT4S\" minBufferTime=\"PT1S\" \
+             profiles=\"urn:mpeg:dash:profile:full:2011\">\n<Period>\n\
+             <AdaptationSet mimeType=\"video/mp4\">\n\
+             <Representation id=\"a\" bandwidth=\"1000\" codecs=\"avc1.42c01e\">\
+             <SegmentList duration=\"2\"><Initialization sourceURL=\"{init}\"/>\
+             <SegmentURL media=\"a\"/><SegmentURL media=\"{second}\"/></SegmentList>\
+             </Representation>\n</AdaptationSet>\n</Period>\n</MPD>\n"
+        );
+        std::fs::write(dir.path().join("m.mpd"), mpd).unwrap();
+        let server = TestServer::start(dir.path().to_path_buf());
+        let (url, no) = (server.url("/m.mpd"), AtomicBool::new(false));
+        let p = plan_dash(&client(), &url, &ALL, Names::new(), &no).unwrap();
+        // L'entrée elle-même, si elle est citée, est refusée ; la Representation, non.
+        let cited = p.missing.iter();
+        let found: Vec<_> = cited
+            .filter(|m| m.reason != MissingReason::Refused)
+            .collect();
+        let [missing] = found[..] else {
+            panic!("{:?}", p.missing);
+        };
+        assert_eq!(missing.reason, MissingReason::Uncopiable, "{init}");
+        assert!(missing.url.scheme() == "http", "{missing:?}");
+        // Init irrésoluble : aucune adresse ne se calcule, le MPD désigne la Representation.
+        let first = server.url("/a");
+        assert_eq!(missing.url == first, init == "i.mp4", "{missing:?}");
+        assert_eq!(p.uncopiable.contains(&first), init == "i.mp4");
+        assert!(p.items.is_empty(), "{:?}", p.items);
+    }
+}

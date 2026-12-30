@@ -242,27 +242,30 @@ impl LocalCopy {
         self.index.get(&key(u)).copied()
     }
 
-    /// État de l'adresse `u`. Une ligne `attendu` : le fichier présent fait foi.
+    /// État de l'adresse `u`. Table `en-cours` : le fichier présent fait foi, `copie` disant seulement
+    /// qu'il était là quand elle a été écrite.
     #[must_use]
     pub fn state(&self, u: &Url) -> State<'_> {
         match self.row(u) {
             None => State::NotCopied(NotCopied::Unlisted),
             Some(Row::Manifest(i)) => State::Local(&self.head.manifests[i].original, None),
             Some(Row::Entry(i)) => match &self.entries[i] {
-                Entry::Copied { local, len, .. } => {
-                    State::Local(local, self.head.done.then_some(*len))
+                Entry::Copied { local, len, .. } if self.head.done => {
+                    State::Local(local, Some(*len))
                 }
                 Entry::Absent { why, .. } => State::Absent(why),
                 Entry::Remote { .. } => State::Remote,
                 Entry::Uncopiable { .. } => State::NotCopied(NotCopied::Uncopiable),
                 // Sans adresse : jamais trouvée par elle.
                 Entry::Foreign { .. } => State::NotCopied(NotCopied::Unlisted),
-                Entry::Expected { local, .. } => match self.dir.read(local) {
-                    Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                        State::NotCopied(NotCopied::Pending)
+                Entry::Copied { local, .. } | Entry::Expected { local, .. } => {
+                    match self.dir.read(local) {
+                        Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                            State::NotCopied(NotCopied::Pending)
+                        }
+                        _ => State::Local(local, None),
                     }
-                    _ => State::Local(local, None),
-                },
+                }
             },
         }
     }
