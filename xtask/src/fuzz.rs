@@ -25,7 +25,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 19] = [
+pub const TARGETS: [&str; 20] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -45,6 +45,7 @@ pub const TARGETS: [&str; 19] = [
     "hls_parse",
     "bmff_parse",
     "dash_parse",
+    "copy_table",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -362,6 +363,23 @@ const HLS_FIXTURES: &str = "crates/ma-hls/tests/fixtures";
 /// MPD de test de `ma-dash`, amorces de `dash_parse`.
 const DASH_FIXTURES: &str = "crates/ma-dash/tests/fixtures";
 
+/// Amorce de `copy_table` : une table valide (le corpus n'en contient pas).
+const COPY_TABLE_SEED: &str = "media-analyzer correspondance 1\n\
+etat\ten-cours\n\
+format\tdash\n\
+adresse\thttps://demo:motdepasse@exemple.invalid/a.mpd\n\
+copie\t1798502400000000000\n\
+direct\tnon\n\
+choix\treps=0.0.0,0.0.1\taudio=1\ttext=0\timages=0\n\
+manifeste\tmanifest.mpd\torigine/manifest.mpd\t\
+000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\t\
+https://exemple.invalid/a.mpd\thttps://exemple.invalid/final/a.mpd\n\
+--\n\
+copie\tv1/init.mp4\t812\thttps://exemple.invalid/init.mp4\t=\n\
+absent\tv1/seg-00004.m4s\thttp-404\thttps://exemple.invalid/4.m4s\t=\n\
+attendu\tv1/seg-00005.m4s\t-\thttps://exemple.invalid/5.m4s\t=\n\
+distant\t-\t-\tskd://exemple.invalid/cle\t=\n";
+
 /// Amorces de `hls_parse` : les playlists `*.m3u8` de `dir`. Renvoie le nombre de fichiers
 /// écrits.
 fn seed_hls(dir: &Path, dest: &Path) -> anyhow::Result<usize> {
@@ -530,6 +548,10 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     }
     if target == "hls_parse" {
         return seed_hls(&crate::repo_root().join(HLS_FIXTURES), dest);
+    }
+    if target == "copy_table" {
+        write_seed(dest, "table", COPY_TABLE_SEED.as_bytes())?;
+        return Ok(1);
     }
     if target == "dash_parse" {
         return seed_fixtures(&crate::repo_root().join(DASH_FIXTURES), "mpd", dest);
@@ -1119,7 +1141,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 19);
+        assert_eq!(TARGETS.len(), 20);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des

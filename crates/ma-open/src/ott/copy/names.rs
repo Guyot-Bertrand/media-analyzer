@@ -29,6 +29,7 @@ fn segment(s: &str, max: usize) -> bool {
 pub struct LocalName(String);
 
 impl LocalName {
+    #[must_use]
     pub fn parse(s: &str) -> Option<LocalName> {
         let mut parts = s.split('/');
         let ok = |p: &str| segment(p, MAX_SEGMENT);
@@ -36,11 +37,13 @@ impl LocalName {
         (fits && parts.next().is_none()).then(|| LocalName(s.to_owned()))
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// URI relative de ce fichier depuis le manifeste `manifest` : « seg.ts », « ../a1/seg.ts ».
+    #[must_use]
     pub fn from(&self, manifest: &LocalName) -> String {
         match (self.0.split_once('/'), manifest.0.split_once('/')) {
             (Some((here, file)), Some((there, _))) if here == there => file.to_owned(),
@@ -56,6 +59,7 @@ pub struct CopyDate(String);
 
 impl CopyDate {
     /// Date locale donnée par l'interface, en forme stricte.
+    #[must_use]
     pub fn parse(s: &str) -> Option<CopyDate> {
         if s.len() != 10 {
             return None;
@@ -69,6 +73,7 @@ impl CopyDate {
 
     /// Repli pour un client qui n'envoie pas de date : date UTC de l'instant `unix_ns`, borné aux
     /// années 1970 à 9999.
+    #[must_use]
     pub fn utc(unix_ns: i128) -> CopyDate {
         const LAST_NS: i128 = 253_402_300_799 * 1_000_000_000;
         let mut s = format_datetime(DateTime {
@@ -85,6 +90,7 @@ pub struct CopyName(String);
 
 impl CopyName {
     /// `<hôte assaini>-<date>` ; port explicite compris, `copie` s'il ne reste rien de l'hôte.
+    #[must_use]
     pub fn new(url: &Url, date: &CopyDate) -> CopyName {
         let mut host = url.host_str().unwrap_or_default().to_ascii_lowercase();
         if let Some(port) = url.port() {
@@ -105,11 +111,13 @@ impl CopyName {
     }
 
     /// Relit un nom de dossier reçu de l'extérieur.
+    #[must_use]
     pub fn parse(s: &str) -> Option<CopyName> {
         segment(s, MAX_COPY_NAME).then(|| CopyName(s.to_owned()))
     }
 
     /// Ce nom, suivi de « -n » (nom pris ; `n` ≥ 2).
+    #[must_use]
     pub fn numbered(&self, n: u32) -> CopyName {
         let suffix = format!("-{n}");
         let mut name = self.0.clone();
@@ -118,6 +126,7 @@ impl CopyName {
         CopyName(name)
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -182,6 +191,7 @@ const KNOWN: [Media; 12] = [
 ];
 
 impl Media {
+    #[must_use]
     pub fn ext(self) -> &'static str {
         match self {
             Media::Ts => "ts",
@@ -263,6 +273,7 @@ impl Media {
 
     /// Type annoncé par un MPD (`@mimeType`, `@codecs`). Sans `@mimeType`, des codecs seuls disent
     /// un segment MP4.
+    #[must_use]
     pub fn of_mime(mime: Option<&str>, codecs: Option<&str>) -> Media {
         let Some(mime) = mime else {
             return if codecs.is_some() {
@@ -289,6 +300,7 @@ impl Media {
     }
 
     /// Extension de l'adresse, si elle est dans la liste fermée.
+    #[must_use]
     pub fn of_url(u: &Url) -> Option<Media> {
         let (_, ext) = u.path_segments()?.next_back()?.rsplit_once('.')?;
         KNOWN
@@ -336,6 +348,7 @@ fn folder_of(name: &LocalName) -> &str {
 }
 
 impl Names {
+    #[must_use]
     pub fn new() -> Names {
         Names::default()
     }

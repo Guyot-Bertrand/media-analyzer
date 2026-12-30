@@ -103,10 +103,9 @@ use url::Url;
 mod dash;
 mod hls;
 mod mpd;
+pub mod names;
 mod place;
-// Employé à partir de la Tâche 2 de M8g ; les noms attendent jusque-là.
-#[allow(dead_code)]
-mod names;
+pub mod table;
 
 pub use dash::{CopyRep, DashCopyChoice, FileSizes, plan_dash, plan_dash_sized, plan_dash_with};
 
