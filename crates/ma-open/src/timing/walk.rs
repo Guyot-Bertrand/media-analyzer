@@ -413,10 +413,14 @@ impl Ground {
     }
 
     pub(crate) fn axis(&self) -> Axis<'_> {
-        let main = self.references.main;
-        let picture = main.map_or(PICTURE, |(rate, _)| to_ticks(2, field(rate)).max(1));
+        let picture = picture_ticks(self.references.main.map(|m| m.0));
         Axis::new(picture, &self.references)
     }
+}
+
+/// Place d'une image sans instant de décodage sur l'axe, à la cadence de référence `rate` de la vidéo.
+pub(super) fn picture_ticks(rate: Option<Rational>) -> i64 {
+    rate.map_or(PICTURE, |rate| to_ticks(2, field(rate)).max(1))
 }
 
 fn pcrs<'a>(

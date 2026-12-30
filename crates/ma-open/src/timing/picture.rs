@@ -40,14 +40,35 @@ pub struct PictureTimes {
     pub size: u32,
 }
 
-/// Instant de décodage de l'image `idx`, en ticks de 27 MHz ; `None` : elle n'en a pas, ou n'existe pas.
-pub(super) fn decode_time(pictures: &Pictures<'_>, idx: u32) -> Result<Option<i64>, Stop> {
+/// Temps de l'axe entre la 1re image d'un tronçon, `first`, et l'image `idx` du même tronçon, comme
+/// [`Clock`](super::walk) le compte ; `picture` : place d'une image sans instant de décodage. `None` : `idx` n'en
+/// a pas, ou n'existe pas.
+pub(super) fn axis_offset(
+    pictures: &Pictures<'_>,
+    (first, idx): (u32, u32),
+    picture: i64,
+    stopped: Stopped<'_>,
+) -> Result<Option<i64>, Stop> {
+    let time = |p: &Pic| p.sure_dts().map(|t| to_ticks(t, p.time_base));
     if idx >= pictures.count() {
         return Ok(None);
     }
-    let pics = pictures.read(idx..idx + 1)?;
-    let p = pics.first();
-    Ok(p.and_then(|p| p.dts.map(|t| to_ticks(t, p.time_base))))
+    let Some(to) = pictures.read(idx..idx + 1)?.first().and_then(time) else {
+        return Ok(None);
+    };
+    // Des images perdues ouvrent peut-être le tronçon : la 1re datée le cale. Une seule lecture d'ordinaire.
+    let (mut from, mut page) = (first, 1);
+    while from <= idx {
+        stopped()?;
+        let end = from.saturating_add(page).min(idx.saturating_add(1));
+        let pics = pictures.read(from..end)?;
+        if let Some((p, base)) = pics.iter().find_map(|p| Some((p, time(p)?))) {
+            let before = i64::from(p.idx - first).saturating_mul(picture);
+            return Ok(Some(before.saturating_add(to.saturating_sub(base))));
+        }
+        (from, page) = (end, PAGE);
+    }
+    Ok(None)
 }
 
 /// `None` : aucune image de ce rang.

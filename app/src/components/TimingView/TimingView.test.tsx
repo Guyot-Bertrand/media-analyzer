@@ -273,6 +273,25 @@ describe("cursor", () => {
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(500));
   });
 
+  test("a click on a lost picture goes to one whose time is read", async () => {
+    covers("UI.TIMING.02");
+    const t = engine();
+    // Une image perdue ouvre le tronçon d'après la rupture : aucun horodatage, donc aucun instant.
+    t.on("timing_picture", (r) => {
+      const value = syntheticTimingPicture(r.video, r.decode_idx);
+      if (r.decode_idx === TIMING_AFTER) {
+        Object.assign(value, { dts: null, pts: null, margin: null, margin_reason: "start_lost" });
+        delete value.at;
+      }
+      return { type: "ready", session: r.session, value };
+    });
+    const { store } = show(t);
+    const p = await drift();
+    act(() => p.click((timingInstant(TIMING_AFTER) / TIMING_DURATION) * 1000));
+    await waitFor(() => expect([TIMING_AFTER - 1, TIMING_AFTER + 1]).toContain(store.getState().current?.presIdx));
+    await waitFor(() => expect(status()).toMatch(/^00:.*marge/));
+  });
+
   test("a picture next to a break has no cadence nor audio offset, and says why", async () => {
     covers("UI.TIMING.02");
     const { store } = show(engine());

@@ -1279,19 +1279,16 @@ impl<'a> WindowStats<'a> {
 
 // ------------------------------------------------------------------ image
 
-/// Instant sur l'axe de l'image `idx`, dont le DTS est `dts` : celui de l'analyse, si elle est finie. Elle ne laisse
-/// pas l'axe reculer avec les DTS : après un tel défaut, l'instant n'est pas sûr dans ce tronçon.
+/// Instant sur l'axe de l'image `idx` : celui de l'analyse, si elle est finie ; `None` pour une image perdue, qui
+/// n'en a pas de lu. L'analyse ne laisse pas l'axe reculer avec les DTS : après un tel défaut, l'instant n'est pas sûr
+/// dans ce tronçon.
 fn axis_time(
     core: &Core,
     session: &Session,
     media: &dyn MediaFile,
     (video, idx): (u32, u32),
-    dts: Option<i64>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<i64>, ApiError> {
-    let Some(dts) = dts else {
-        return Ok(None);
-    };
     let (ta, store) = (timing_of(media)?, media.store());
     core.timing_read(session, media, video, cancel, |now, _| {
         // Règles coupées : rien ne dit si les DTS avancent.
@@ -1311,9 +1308,11 @@ fn axis_time(
         if back.any(|e| (segment.first_idx..=idx).contains(&e.first_idx)) {
             return Ok(None);
         }
-        let from = ta.decode_time(video, segment.first_idx);
+        let info = store.timing_info(run, video).map_err(db)?;
+        let cadence = info.and_then(|i| i.cadence).map(|(num, den, _)| (num, den));
+        let from = ta.axis_offset(video, (segment.first_idx, idx), cadence, cancel);
         let from = from.map_err(|e| convert::check_error(&e))?;
-        let at = from.map(|from| segment.start.0.saturating_add(dts.saturating_sub(from)));
+        let at = from.map(|from| segment.start.0.saturating_add(from));
         Ok(at.filter(|at| (segment.start.0..=segment.end.0).contains(at)))
     })
 }
@@ -1355,7 +1354,11 @@ pub(crate) fn picture(
             TimingReason::NoArrival
         })
     };
-    let at = axis_time(core, session, media, (video, decode_idx), p.dts, cancel)?;
+    let at = if p.dts.is_some() {
+        axis_time(core, session, media, (video, decode_idx), cancel)?
+    } else {
+        None
+    };
     let eb_delay = match at.filter(|_| eb_delay) {
         Some(at) => core.timing_read(session, media, video, cancel, |_, passed| {
             buffers::eb_delay(media, passed, (video, decode_idx), at, cancel)

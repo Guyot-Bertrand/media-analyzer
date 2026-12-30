@@ -455,7 +455,8 @@ const PICK_READS = 4;
 
 /**
  * Image la plus proche de l'instant `t` : les tranches en donnent une à quelques images près, l'instant exact de
- * celle-ci la corrige. Sans lui (analyse en cours), la première estimation.
+ * celle-ci la corrige. Sans lui (analyse en cours), la première estimation. Une image perdue n'a pas d'instant à
+ * elle : la suivante est essayée, dont l'instant est lu.
  */
 async function nearest(client: EngineClient, of: { session: SessionId; video: number }, knots: readonly Knot[], t: number, guess: number): Promise<number> {
   let best = { idx: guess, off: Infinity };
@@ -463,6 +464,10 @@ async function nearest(client: EngineClient, of: { session: SessionId; video: nu
   for (let idx = guess; seen.size < PICK_READS && !seen.has(idx); ) {
     seen.add(idx);
     const read = await client.query("timing_picture", { ...of, decode_idx: idx }).catch(() => null);
+    if (read !== null && read.at === undefined && read.dts === null) {
+      idx += 1;
+      continue;
+    }
     const period = periodAt(knots, idx);
     if (read?.at === undefined || period === null) break;
     const off = t - read.at;
