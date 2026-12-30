@@ -100,7 +100,7 @@ body{margin:0}
 
   <sc-if value="{{isSheet}}" hint-placeholder-val="{{ false }}">
     <div style="flex: 1; min-height: 0; position: relative">
-      <dc-import name="AudioSheet" lang="{{lang}}" theme="{{theme}}" ex="{{ex}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+      <dc-import name="FicheView" lang="{{lang}}" theme="{{theme}}" ex="{{ficheEx}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
     </div>
   </sc-if>
 
@@ -117,7 +117,7 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["radio","raw","tv","hls"],"default":"radio"},"q1":{"editor":"enum","options":["table","overview"],"default":"table"},"q3":{"editor":"enum","options":["syntax","audio"],"default":"syntax"},"view":{"editor":"enum","options":["main","sheet","wave","loud","tracks"],"default":"main"},"bare":{"editor":"boolean","default":false},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":560}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["radio","raw","tv","hls","ts","ts264"],"default":"radio"},"q1":{"editor":"enum","options":["table","overview"],"default":"table"},"q3":{"editor":"enum","options":["syntax","audio"],"default":"syntax"},"view":{"editor":"enum","options":["main","sheet","wave","loud","tracks"],"default":"main"},"bare":{"editor":"boolean","default":false},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":560}}'>
 const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',err:'#FF6B61',gapBg:'rgba(255,107,97,0.16)',series:'#5AA9E6',computed:'#A3ADBB',uncutHatch:'rgba(143,163,181,0.22)'},
   light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',err:'#C4232D',gapBg:'rgba(196,35,45,0.10)',series:'#1E6BB0',computed:'#4A5568',uncutHatch:'rgba(74,93,110,0.18)'}};
 const L={
@@ -146,7 +146,12 @@ const EX={
     gaps:{},bad:{2001:['CRC1 erroné','CRC1 mismatch']},tracks:[['—','AC-3 · 2.0 · 192 kb/s','6 000 trames · 1 abîmée','6,000 frames · 1 damaged',192,0,[333],1]]},
   tv:{track:'0x0101 · AC-3 · fra · 5.1',prog:['Programme 1 « Chaîne Démo » · 4 pistes audio','Program 1 “Chaîne Démo” · 4 audio tracks'],total:225000,cur:22626,ms:32,size:1792,br:'448',ch:['3/2 + LFE','3/2 + LFE'],crc:true,computed:false,pos:n=>'pkt '+(9230000+n*10)+' · 0x0101',end:'02:00:00',dur:7200,
     gaps:{22626:['CC attendu 4, reçu 6 · PID 0x0101','expected CC 4, received 6 · PID 0x0101']},bad:{},
-    tracks:[['0x0101','AC-3 · fra · 5.1 · 448 kb/s','225 000 trames · 1 perte','225,000 frames · 1 loss',448,0,[101],1],['0x0102','E-AC-3 · qaa · 2.0 · 1 sous-flux','225 000 trames · 0 perte','225,000 frames · 0 loss',128,0,[],0],['0x0103','MPEG-1 L2 · fra · audiodescription','300 000 trames · 0 perte','300,000 frames · 0 loss',128,0,[],0],['0x0104','AC-4 · fra','non découpée','not split',0,0,[],0,['Non découpée : AC-4 n’est pas encore pris en charge (M13). Transport et débits restent mesurés.','Not split: AC-4 is not supported yet (M13). Transport and bitrates are still measured.']]]},
+    tracks:[['0x0100','H.264 · 1920 × 1080i25 (vidéo)','180 000 images · 7,6 Mbit/s moyen','180,000 pictures · 7.6 Mbit/s average',7600,1100,[],0],['0x0101','AC-3 · fra · 5.1 · 448 kb/s','225 000 trames · 1 perte','225,000 frames · 1 loss',448,0,[101],1],['0x0102','E-AC-3 · qaa · 2.0 · 1 sous-flux','225 000 trames · 0 perte','225,000 frames · 0 loss',128,0,[],0],['0x0103','MPEG-1 L2 · fra · audiodescription','300 000 trames · 0 perte','300,000 frames · 0 loss',128,0,[],0],['0x0104','AC-4 · fra','non découpée','not split',0,0,[],0,['Non découpée : AC-4 n’est pas encore pris en charge (M13). Transport et débits restent mesurés.','Not split: AC-4 is not supported yet (M13). Transport and bitrates are still measured.']]]},
+
+  ts:{track:'',prog:['Programme 1 « Canal Démo UHD » · 5 pistes','Program 1 “Canal Démo UHD” · 5 tracks'],total:100,cur:18,ms:20,size:0,br:'',ch:['',''],crc:false,computed:false,pos:n=>'',end:'00:23:01',dur:1381,gaps:{},bad:{},
+    tracks:[['0x0100','HEVC Main 10 · 3840 × 2160p50 (vidéo)','69 092 images · 22,4 Mbit/s moyen','69,092 pictures · 22.4 Mbit/s average',22400,1100,[],1],['0x0101','AAC-LC · fra · 2.0 · 192 kb/s','64 735 trames · 3 pertes','64,735 frames · 3 losses',192,6,[96,428,742],0],['0x0102','E-AC-3 · eng · 5.1 · 640 kb/s','43 157 trames','43,157 frames',640,0,[],0],['0x0103','DVB Subtitles · fra','','',0,0,[],0,['Données : analysées avec M10. Débit mesuré dans l’onglet Débits.','Data: analyzed with M10. Bitrate measured in the Bitrates tab.']],['0x01F4','SCTE-35','','',0,0,[],0,['Données : analysées avec M10.','Data: analyzed with M10.']]]},
+  ts264:{track:'',prog:['Programme 1 « Régie A » · 2 pistes','Program 1 “Régie A” · 2 tracks'],total:100,cur:94,ms:20,size:0,br:'',ch:['',''],crc:false,computed:false,pos:n=>'',end:'01:00:00',dur:3600,gaps:{},bad:{},
+    tracks:[['0x0100','H.264 High 4.0 · 1920 × 1080i25 (vidéo)','90 000 images · 11,8 Mbit/s moyen','90,000 pictures · 11.8 Mbit/s average',11800,900,[],1],['0x0101','MPEG-1 L2 · 2.0 · 192 kb/s','150 000 trames','150,000 frames',192,0,[],0]]},
   hls:{track:'audio_fra · AAC-LC · fra · 2.0',prog:['Rendu audio_fra · 2 rendus','Rendition audio_fra · 2 renditions'],total:8438,cur:3102,ms:1024/48,size:342,vbr:1,br:'128',ch:['2.0','2.0'],crc:false,computed:false,pos:n=>'seg_00'+String(Math.floor((n-1)*1024/48000/6)).padStart(2,'0')+'.aac',end:'00:03:00',dur:180,
     gaps:{},bad:{},tracks:[['fra','AAC-LC · fra · 2.0 · 128 kb/s','8 438 trames · 30 segments','8,438 frames · 30 segments',128,8,[],1],['eng','AAC-LC · eng · 2.0 · 128 kb/s','non ouvert','not open',0,0,[],0,['Autre rendu : un rendu à la fois. Le choisir rouvre le contenu sur ce rendu (règle de M8).','Other rendition: one at a time. Choosing it reopens the content on this rendition (M8 rule).']]]}
 };
@@ -184,16 +189,17 @@ class Component extends DCLogic {
         tip: i === 1 && E.computed ? (en ? 'Computed time (c): frames since the start × duration' : 'Temps calculé (c) : trames depuis le début × durée') : ''})).filter((c, i) => !(compact && W[i] === '0'));
       rows.push({isGap: false, isRow: true, sel: String(cur), bg: cur ? t.sel : (bad ? t.gapBg : 'transparent'), bar: cur ? t.acc : (bad ? t.err : 'transparent'), color: t.tx, cells});
     }
-    const pts = (base, vbr, seed) => Array.from({length: 61}, (_, i) => { const v = vbr ? base + vbr * Math.sin(i * 0.9 + seed) + vbr * 0.6 * Math.cos(i * 0.37) : base; return (i / 60 * 1000).toFixed(1) + ',' + (90 - v / 520 * 80).toFixed(1); }).join(' ');
+    const pts = (base, vbr, seed) => Array.from({length: 61}, (_, i) => { const v = vbr ? base + vbr * Math.sin(i * 0.9 + seed) + vbr * 0.6 * Math.cos(i * 0.37) : base; return (i / 60 * 1000).toFixed(1) + ',' + (90 - v / (base * 1.4 || 1) * 80).toFixed(1); }).join(' ');
     const trackRows = E.tracks.map((r, i) => { const cur = i === 0 && ex !== 'hls' ? true : (ex === 'hls' && i === 0), uncut = !!r[8];
       return {pid: r[0], label: r[1], sub: en ? r[3] : r[2], curA: String(cur), bar: cur ? t.acc : 'transparent', bg: cur ? t.sel : 'transparent', weight: cur ? 600 : 400,
         italic: uncut ? 'italic' : 'normal', color: uncut ? t.tx3 : t.tx, hasLed: r[6].length > 0, uncut, graph: !uncut, why: uncut ? r[8][en ? 1 : 0] : '',
-        pts: uncut ? '' : pts(r[4], r[5], i), lineC: t.series, losses: r[6].map(x => String(x)), range: uncut ? '' : r[4] + ' kb/s', alt: r[1] + ' — ' + (en ? 'bitrate over time' : 'débit dans le temps'),
+        pts: uncut ? '' : pts(r[4], r[5], i), lineC: t.series, losses: r[6].map(x => String(x)), range: uncut ? '' : (r[4] >= 1000 ? (r[4] / 1000).toFixed(1).replace('.', en ? '.' : ',') + ' Mbit/s' : r[4] + ' kb/s'), alt: r[1] + ' — ' + (en ? 'bitrate over time' : 'débit dans le temps'),
         tip: r[1] + ' — ' + (en ? r[3] : r[2]) + (uncut ? '' : (en ? ' · double-click: choose this track' : ' · double-clic : choisir cette piste'))}; });
     const ticksN = compact ? 3 : 5;
     const bare = !!this.props.bare;
     const R = (view === 'wave' && !bare) || view === 'loud' ? s.res[view] : null;
     return {
+      ficheEx: {radio: 'mp2radio', raw: 'ac3raw', tv: 'ac3tv', hls: 'aachls'}[ex] || 'ac3tv',
       t, s, theme, lang, ex, compact, subs, notJudged: view === 'sheet' ? '' : s.notJudged,
       hasSubs: !bare, waveBand: bare && view === 'wave', isTable: (view === 'main' && mainK === 'table') || (bare && view === 'wave'), isTracks: (view === 'main' && mainK === 'overview') || view === 'tracks', isSheet: view === 'sheet', isReserved: !!R,
       trackLabel: E.track, tableSum: nf(E.total, lang) + (en ? ' frames · ' : ' trames · ') + E.end + (E.computed ? (en ? ' · computed times' : ' · temps calculés') : ''),

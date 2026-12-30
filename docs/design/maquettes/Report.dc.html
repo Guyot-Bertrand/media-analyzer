@@ -150,52 +150,52 @@ const L={
       f1:'Initialization segment missing: codec unknown, pictures not decoded',f2:'2 emsg boxes: urn:scte:scte35:2013:bin, https://aomedia.org/emsg/ID3'}}
 };
 const TSMSG=[
-  {id:'cc',k:'err',fam:'TS',sub:'TR 101 290-1',img:null,pos:null,at:9.65,group:true,children:[
-    {id:'cc1',k:'err',fam:'TS',sub:'TR 101 290-1',img:6670,pos:416874960,at:9.65},
-    {id:'cc2',k:'err',fam:'TS',sub:'TR 101 290-1',img:29561,pos:1847562480,at:42.8},
-    {id:'cc3',k:'err',fam:'TS',sub:'TR 101 290-1',img:51253,pos:3203312448,at:74.2}]},
-  {id:'pcr',k:'warn',fam:'TS',sub:'TR 101 290-2',img:43634,pos:2727124992,at:63.2},
-  {id:'dvb',k:'warn',fam:'Vidéo',famEn:'Video',sub:'DVB',img:12452,pos:778431672,at:18.0},
-  {id:'prog',k:'info',fam:'TS',sub:'PSI/SI',img:null,pos:0,at:0},
-  {id:'pcrpid',k:'info',fam:'TS',sub:'PSI/SI',img:null,pos:376,at:0},
-  {id:'prof',k:'info',fam:'HEVC',sub:'Profiles',img:0,pos:1128,at:0},
-  {id:'eac',k:'info',fam:'Audio',sub:'Parsing',img:null,pos:2256,at:0},
-  {id:'sub',k:'info',fam:'TS',sub:'Parsing',img:null,pos:4888,at:0},
-  {id:'scte',k:'info',fam:'TS',sub:'Parsing',img:null,pos:9212,at:0},
+  {id:'cc',sc:['0x0101','prog'],k:'err',fam:'TS',sub:'TR 101 290-1',img:null,pos:null,at:9.65,group:true,children:[
+    {id:'cc1',sc:['0x0101','prog'],k:'err',fam:'TS',sub:'TR 101 290-1',img:6670,pos:416874960,at:9.65},
+    {id:'cc2',sc:['0x0101','prog'],k:'err',fam:'TS',sub:'TR 101 290-1',img:29561,pos:1847562480,at:42.8},
+    {id:'cc3',sc:['0x0101','prog'],k:'err',fam:'TS',sub:'TR 101 290-1',img:51253,pos:3203312448,at:74.2}]},
+  {id:'pcr',sc:['0x0100','prog'],k:'warn',fam:'TS',sub:'TR 101 290-2',img:43634,pos:2727124992,at:63.2},
+  {id:'dvb',sc:['0x0100','prog'],k:'warn',fam:'Vidéo',famEn:'Video',sub:'DVB',img:12452,pos:778431672,at:18.0},
+  {id:'prog',sc:['prog'],k:'info',fam:'TS',sub:'PSI/SI',img:null,pos:0,at:0},
+  {id:'pcrpid',sc:['prog','0x0100'],k:'info',fam:'TS',sub:'PSI/SI',img:null,pos:376,at:0},
+  {id:'prof',sc:['0x0100','prog'],k:'info',fam:'HEVC',sub:'Profiles',img:0,pos:1128,at:0},
+  {id:'eac',sc:['0x0102','prog'],k:'info',fam:'Audio',sub:'Parsing',img:null,pos:2256,at:0},
+  {id:'sub',sc:['0x0103','prog'],k:'info',fam:'TS',sub:'Parsing',img:null,pos:4888,at:0},
+  {id:'scte',sc:['0x01F4','prog'],k:'info',fam:'TS',sub:'Parsing',img:null,pos:9212,at:0},
   {id:'idx',k:'info',fam:'TS',sub:'Indexing',img:null,pos:null,at:100}
 ];
 const OTTMSG=[
-  {id:'o1',k:'err',fam:'HLS',sub:'Playlist',img:8100,posTxt:['1080p · ligne 37','1080p · line 37'],link:true,at:0},
-  {id:'o2',k:'err',fam:'HLS',sub:'Alignement',subEn:'Alignment',img:7650,posTxt:['720p · ligne 29','720p · line 29'],link:true,at:0},
+  {id:'o1',sc:['v1080'],k:'err',fam:'HLS',sub:'Playlist',img:8100,posTxt:['1080p · ligne 37','1080p · line 37'],link:true,at:0},
+  {id:'o2',sc:['v720'],k:'err',fam:'HLS',sub:'Alignement',subEn:'Alignment',img:7650,posTxt:['720p · ligne 29','720p · line 29'],link:true,at:0},
   {id:'o3',k:'err',fam:'HLS',sub:'Accès',subEn:'Access',img:null,posTxt:['master · ligne 13','master · line 13'],link:true,at:0},
-  {id:'o4',k:'err',fam:'HLS',sub:'Reconstitution',subEn:'Reconstruction',img:3300,posTxt:['seg. 389','seg. 389'],recon:true,at:0},
-  {id:'o5',k:'warn',fam:'HLS',sub:'Playlist',img:null,posTxt:['1080p · ligne 38','1080p · line 38'],link:true,at:0},
-  {id:'o6',k:'warn',fam:'TS',sub:'TR 101 290-1',img:3600,posTxt:['seg. 391 + 0x0','seg. 391 + 0x0'],recon:true,at:0},
-  {id:'o7',k:'info',fam:'HLS',sub:'Reconstitution',subEn:'Reconstruction',img:null,posTxt:['—','—'],at:0},
-  {id:'o8',k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['seg. 367 + 0x178','seg. 367 + 0x178'],at:0}
+  {id:'o4',sc:['v1080'],k:'err',fam:'HLS',sub:'Reconstitution',subEn:'Reconstruction',img:3300,posTxt:['seg. 389','seg. 389'],recon:true,at:0},
+  {id:'o5',sc:['v1080'],k:'warn',fam:'HLS',sub:'Playlist',img:null,posTxt:['1080p · ligne 38','1080p · line 38'],link:true,at:0},
+  {id:'o6',sc:['0x0100','v1080'],k:'warn',fam:'TS',sub:'TR 101 290-1',img:3600,posTxt:['seg. 391 + 0x0','seg. 391 + 0x0'],recon:true,at:0},
+  {id:'o7',sc:['v1080'],k:'info',fam:'HLS',sub:'Reconstitution',subEn:'Reconstruction',img:null,posTxt:['—','—'],at:0},
+  {id:'o8',sc:['0x0100','v1080'],k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['seg. 367 + 0x178','seg. 367 + 0x178'],at:0}
 ];
 const DASHMSG=[
-  {id:'d1',k:'warn',fam:'DASH',sub:'SegmentTimeline',img:7200,posTxt:['Period[0]/AdaptationSet[0]/Representation[v720]','Period[0]/AdaptationSet[0]/Representation[v720]'],link:true,at:0},
+  {id:'d1',sc:['v720','p0'],k:'warn',fam:'DASH',sub:'SegmentTimeline',img:7200,posTxt:['Period[0]/AdaptationSet[0]/Representation[v720]','Period[0]/AdaptationSet[0]/Representation[v720]'],link:true,at:0},
   {id:'d2',k:'warn',fam:'DASH',sub:'MPD',img:null,posTxt:['MPD@type','MPD@type'],link:true,at:0},
-  {id:'d3',k:'info',fam:'DASH',sub:'EventStream',img:null,posTxt:['Period[0]/EventStream[0]','Period[0]/EventStream[0]'],link:true,at:0}
+  {id:'d3',sc:['ev0','p0'],k:'info',fam:'DASH',sub:'EventStream',img:null,posTxt:['Period[0]/EventStream[0]','Period[0]/EventStream[0]'],link:true,at:0}
 ];
 const MP4MSG=[
-  {id:'m3',k:'err',fam:'MP4',sub:'stss',img:null,posTxt:['moov/trak[1]/…/stss @ 0x6AC7621D','moov/trak[1]/…/stss @ 0x6AC7621D'],at:0},
-  {id:'m1',k:'warn',fam:'MP4',sub:'Structure',img:null,posTxt:['moov @ 0x6AC1E171','moov @ 0x6AC1E171'],at:0},
-  {id:'m2',k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['0x00000028','0x00000028'],at:0}
+  {id:'m3',sc:['track 1','moov'],k:'err',fam:'MP4',sub:'stss',img:null,posTxt:['moov/trak[1]/…/stss @ 0x6AC7621D','moov/trak[1]/…/stss @ 0x6AC7621D'],at:0},
+  {id:'m1',sc:['moov'],k:'warn',fam:'MP4',sub:'Structure',img:null,posTxt:['moov @ 0x6AC1E171','moov @ 0x6AC1E171'],at:0},
+  {id:'m2',sc:['track 1','moov'],k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['0x00000028','0x00000028'],at:0}
 ];
 const FRAGMSG=[
-  {id:'f1',k:'warn',fam:'MP4',sub:'Init',img:null,posTxt:['seg_0415.m4s + 0x0','seg_0415.m4s + 0x0'],at:0},
-  {id:'f2',k:'info',fam:'MP4',sub:'emsg',img:null,posTxt:['seg_0415.m4s + 0x18','seg_0415.m4s + 0x18'],at:0}
+  {id:'f1',sc:['track 1'],k:'warn',fam:'MP4',sub:'Init',img:null,posTxt:['seg_0415.m4s + 0x0','seg_0415.m4s + 0x0'],at:0},
+  {id:'f2',sc:['fev'],k:'info',fam:'MP4',sub:'emsg',img:null,posTxt:['seg_0415.m4s + 0x18','seg_0415.m4s + 0x18'],at:0}
 ];
 const FAMS=['TS','Vidéo','H.264','HEVC','MPEG-2','HLS','DASH','MP4','Audio'];
 const VSUBS=[['Timing','Timing','Dérive des horodatages : marge avant décodage, cadence, écart audio/vidéo'],['Buffer','Buffer','Débordement ou vidage des buffers du décodeur (T-STD, CPB, DPB, VBV)'],['Ordre des unités','Unit order','Ordre et présence des unités NAL ou des en-têtes dans chaque access unit'],['Profil','Profile','Outils utilisés compatibles avec le profil déclaré'],['Niveau','Level','Définition, cadence, débit et tampons dans les limites du niveau'],['Ordre de sortie','Output order','Réordonnancement et tampon d’images, sur le flux entier'],['Systèmes (13818-1)','Systems (13818-1)','Transport de la vidéo dans le TS : AUD, descripteurs vidéo du PMT'],['DVB','DVB','ETSI TS 101 154 — activé dans Réglages'],['HDR','HDR','Cohérence PQ/HLG, mastering display et CLL']];
 const TIMMSG=[
-  {id:'eb',k:'err',fam:'Vidéo',famEn:'Video',sub:'Buffer',img:84830,pos:4253021696,at:0,timing:true},
-  {id:'mrg',k:'warn',fam:'Vidéo',famEn:'Video',sub:'Timing',img:79100,pos:3966290896,at:0,timing:true},
-  {id:'cad',k:'info',fam:'Vidéo',famEn:'Video',sub:'Timing',img:32512,pos:1630298112,at:0,timing:true},
-  {id:'prog264',k:'info',fam:'TS',sub:'PSI/SI',img:null,pos:0,at:0},
-  {id:'h264p264',k:'info',fam:'H.264',sub:'Profiles',img:0,pos:1128,at:0}
+  {id:'eb',sc:['0x0100','prog'],k:'err',fam:'Vidéo',famEn:'Video',sub:'Buffer',img:84830,pos:4253021696,at:0,timing:true},
+  {id:'mrg',sc:['0x0100','prog'],k:'warn',fam:'Vidéo',famEn:'Video',sub:'Timing',img:79100,pos:3966290896,at:0,timing:true},
+  {id:'cad',sc:['0x0100','prog'],k:'info',fam:'Vidéo',famEn:'Video',sub:'Timing',img:32512,pos:1630298112,at:0,timing:true},
+  {id:'prog264',sc:['prog'],k:'info',fam:'TS',sub:'PSI/SI',img:null,pos:0,at:0},
+  {id:'h264p264',sc:['0x0100','prog'],k:'info',fam:'H.264',sub:'Profiles',img:0,pos:1128,at:0}
 ];
 const HINTS={eb:['Le délai du multiplexeur est peut-être trop court, ou l’horloge du codeur dérive (−660 ms/h) : vérifier sa référence d’horloge.','The multiplexer delay may be too short, or the encoder clock drifts (−660 ms/h): check its clock reference.'],
   mrg:['La marge baisse de 11 ms par minute : l’horloge du codeur dérive par rapport au PCR.','The margin drops 11 ms per minute: the encoder clock drifts against the PCR.'],

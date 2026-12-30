@@ -10,6 +10,9 @@ Le fonctionnel reste défini par `docs/01-analyse-fonctionnelle.md`, la stack pa
 
 ---
 
+
+> **Navigation (2026-12-30)** : la sélection dans l'arbre pilote la fenêtre (onglets, panneau Données, bande du bas, filtre du rapport) pour toutes les sources. Voir « M9 › Navigation par la sélection dans l'arbre » et la planche `NavMatrice`. Cette règle prévaut sur les listes d'onglets des sections M8 à M8f.
+
 ## 1. Lire le format `.dc.html`
 
 Chaque fichier = un composant.
@@ -424,7 +427,12 @@ Données d'exemple (noms factices, chemins sous `/home/demo/`) :
 - **FrameStrip** : prop `mode` — `strip` (piste audio), `ref` (piste de référence d'un programme, avec la mention), `bar` (barre de position seule, 44 px).
 - **AudioView** : prop `bare` (sans sous-onglets : les onglets sont ceux de `Main`) ; `view` : `wave` (place M9b + liste des trames), `tracks`, `loud`.
 - **Débits sur une piste** (porteur, 2026-12-30) : l'onglet Débits reste sur une piste et montre le débit de la piste seule — `BitrateView track={pid, name, nominal, vbr, ymax, unit, share, marks, axis, nominalLabel, cursor}` : une série, débit annoncé (ou moyen pour la vidéo, ou calculé des tailles de trame pour un fichier brut) en tireté, pertes en trait `--err` (le débit y chute), tableau min / moyen / max et part du multiplex. Les pistes data embarquées dans la vidéo (sous-titres CEA-608/708, AFD…) : à décider en M10.
-- **Portée** : ce modèle est la règle pour **toutes** les sources (TS vidéo, HLS, DASH, MP4, fragment), pas seulement l'audio. Dans les maquettes, seules les sources M9 (`radio`, `ac3`, `tv`, `hlsaudio`) le montrent ; les pages 1 à 7 gardent l'ancienne barre d'onglets en attendant leur reprise : en cas d'écart, la table ci-dessus prévaut. La syntaxe d'une table PAT / PMT est à dessiner avec cette reprise.
+- **Portée** : ce modèle est la règle pour **toutes** les sources, et toutes les maquettes le suivent depuis le 2026-12-30 (pages 1 à 10). En cas d'écart entre une ancienne description d'onglets (sections M8 à M8f ci-dessus) et la table ci-dessus, la table prévaut.
+- **Toutes les sources dans `Main`** : `NAV` couvre `ts`, `ts264`, `mp4`, `fragment`, `hls`, `cmaf`, `dash` et les sources audio. Niveaux supplémentaires : `variant` (variante HLS/CMAF, Period DASH ; onglets `VARTABS` : Segments, Manifeste, Transport, Débits selon le format), `box` (boîte MP4 ou init CMAF : onglet Boîtes), `data` (sous-titres, SCTE-35, ID3, emsg : carte « analysé avec M10 » et Débits), `closed` (variante non analysée, injoignable, rendu séparé, Representation non analysée : carte avec l'action). Onglets vidéo par format : `VIDTABS` (Timing pour TS et MP4 seulement). Une Representation DASH est une piste vidéo.
+- **Onglet demandé sans nœud** (`TABNODE`) : `tab="transport"` sélectionne la racine d'un TS, `tab="segments"` la variante 1080p, `tab="boxes"` la racine MP4, etc. Les anciennes planches restent donc valables sans prop `node`.
+- **Tables PSI/SI** : `SyntaxView audio="tbl_pat1 | tbl_pat6 | tbl_sdt | tbl_cat"` — volet « Section » (en-tête long : table_id, section_length, version…) et volet de la boucle (programmes, services avec service_descriptor), CRC_32 vérifié, hexadécimal ; pas de fiche.
+- **Rapport** : tous les jeux de messages portent `sc` (PID, programme, variante, boîte) ; à la racine, le rapport est complet.
+- **Pistes audio des sources vidéo** : les maquettes réutilisent les jeux de démonstration audio (`AMAP`) ; seule l'étiquette de la piste est juste, les valeurs de trame sont celles des exemples M9.
 
 ### Comportements
 

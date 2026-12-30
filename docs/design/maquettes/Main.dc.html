@@ -71,8 +71,8 @@ body{margin:0}
           <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px">
             <div role="status" style="max-width: 520px; display: flex; gap: 12px; padding: 16px 18px; border: 1px solid {{t.line2}}; border-radius: 8px; background: {{t.bg2}}">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 1px"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.6 5.6l12.8 12.8"></path></svg>
-              <div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 600">{{infoTitle}}</span><span style="color: {{t.tx2}}; line-height: 18px">{{infoBody}}</span>
-                <span><button style="height: 26px; margin-top: 4px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer">{{infoBtn}}</button></span></div>
+              <div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 600">{{infoT}}</span><span style="color: {{t.tx2}}; line-height: 18px">{{infoB}}</span>
+                <span><button style="height: 26px; margin-top: 4px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer">{{infoBt}}</button></span></div>
             </div>
           </div>
         </sc-if>
@@ -126,7 +126,7 @@ body{margin:0}
   </div>
 
   <div style="height: {{thumbH}}px; flex: none; position: relative; border-top: 1px solid {{t.line}}">
-    <dc-import name="Thumbnails" lang="{{lang}}" theme="{{theme}}" audio="{{thumbAudio}}" strip-mode="{{stripMode}}" selector="tree" stations="menu" frames="{{frames}}" current="{{fd}}" on-pick="{{pick}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+    <dc-import name="Thumbnails" lang="{{lang}}" theme="{{theme}}" bar-only="{{thumbBar}}" label="{{stripLabel}}" audio="{{thumbAudio}}" strip-mode="{{stripMode}}" selector="tree" stations="menu" frames="{{frames}}" current="{{fd}}" on-pick="{{pick}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
   </div>
 
   <div style="height: {{reportH}}px; flex: none; display: flex; flex-direction: column; border-top: 1px solid {{t.line}}">
@@ -214,6 +214,82 @@ const NINFO={
   'hlsaudio:root':['Manifeste','Manifest',[['URL','URL','https://radio-lab.local/live/audio/master.m3u8'],['Type','Type','master · audio seul'],['Rendus','Renditions','2 · fra (ouvert), eng'],['Segments','Segments','6 s · packed audio AAC']]],
   'hlsaudio:closed':['Rendu','Rendition',[['Rendu','Rendition','audio_eng · eng'],['Codec','Codec','AAC-LC 2.0'],['État','State','non ouvert : un rendu à la fois']]]
 };
+/* Sources des pages 1 à 7, même modèle de navigation */
+Object.assign(NAV, {
+  ts:{def:'v',root:'ts',nodes:{ts:['root','DEMO_UHD_20261014_2000.ts'],pat:['table','PAT','ts','0x0000'],cat:['table','CAT','ts','0x0001'],sdt:['table','SDT','ts','0x0011'],
+    prog:['prog','Canal Démo UHD','ts','prog'],v:['video','0x0100 · HEVC','prog','0x0100'],a1:['audio','0x0101 · AAC-LC · fra','prog','0x0101'],a2:['audio','0x0102 · E-AC-3 · eng','prog','0x0102'],
+    sub:['data','0x0103 · DVB Subtitles','prog','0x0103','data'],scte:['data','0x01F4 · SCTE-35','prog','0x01F4','data']}},
+  ts264:{def:'v',root:'ts',nodes:{ts:['root','regie_A_20261222_0600.ts'],pat:['table','PAT','ts','0x0000'],sdt:['table','SDT','ts','0x0011'],
+    prog:['prog','Régie A','ts','prog'],v:['video','0x0100 · H.264','prog','0x0100'],a1:['audio','0x0101 · MPEG-1 L2','prog','0x0101']}},
+  mp4:{def:'trak1',root:'mp4',nodes:{mp4:['root','film.mp4'],ftyp:['box','ftyp','mp4','ftyp'],mdat:['box','mdat','mp4','mdat'],moov:['box','moov','mp4','moov'],
+    trak1:['video','trak 1 · H.264','moov','track 1'],trak2:['audio','trak 2 · AAC · fra','moov','track 2'],trak3:['audio','trak 3 · AC-3 · eng','moov','track 3']}},
+  fragment:{def:'ft1',root:'frag',nodes:{frag:['root','seg_0415.m4s'],ft1:['video','Piste 1','frag','track 1'],fev:['data','emsg · 2 événements','frag','fev','data']}},
+  hls:{def:'vid',root:'m',nodes:{m:['root','master.m3u8'],v1080:['variant','1080p','m','v1080'],tsv:['variant','Transport Stream','v1080','v1080'],pmt:['variant','Programme 1 · PMT','tsv','v1080'],
+    vid:['video','0x0100 · H.264','pmt','0x0100'],aud:['audio','0x0101 · AAC','pmt','0x0101'],id3:['data','0x0102 · ID3','pmt','0x0102','data'],sc:['data','0x01F4 · SCTE-35','pmt','0x01F4','data'],
+    v720:['closed','720p','m','v720','var'],v540:['closed','540p','m','v540','var'],v360:['closed','360p','m','v360','unreach'],afra:['closed','audio fra','m','afra','rend'],aeng:['closed','audio eng','m','aeng','rend']}},
+  cmaf:{def:'trk1',root:'m',nodes:{m:['root','master.m3u8'],v1080:['variant','1080p','m','v1080'],init:['box','init.mp4','v1080','v1080'],trk1:['video','Vidéo H.264 · piste 1','v1080','0x0100'],
+    v720:['closed','720p','m','v720','var'],v540:['closed','540p','m','v540','var'],v360:['closed','360p','m','v360','unreach'],afra:['closed','audio fra','m','afra','rend'],aeng:['closed','audio eng','m','aeng','rend']}},
+  dash:{def:'r1080',root:'mpd',nodes:{mpd:['root','manifest.mpd'],p0:['variant','Period[0]','mpd','p0'],as0:['variant','AdaptationSet[0] · vidéo','p0','p0'],r1080:['video','v1080','as0','v1080'],
+    r720:['closed','v720','as0','v720','rep'],r540:['closed','v540','as0','v540','rep'],as1:['closed','AdaptationSet[1] · audio','p0','as1','rend'],ev0:['data','EventStream · SCTE-35','p0','ev0','data'],p1:['variant','Period[1]','mpd','p1']}}
+});
+Object.assign(ROOTTABS, {ts:['transport','bitrate'],ts264:['transport','bitrate'],mp4:['boxes','transport','bitrate'],fragment:['boxes'],hls:['variants','manifest'],cmaf:['variants','manifest'],dash:['manifest']});
+const VARTABS={hls:['segments','manifest','transport','bitrate'],cmaf:['segments','manifest','bitrate'],dash:['segments','bitrate']};
+const VIDTABS={ts:['video','syntax','bitrate','timing'],ts264:['video','syntax','bitrate','timing'],mp4:['video','syntax','bitrate','timing'],tv:['video','syntax','bitrate','timing'],hls:['video','syntax','bitrate'],cmaf:['video','syntax','bitrate'],dash:['video','syntax','bitrate'],fragment:['video','syntax']};
+LVTABS.box = ['boxes']; LVTABS.data = ['info','bitrate'];
+/* onglet demandé sans nœud → nœud qui le porte */
+const TABNODE={ts:{transport:'ts'},ts264:{transport:'ts'},radio:{transport:'ts'},tv:{transport:'ts'},mp4:{boxes:'mp4',transport:'mp4'},fragment:{boxes:'frag'},
+  hls:{segments:'v1080',manifest:'v1080',transport:'v1080',variants:'m'},cmaf:{segments:'v1080',manifest:'v1080',variants:'m'},dash:{manifest:'mpd',segments:'p0'}};
+/* piste audio d'une source vidéo → jeu de démonstration audio (bande, données, syntaxe) */
+const AMAP={'ts:a1':['hls','aachls'],'ts:a2':['tv','ac3tv'],'ts264:a1':['radio','mp2radio'],'mp4:trak2':['hls','aachls'],'mp4:trak3':['raw','ac3raw'],'hls:aud':['hls','aachls'],'radio:a12':['radio','mp2radio']};
+/* syntaxe des tables */
+const TBL={'radio:pat':'pat6','tv:pat':'pat1','ts:pat':'pat1','ts264:pat':'pat1','radio:sdt':'sdt','tv:sdt':'sdt','ts:sdt':'sdt','ts264:sdt':'sdt','ts:cat':'cat'};
+const INFO={
+  data:[['Piste de données non analysée','Data track not analyzed'],['Sous-titres, SCTE-35, ID3 et emsg sont analysés avec M10. Le transport et le débit de la piste restent mesurés.','Subtitles, SCTE-35, ID3 and emsg are analyzed with M10. The track’s transport and bitrate are still measured.'],['Voir le débit','Show bitrate']],
+  var:[['Variante non analysée','Variant not analyzed'],['Un média à la fois (règle de M8) : analyser cette variante la rend examinable et rouvre le contenu sur elle.','One media at a time (M8 rule): analyzing this variant makes it examinable and reopens the content on it.'],['Analyser cette variante','Analyze this variant']],
+  unreach:[['Variante injoignable','Variant unreachable'],['HTTP 404 sur 360p/index.m3u8 : la playlist n’a pas pu être lue.','HTTP 404 on 360p/index.m3u8: the playlist could not be read.'],['Réessayer','Retry']],
+  rend:[['Rendu audio séparé','Separate audio rendition'],['Le choisir rouvre le contenu sur ce rendu (M9) ; la vidéo de la variante n’est plus examinée en même temps.','Choosing it reopens the content on this rendition (M9); the variant’s video is no longer examined at the same time.'],['Ouvrir ce rendu','Open this rendition']],
+  rep:[['Representation non analysée','Representation not analyzed'],['Un média à la fois : analyser cette Representation rouvre le contenu sur elle.','One media at a time: analyzing this Representation reopens the content on it.'],['Analyser cette Representation','Analyze this Representation']]};
+Object.assign(NINFO, {
+  'ts:root':['Fichier','File',[['Nom','Name','DEMO_UHD_20261014_2000.ts'],['Format','Format','MPEG-2 TS · 188 o'],['Taille','Size','4,02 Go'],['Durée','Duration','00:23:01'],['Programmes','Programs','1'],['Pistes','Tracks','1 vidéo · 2 audio · 2 données'],['Débit total','Total bitrate','25,00 Mbit/s (CBR)']]],
+  'ts:prog':['Programme','Program',[['Programme','Program','1 · « Canal Démo UHD »'],['Service','Service','télévision UHD (0x1F)'],['PMT','PMT','PID 0x1000'],['PCR','PCR','PID 0x0100'],['Pistes','Tracks','HEVC · AAC-LC · E-AC-3 · sous-titres · SCTE-35'],['Débit','Bitrate','≈ 23,5 Mbit/s']]],
+  'ts:table':['Table','Table',[['PID','PID','selon la table'],['Version','Version','0'],['Répétition','Repetition','≤ 100 ms (PAT), ≤ 2 s (SDT)']]],
+  'ts:data':['Piste','Track',[['Type','Type','données'],['Analyse','Analysis','avec M10'],['Débit','Bitrate','mesuré (onglet Débits)']]],
+  'ts264:root':['Fichier','File',[['Nom','Name','regie_A_20261222_0600.ts'],['Format','Format','MPEG-2 TS · 188 o'],['Taille','Size','5,62 Go'],['Durée','Duration','01:00:00'],['Pistes','Tracks','1 vidéo · 1 audio']]],
+  'ts264:prog':['Programme','Program',[['Programme','Program','1 · « Régie A »'],['PMT','PMT','PID 0x1000'],['PCR','PCR','PID 0x0100'],['Pistes','Tracks','H.264 · MPEG-1 L2']]],
+  'ts264:table':['Table','Table',[['PID','PID','selon la table'],['Version','Version','0']]],
+  'mp4:root':['Fichier','File',[['Nom','Name','film.mp4'],['Marque','Brand','isom · iso2 avc1 mp41'],['Taille','Size','1,79 Go'],['Durée','Duration','00:30:00'],['Pistes','Tracks','1 vidéo · 2 audio'],['moov','moov','en fin de fichier']]],
+  'mp4:box':['Boîte','Box',[['Boîte','Box','choisie dans l’arbre'],['Vue','View','onglet Boîtes, centré sur elle']]],
+  'fragment:root':['Fichier','File',[['Nom','Name','seg_0415.m4s'],['Type','Type','fragment fMP4 sans moov'],['Taille','Size','4,65 Mo'],['Fragments','Fragments','3']]],
+  'fragment:data':['Événements','Events',[['emsg','emsg','2 · SCTE-35, ID3'],['Analyse','Analysis','avec M10']]],
+  'hls:root':['Manifeste','Manifest',[['URL','URL','https://packager-lab.local/live/ch1/master.m3u8'],['Type','Type','master · direct'],['Variantes','Variants','4 · 1 injoignable'],['Rendus','Renditions','2 audio']]],
+  'hls:variant':['Variante','Variant',[['Variante','Variant','1080p · 6 Mb/s'],['Codecs','Codecs','avc1.640028, mp4a.40.2'],['Segments','Segments','10 listés · 48 reconstitués'],['Conteneur','Container','TS · 188 o']]],
+  'hls:closed':['Élément','Item',[['État','State','non ouvert'],['Règle','Rule','un média à la fois']]],
+  'hls:data':['Piste','Track',[['Type','Type','données (ID3, SCTE-35)'],['Analyse','Analysis','avec M10']]],
+  'cmaf:root':['Manifeste','Manifest',[['URL','URL','https://packager-lab.local/live/ch1_cmaf/master.m3u8'],['Type','Type','master · CMAF'],['Variantes','Variants','4']]],
+  'cmaf:variant':['Variante','Variant',[['Variante','Variant','1080p · 6 Mb/s'],['Conteneur','Container','fMP4 / CMAF'],['Init','Init','init.mp4']]],
+  'cmaf:box':['Boîte','Box',[['Fichier','File','init.mp4'],['Contenu','Content','ftyp · moov · avc1 / avcC']]],
+  'cmaf:closed':['Élément','Item',[['État','State','non ouvert'],['Règle','Rule','un média à la fois']]],
+  'dash:root':['Manifeste','Manifest',[['URL','URL','https://packager-lab.local/live/ch1_dash/manifest.mpd'],['Type','Type','dynamic · 2 Period'],['Profil','Profile','isoff-live:2011']]],
+  'dash:variant':['Period','Period',[['Period','Period','p0 · début PT0S'],['AdaptationSet','AdaptationSet','vidéo · audio'],['EventStream','EventStream','SCTE-35']]],
+  'dash:closed':['Élément','Item',[['État','State','non analysé'],['Règle','Rule','un média à la fois']]],
+  'dash:data':['Événements','Events',[['EventStream','EventStream','SCTE-35 · 2 Event'],['Analyse','Analysis','avec M10']]]
+});
+Object.assign(TRK, {
+  'ts:v':['HEVC Main 10 · 3840 × 2160p50','HEVC',22400,1100,28000,'Mbit/s',89.6,[],'00:04:09 · 23,1 Mbit/s'],
+  'ts:a1':['AAC-LC · fra · 2.0','AAC',192,6,240,'kb/s',0.8,[9.65,42.8,74.2],'00:04:09 · 190 kb/s'],
+  'ts:a2':['E-AC-3 · eng · 5.1','E-AC-3',640,0,800,'kb/s',2.6,[],'00:04:09 · 640 kb/s'],
+  'ts:sub':['DVB Subtitles · fra','DVB-SUB',30,20,80,'kb/s',0.1,[],'00:04:09 · 12 kb/s'],
+  'ts:scte':['SCTE-35','SCTE-35',2,1,10,'kb/s',0,[],'00:04:09 · 1 kb/s'],
+  'ts264:v':['H.264 High 4.0 · 1920 × 1080i25','H.264',11800,900,15000,'Mbit/s',94.4,[],'00:56:33 · 12,1 Mbit/s'],
+  'ts264:a1':['MPEG-1 L2 · 2.0','MP2',192,0,240,'kb/s',1.5,[],'00:56:33 · 192 kb/s'],
+  'mp4:trak1':['H.264 High 4.0 · 1920 × 1080p25','H.264',7460,1300,10000,'Mbit/s',96.8,[],'00:04:48 · 7,12 Mbit/s'],
+  'mp4:trak2':['AAC-LC · fra · 2.0','AAC',128,8,160,'kb/s',1.7,[],'00:04:48 · 131 kb/s'],
+  'mp4:trak3':['AC-3 · eng · 2/0','AC-3',192,0,240,'kb/s',2.5,[],'00:04:48 · 192 kb/s'],
+  'hls:vid':['H.264 · 1080p25','H.264',5800,700,8000,'Mbit/s',96.0,[],'00:04:48 · 5,9 Mbit/s'],
+  'hls:aud':['AAC · fra · 2.0','AAC',128,6,160,'kb/s',2.1,[],'00:04:48 · 129 kb/s'],
+  'cmaf:trk1':['H.264 · 1080p25','H.264',5800,700,8000,'Mbit/s',0,[],'00:04:48 · 5,9 Mbit/s'],
+  'dash:r1080':['v1080 · H.264','H.264',6000,600,8000,'Mbit/s',0,[],'00:04:48 · 6,1 Mbit/s']});
+Object.assign(TAXIS, {ts:['00:00','05:45','11:30','17:15','23:01'],ts264:['00:00','15:00','30:00','45:00','60:00'],mp4:['00:00','07:30','15:00','22:30','30:00'],hls:['00:00','01:27','02:54','04:21','05:48'],cmaf:['00:00','01:27','02:54','04:21','05:48'],dash:['00:00','01:27','02:54','04:21','05:48']});
 const AEX={radio:'radio',ac3:'raw',tv:'tv',hlsaudio:'hls'};
 const ASYN={radio:'mp2radio',ac3:'ac3raw',tv:'ac3tv',hlsaudio:'aachls'};
 class Component extends DCLogic {
@@ -241,14 +317,18 @@ class Component extends DCLogic {
     else if (!analyzed) keys = q1 === 'manifest' ? ['manifest'] : ['variants', 'manifest'];
     else keys = ['video', 'syntax', 'transport', 'bitrate', 'segments', 'manifest'];
     const NV = NAV[source];
-    const node = NV ? (this.state.node ?? (this.props.node || NV.def)) : null;
+    const defNode = NV ? ((source === 'hls' || source === 'cmaf' || source === 'dash') && !analyzed ? NV.root : NV.def) : null;
+    const tabNode = NV && !this.props.node && this.props.tab && TABNODE[source] ? TABNODE[source][this.props.tab] : null;
+    const node = NV ? (this.state.node ?? (this.props.node || tabNode || defNode)) : null;
     const ND = NV ? (NV.nodes[node] || NV.nodes[NV.def]) : null;
     const level = ND ? ND[0] : null;
-    if (NV) keys = level === 'root' ? ROOTTABS[source] : LVTABS[level];
+    if (NV) keys = level === 'root' ? (source === 'hls' && !analyzed && q1 === 'manifest' ? ['manifest'] : ROOTTABS[source]) : level === 'variant' ? VARTABS[source] : level === 'video' ? (VIDTABS[source] || LVTABS.video) : (level === 'data' && !/^0x/.test(ND[3] || '') ? ['info'] : LVTABS[level]);
+    const AM = NV ? (AMAP[source + ':' + node] || [AEX[source] || 'hls', ASYN[source] || 'aachls']) : null;
+    const vidSrc = !AEX[source] || source === 'tv';
     const defTab = NV ? keys[0] : keys[0] === 'audio' ? 'audio' : !analyzed ? keys[0] : (source === 'mp4' ? 'transport' : (source === 'dash' ? 'manifest' : 'video'));
     let tab = this.state.tab ?? this.props.tab ?? defTab;
     if (keys.indexOf(tab) < 0) tab = defTab;
-    const AL = NV ? (level === 'audio' ? {syntax: {radio: 'err', ac3: 'err', tv: 'err', hlsaudio: 'ok'}[source]} : level === 'root' ? {transport: 'err'} : level === 'video' ? {syntax: 'ok', timing: 'ok'} : {}) : null;
+    const AL = NV ? (level === 'audio' ? {syntax: {radio: 'err', ac3: 'err', tv: 'err', hlsaudio: 'ok'}[source] || 'ok'} : level === 'root' ? ({ts: {transport: indexing < 100 ? 'run' : 'err'}, ts264: {transport: 'ok'}, mp4: {boxes: 'err', transport: 'info'}, fragment: {boxes: 'warn'}, hls: {variants: 'err', manifest: 'err'}, cmaf: {variants: 'err', manifest: 'err'}, dash: {manifest: 'warn'}}[source] || {transport: 'err'}) : level === 'video' ? ({ts: {syntax: 'warn', timing: indexing < 100 ? 'run' : 'ok'}, ts264: {syntax: 'ok', timing: 'err'}, mp4: {syntax: 'ok', timing: 'info'}}[source] || {syntax: 'ok'}) : level === 'variant' ? {segments: 'err', manifest: 'err', transport: 'warn'} : level === 'box' ? {boxes: 'err'} : {}) : null;
     const leds = AL ? AL : ott ? {syntax: 'ok', transport: 'warn', segments: 'err', manifest: 'err', variants: 'err'}
       : (source === 'mp4' ? {syntax: 'ok', transport: 'info', boxes: 'err', timing: 'info'} : (source === 'fragment' ? {syntax: 'ok', boxes: 'warn'} : (source === 'ts264' ? {syntax: 'ok', transport: 'ok', timing: 'err'} : {syntax: 'warn', fiche: 'warn', transport: indexing < 100 ? 'run' : 'err', timing: indexing < 100 ? 'run' : 'ok'})));
     const tabs = keys.map(k => {
@@ -286,21 +366,22 @@ class Component extends DCLogic {
       streamLabel = lang === 'en' ? 'Audio track' : 'Piste audio'; streamDesc = AS[0]; streamPid = AS[1]; }
     else if (source === 'tv') { streamDesc = 'H.264 High 4.0 · 1920 × 1080i25'; streamPid = '0x0100'; }
     else if (source === 'fragment') { streamDesc = 'seg_0415.m4s · fMP4'; streamPid = 'track 1'; }
+    const IKD = ND && ND[4] && INFO[ND[4]] ? INFO[ND[4]] : null;
     return {
       t, s, lang, theme, compact, indexing, tabs, cur, fd, source, analyzed,
       origin: this.props.origin ?? 'a', detail: this.props.detail ?? 'bottom', subtab: this.props.subtab ?? 'segments',
-      menu: this.props.menu ?? 'none', playlist: source === 'dash' ? 'mpd' : (analyzed ? '1080p' : 'master'),
+      menu: this.props.menu ?? 'none', playlist: source === 'dash' ? 'mpd' : (level === 'root' || !analyzed ? 'master' : '1080p'),
       frames: compact ? frSet.slice(2, 9) : frSet,
       pick: (d) => this.setState({frame: d}),
       isVideo: tab === 'video' && source !== 'fragment', isFragment: tab === 'video' && source === 'fragment',
       onAll: NV ? () => this.setState({node: NV.root}) : null, hasCrumbs: !!NV, noCrumbs: !NV, crumbs, node: node || '', onSelect: (id) => this.setState({node: id}),
       isWave: tab === 'wave', isLoud: tab === 'loud', isTracks: tab === 'tracks', isInfo: tab === 'info',
-      infoTitle: level === 'uncut' ? (en ? 'Track not split: AC-4' : 'Piste non découpée : AC-4') : (en ? 'Rendition not open' : 'Rendu non ouvert'),
-      infoBody: level === 'uncut' ? (en ? 'AC-4 is not supported yet (M13): no frame navigation, no sheet. Its transport and bitrate are still measured (Bitrates tab).' : 'AC-4 n’est pas encore pris en charge (M13) : ni navigation par trame ni fiche. Son transport et son débit restent mesurés (onglet Débits).') : (en ? 'One rendition is open at a time (M8 rule). Opening audio_eng reopens the content on this rendition.' : 'Un seul rendu est ouvert à la fois (règle de M8). Ouvrir audio_eng rouvre le contenu sur ce rendu.'),
-      infoBtn: level === 'uncut' ? (en ? 'Show bitrate' : 'Voir le débit') : (en ? 'Open this rendition' : 'Ouvrir ce rendu'),
-      isTableSyn: tab === 'syntax' && level === 'table', tableTxt: en ? 'Syntax of the selected table (sections, fields, descriptors): same Syntax view as for a track, drawn when pages 1 to 7 move to this navigation.' : 'Syntaxe de la table choisie (sections, champs, descripteurs) : même vue Syntaxe que pour une piste, dessinée quand les pages 1 à 7 passeront à cette navigation.',
-      audioEx: AEX[source] || 'radio', audioOn,
-      thumbAudio: NV ? (level === 'video' || (level === 'prog' && source === 'tv') ? 'none' : AEX[source]) : 'none',
+      infoT: IKD ? IKD[0][en ? 1 : 0] : level === 'uncut' ? (en ? 'Track not split: AC-4' : 'Piste non découpée : AC-4') : (en ? 'Rendition not open' : 'Rendu non ouvert'),
+      infoB: IKD ? IKD[1][en ? 1 : 0] : level === 'uncut' ? (en ? 'AC-4 is not supported yet (M13): no frame navigation, no sheet. Its transport and bitrate are still measured (Bitrates tab).' : 'AC-4 n’est pas encore pris en charge (M13) : ni navigation par trame ni fiche. Son transport et son débit restent mesurés (onglet Débits).') : (en ? 'One rendition is open at a time (M8 rule). Opening audio_eng reopens the content on this rendition.' : 'Un seul rendu est ouvert à la fois (règle de M8). Ouvrir audio_eng rouvre le contenu sur ce rendu.'),
+      infoBt: IKD ? IKD[2][en ? 1 : 0] : level === 'uncut' ? (en ? 'Show bitrate' : 'Voir le débit') : (en ? 'Open this rendition' : 'Ouvrir ce rendu'),
+      isTableSyn: false, tableTxt: en ? 'Syntax of the selected table (sections, fields, descriptors): same Syntax view as for a track, drawn when pages 1 to 7 move to this navigation.' : 'Syntaxe de la table choisie (sections, champs, descripteurs) : même vue Syntaxe que pour une piste, dessinée quand les pages 1 à 7 passeront à cette navigation.',
+      audioEx: level === 'prog' ? ({ts: 'ts', ts264: 'ts264'}[source] || AEX[source] || 'tv') : (AM ? AM[0] : 'radio'), audioOn, stripLabel: level === 'audio' ? ND[1] : '', thumbBar: !!NV && vidSrc && ['video', 'prog', 'variant'].indexOf(level) < 0 && level !== 'audio',
+      thumbAudio: NV ? (level === 'audio' ? AM[0] : (vidSrc ? 'none' : AEX[source])) : 'none',
       stripMode: NV ? (level === 'audio' ? 'strip' : (level === 'prog' ? 'ref' : 'bar')) : 'strip',
       dataInfo: NV && NINFO[source + ':' + level] ? (() => { const I = NINFO[source + ':' + level]; return {tab: en ? I[1] : I[0], rows: I[2].map(r => [en ? r[1] : r[0], r[2]])}; })() : null,
       dataSource: source === 'tv' && level !== 'audio' ? 'ts264' : source,
@@ -309,14 +390,14 @@ class Component extends DCLogic {
           nominalLabel: (level === 'video' ? (en ? 'average ' : 'moyen ') : (source === 'ac3' ? (en ? 'from frame sizes ' : 'tailles de trame ') : (en ? 'announced ' : 'annoncé '))) + nomTxt,
           shareHead: R[6] ? (en ? 'Share of multiplex' : 'Part du multiplex') : (en ? 'Share' : 'Part')}; })() : null,
       scope: !NV || level === 'root' ? '' : (level === 'prog' ? node : (ND[3] || node)), scopeLabel: ND ? ND[1] : '',
- aq1: this.props.aq1 ?? 'table', aq2: this.props.aq2 ?? 'above', aq3: this.props.aq3 ?? 'syntax', aq4: this.props.aq4 ?? 'menu', aview: this.props.aview ?? 'main', synAudio: audioOn ? ASYN[source] : 'none', dataAudio: audioOn ? AEX[source] : 'none',
-      isSyntax: tab === 'syntax' && level !== 'table', isTiming: tab === 'timing', dataTab: tab === 'timing' ? 'ts' : 'seq', bufpass: this.props.bufpass ?? 100, timingState: Number(this.props.bufpass ?? 100) < 100 ? 'running' : 'ok', timingEx: source === 'ts264' ? 'h264drift' : (source === 'mp4' ? 'mp4' : 'hevc'), timingUnit: this.props.tunit ?? 'bands', timingHints: this.props.thints ?? 'selected', timingLayout: this.props.tlayout && this.props.tlayout !== 'auto' ? this.props.tlayout : (compact ? 'two' : 'all'), isFiche: tab === 'fiche', synSheet: audioOn ? true : fiche === 'syntax', synRaw: this.props.synraw ?? true, synHex: this.props.synhex ?? true, confStatus: (this.props.summary ?? 'status') === 'status' && source === 'ts' ? 'warn1' : 'none', ficheRaw: this.props.ficheraw ?? 'auto', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
+ aq1: this.props.aq1 ?? 'table', aq2: this.props.aq2 ?? 'above', aq3: this.props.aq3 ?? 'syntax', aq4: this.props.aq4 ?? 'menu', aview: this.props.aview ?? 'main', synAudio: audioOn ? AM[1] : (level === 'table' ? 'tbl_' + (TBL[source + ':' + node] || 'pat1') : 'none'), dataAudio: audioOn ? AM[0] : 'none',
+      isSyntax: tab === 'syntax', isTiming: tab === 'timing', dataTab: tab === 'timing' ? 'ts' : 'seq', bufpass: this.props.bufpass ?? 100, timingState: Number(this.props.bufpass ?? 100) < 100 ? 'running' : 'ok', timingEx: source === 'ts264' ? 'h264drift' : (source === 'mp4' ? 'mp4' : 'hevc'), timingUnit: this.props.tunit ?? 'bands', timingHints: this.props.thints ?? 'selected', timingLayout: this.props.tlayout && this.props.tlayout !== 'auto' ? this.props.tlayout : (compact ? 'two' : 'all'), isFiche: tab === 'fiche', synSheet: audioOn ? true : (level === 'table' ? false : (NV && level === 'video' ? true : fiche === 'syntax')), synRaw: this.props.synraw ?? true, synHex: this.props.synhex ?? true, confStatus: (this.props.summary ?? 'status') === 'status' && source === 'ts' ? 'warn1' : 'none', ficheRaw: this.props.ficheraw ?? 'auto', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
       isSegments: tab === 'segments', isManifest: tab === 'manifest' && !split, isSplit: split, isVariants: tab === 'variants', isBoxes: tab === 'boxes', boxFile: source === 'fragment' ? 'segment' : 'mp4', boxAlone: source === 'fragment', boxMap: this.props.boxmap ?? 'band', boxSub: this.props.boxsub ?? 'tree',
       streamLabel, streamDesc, streamPid, streamTip,
       evTab: !bottomTabs, bottomTabs, showReport: !bottomTabs || btab === 'report', showEvents: bottomTabs && btab === 'events',
       btabs: [['report', s.report, s.reportTip, '8'], ['events', s.events, s.eventsTip, '61']].map(b => ({label: b[1], tip: b[2], n: b[3], sel: btab === b[0], bar: btab === b[0] ? t.acc : 'transparent', color: btab === b[0] ? t.tx : t.tx2, weight: btab === b[0] ? 600 : 400, pick: () => this.setState({btab: b[0]})})),
       treeW: compact ? 40 : 280, dataW: compact ? 40 : 308,
-      thumbH: NV ? (level === 'audio' ? (compact ? 120 : 136) : (level === 'video' || (level === 'prog' && source === 'tv') ? (compact ? 112 : 132) : (level === 'prog' ? (compact ? 120 : 136) : 44))) : (compact ? 112 : (ott ? 144 : 132)), reportH: compact ? 30 : (bottomTabs ? 240 : 212)
+      thumbH: NV ? (level === 'audio' ? (compact ? 120 : 136) : (vidSrc && ['video', 'prog', 'variant'].indexOf(level) >= 0 ? (compact ? 112 : (ott ? 144 : 132)) : (level === 'prog' ? (compact ? 120 : 136) : (vidSrc ? 34 : 44)))) : (compact ? 112 : (ott ? 144 : 132)), reportH: compact ? 30 : (bottomTabs ? 240 : 212)
     };
   }
 }

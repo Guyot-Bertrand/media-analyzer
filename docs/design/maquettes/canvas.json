@@ -7,7 +7,7 @@
  "title": "Media Analyzer — maquettes MVP",
  "launch": {
   "view": "canvas",
-  "page": "m9q"
+  "page": "ecrans-mvp"
  },
  "pages": [
   {
@@ -1302,12 +1302,12 @@
    "is_interactive": true
   },
   "NavMatrice.dc.html": {
-   "x": 0,
+   "x": -2100,
    "y": 0,
    "w": 1920,
    "h": 1080,
    "title": "Matrice : niveau sélectionné → onglets, données, bande du bas, rapport",
-   "page": "m9q",
+   "page": "ecrans-mvp",
    "is_interactive": true
   },
   "NavTV_ts.dc.html": {
@@ -1447,6 +1447,206 @@
    "h": 1080,
    "title": "Exemple 3 — piste vidéo : onglet Débits (débit de la piste)",
    "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS_prog.dc.html": {
+   "x": 0,
+   "y": 5820,
+   "w": 1920,
+   "h": 1080,
+   "title": "Programme sélectionné : onglets Pistes et Débits",
+   "page": "ecrans-mvp",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS_pat.dc.html": {
+   "x": 2000,
+   "y": 5820,
+   "w": 1920,
+   "h": 1080,
+   "title": "Table PAT sélectionnée : syntaxe de la section",
+   "page": "ecrans-mvp",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS_sdt.dc.html": {
+   "x": 4000,
+   "y": 5820,
+   "w": 1920,
+   "h": 1080,
+   "title": "Table SDT sélectionnée",
+   "page": "ecrans-mvp",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS_a1.dc.html": {
+   "x": 6000,
+   "y": 5820,
+   "w": 1920,
+   "h": 1080,
+   "title": "Piste audio AAC sélectionnée",
+   "page": "ecrans-mvp",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS_sub.dc.html": {
+   "x": 8000,
+   "y": 5820,
+   "w": 1920,
+   "h": 1080,
+   "title": "Piste de données (sous-titres) : non analysée avant M10",
+   "page": "ecrans-mvp",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS_debit.dc.html": {
+   "x": 10000,
+   "y": 5820,
+   "w": 1920,
+   "h": 1080,
+   "title": "Piste vidéo : onglet Débits de la piste",
+   "page": "ecrans-mvp",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavHLS_root.dc.html": {
+   "x": 0,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Racine (master) sélectionnée, variante analysée",
+   "page": "ecrans-hls",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavHLS_vid.dc.html": {
+   "x": 2000,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Piste vidéo de la variante 1080p",
+   "page": "ecrans-hls",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavHLS_aud.dc.html": {
+   "x": 4000,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Piste audio multiplexée de la variante",
+   "page": "ecrans-hls",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavHLS_v720.dc.html": {
+   "x": 6000,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Variante non analysée",
+   "page": "ecrans-hls",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavHLS_afra.dc.html": {
+   "x": 8000,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Rendu audio séparé",
+   "page": "ecrans-hls",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavDASH_p0.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Period sélectionnée : Segments et Débits",
+   "page": "ecrans-mp4",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavDASH_r1080.dc.html": {
+   "x": 2000,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Representation v1080 : piste vidéo",
+   "page": "ecrans-mp4",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavDASH_ev0.dc.html": {
+   "x": 4000,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "EventStream : données (M10)",
+   "page": "ecrans-mp4",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavMP4_moov.dc.html": {
+   "x": 0,
+   "y": 7882,
+   "w": 1920,
+   "h": 1080,
+   "title": "Boîte moov sélectionnée : onglet Boîtes centré sur elle",
+   "page": "boites",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavMP4_trak1.dc.html": {
+   "x": 2000,
+   "y": 7882,
+   "w": 1920,
+   "h": 1080,
+   "title": "trak 1 : piste vidéo",
+   "page": "boites",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavMP4_trak2.dc.html": {
+   "x": 4000,
+   "y": 7882,
+   "w": 1920,
+   "h": 1080,
+   "title": "trak 2 : piste audio",
+   "page": "boites",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavFrag_ft1.dc.html": {
+   "x": 6000,
+   "y": 7882,
+   "w": 1920,
+   "h": 1080,
+   "title": "Fragment : piste 1 (sans init)",
+   "page": "boites",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS264_root.dc.html": {
+   "x": 0,
+   "y": 6880,
+   "w": 1920,
+   "h": 1080,
+   "title": "Racine : Transport et Débits",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTS264_a1.dc.html": {
+   "x": 2000,
+   "y": 6880,
+   "w": 1920,
+   "h": 1080,
+   "title": "Piste audio MPEG-1 L2",
+   "page": "timing",
    "is_interactive": true,
    "expand": "fill"
   }
@@ -1600,7 +1800,27 @@
   "NavRadioPortable.dc.html",
   "NavTVPortableEN.dc.html",
   "NavTV_a1_debit.dc.html",
-  "NavTV_v_debit.dc.html"
+  "NavTV_v_debit.dc.html",
+  "NavTS_prog.dc.html",
+  "NavTS_pat.dc.html",
+  "NavTS_sdt.dc.html",
+  "NavTS_a1.dc.html",
+  "NavTS_sub.dc.html",
+  "NavTS_debit.dc.html",
+  "NavHLS_root.dc.html",
+  "NavHLS_vid.dc.html",
+  "NavHLS_aud.dc.html",
+  "NavHLS_v720.dc.html",
+  "NavHLS_afra.dc.html",
+  "NavDASH_p0.dc.html",
+  "NavDASH_r1080.dc.html",
+  "NavDASH_ev0.dc.html",
+  "NavMP4_moov.dc.html",
+  "NavMP4_trak1.dc.html",
+  "NavMP4_trak2.dc.html",
+  "NavFrag_ft1.dc.html",
+  "NavTS264_root.dc.html",
+  "NavTS264_a1.dc.html"
  ],
  "notes": {
   "ecrans-mvp0": {
@@ -1914,6 +2134,46 @@
    "kind": "title1",
    "maxW": 8812,
    "page": "m9q"
+  },
+  "nav_ecrans-mvp": {
+   "x": 0,
+   "y": 5700,
+   "text": "Navigation par l’arbre — flux TS HEVC : un écran par niveau",
+   "kind": "title1",
+   "maxW": 11920,
+   "page": "ecrans-mvp"
+  },
+  "nav_ecrans-hls": {
+   "x": 0,
+   "y": 4320,
+   "text": "Navigation par l’arbre — HLS : racine, variante, pistes",
+   "kind": "title1",
+   "maxW": 9920,
+   "page": "ecrans-hls"
+  },
+  "nav_ecrans-mp4": {
+   "x": 0,
+   "y": 1360,
+   "text": "Navigation par l’arbre — DASH",
+   "kind": "title1",
+   "maxW": 5920,
+   "page": "ecrans-mp4"
+  },
+  "nav_boites": {
+   "x": 0,
+   "y": 7762,
+   "text": "Navigation par l’arbre — MP4 et fragment",
+   "kind": "title1",
+   "maxW": 7920,
+   "page": "boites"
+  },
+  "nav_timing": {
+   "x": 0,
+   "y": 6760,
+   "text": "Navigation par l’arbre — Régie A",
+   "kind": "title1",
+   "maxW": 3920,
+   "page": "timing"
   }
  },
  "designSystems": []
