@@ -2729,8 +2729,8 @@ download-replaced = { $n ->
    *[other] { $count } fichiers d’une copie précédente remplacés : leur taille a changé sur le serveur.
 }
 download-repaired = { $n ->
-    [one] { $count } fichier abîmé de la copie remplacé : il avait changé depuis la copie.
-   *[other] { $count } fichiers abîmés de la copie remplacés : ils avaient changé depuis la copie.
+    [one] { $count } fichier abîmé de la copie remplacé : il avait changé depuis la copie.
+   *[other] { $count } fichiers abîmés de la copie remplacés : ils avaient changé depuis la copie.
 }
 download-unverified = { $n ->
     [one] { $count } fichier d’une copie précédente gardé sans vérification : le serveur n’a pas donné sa taille.
