@@ -2251,10 +2251,21 @@ impl Store {
         f: &MessageFilter,
         limit: u32,
     ) -> Result<Vec<MessageGroup>, StoreError> {
+        self.message_groups_first_on(ReadLane::Query, f, limit)
+    }
+
+    /// [`Store::message_groups_first`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn message_groups_first_on(
+        &self,
+        lane: ReadLane,
+        f: &MessageFilter,
+        limit: u32,
+    ) -> Result<Vec<MessageGroup>, StoreError> {
         let fts = self.fts(f)?;
-        self.read(ReadLane::Query, |c| {
-            report::groups(c, f, fts.as_deref(), Some(limit))
-        })
+        self.read(lane, |c| report::groups(c, f, fts.as_deref(), Some(limit)))
     }
 
     /// Change de rendu (changement de langue) : l'index de la recherche est reconstruit pour
@@ -2358,8 +2369,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("32".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "32");
+        assert_eq!(version, Value::Text("33".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "33");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

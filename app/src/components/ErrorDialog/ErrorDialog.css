@@ -25,6 +25,11 @@
   color: var(--text);
 }
 
+/* Avec « Exporter un diagnostic… » : jusqu'à trois actions sur une ligne, dans les deux langues. */
+.error-dialog-wide {
+  width: 560px;
+}
+
 .error-dialog-head {
   display: flex;
   align-items: flex-start;

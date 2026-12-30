@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import type { ApiError, CurveInfo, EpisodeView, NoSlope, TimingSeriesRequest, TimingView as View } from "@contract";
+import type { ApiError, CurveInfo, EpisodeView, NoSlope, TimingReason, TimingSeriesRequest, TimingView as View } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
@@ -271,6 +271,94 @@ describe("cursor", () => {
     const p = await drift();
     act(() => p.click((timingInstant(503) / TIMING_DURATION) * 1000));
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(500));
+  });
+
+  test("a click on a lost picture goes to one whose time is read", async () => {
+    covers("UI.TIMING.02");
+    const t = engine();
+    // Une image perdue ouvre le tronçon d'après la rupture : aucun horodatage, donc aucun instant.
+    t.on("timing_picture", (r) => {
+      const value = syntheticTimingPicture(r.video, r.decode_idx);
+      if (r.decode_idx === TIMING_AFTER) {
+        Object.assign(value, { dts: null, pts: null, margin: null, margin_reason: "start_lost" });
+        delete value.at;
+      }
+      return { type: "ready", session: r.session, value };
+    });
+    const { store } = show(t);
+    const p = await drift();
+    act(() => p.click((timingInstant(TIMING_AFTER) / TIMING_DURATION) * 1000));
+    await waitFor(() => expect([TIMING_AFTER - 1, TIMING_AFTER + 1]).toContain(store.getState().current?.presIdx));
+    await waitFor(() => expect(status()).toMatch(/^00:.*marge/));
+  });
+
+  /** `n` images perdues à partir de `first`, sans horodatage ; les autres ont l'instant de l'image `idx + late`. */
+  const burst = (first: number, n: number, late = 0, why: TimingReason = "start_lost"): FakeTransport =>
+    engine().on("timing_picture", (r) => {
+      const idx = r.decode_idx;
+      if (idx >= 2500) return { type: "not_decodable", reason: "out_of_range" };
+      const value = syntheticTimingPicture(r.video, idx, { at: timingInstant(idx + late) });
+      if (idx >= first && idx < first + n) {
+        Object.assign(value, { dts: null, pts: null, margin: null, margin_reason: why });
+        delete value.at;
+      }
+      return { type: "ready", session: r.session, value };
+    });
+
+  test("a click in a long burst of lost pictures goes to the nearest one whose time is read", async () => {
+    covers("UI.TIMING.02");
+    for (const [first, n, click, to] of [
+      [1000, 20, 1014, 1020],
+      [1000, 20, 1004, 999],
+      // Perte jusqu'à la fin : rien après.
+      [2480, 20, 2495, 2479],
+    ] as const) {
+      const { store, unmount } = show(burst(first, n));
+      const p = await drift();
+      act(() => p.click((timingInstant(click) / TIMING_DURATION) * 1000));
+      await waitFor(() => expect(store.getState().current?.presIdx).toBe(to));
+      unmount();
+      FakePlot.made = [];
+    }
+  });
+
+  test("a corrected guess that falls in a burst of lost pictures is not given up for the first one", async () => {
+    covers("UI.TIMING.02");
+    // Première estimation : 503, dont l'instant dit 20 images trop loin ; 483 est au milieu des images perdues.
+    const { store } = show(burst(475, 14, 20));
+    const p = await drift();
+    act(() => p.click((timingInstant(503) / TIMING_DURATION) * 1000));
+    await waitFor(() => expect(store.getState().current?.presIdx).not.toBe(1000));
+    expect(store.getState().current?.presIdx).toBe(489);
+  });
+
+  test("a click on a received picture without a time stays on it", async () => {
+    covers("UI.TIMING.02");
+    // PTS sur les images I seulement, ou plusieurs images par PES : reçues, sans horodatage.
+    for (const why of ["no_stamp", "no_timestamps"] as const) {
+      for (const [first, n, late, click, to] of [
+        [1000, 20, 0, 1014, 1014],
+        // L'estimation corrigée, pas la première.
+        [475, 14, 20, 503, 483],
+      ] as const) {
+        const { store, unmount } = show(burst(first, n, late, why));
+        const p = await drift();
+        act(() => p.click((timingInstant(click) / TIMING_DURATION) * 1000));
+        await waitFor(() => expect(store.getState().current?.presIdx).not.toBe(1000));
+        expect(store.getState().current?.presIdx, why).toBe(to);
+        unmount();
+        FakePlot.made = [];
+      }
+    }
+    // Toute image perdue est passée, quelle qu'en soit la raison.
+    for (const why of ["start_lost", "capture_start", "before_pmt"] as const) {
+      const { store, unmount } = show(burst(1000, 20, 0, why));
+      const p = await drift();
+      act(() => p.click((timingInstant(1014) / TIMING_DURATION) * 1000));
+      await waitFor(() => expect(store.getState().current?.presIdx, why).toBe(1020));
+      unmount();
+      FakePlot.made = [];
+    }
   });
 
   test("a picture next to a break has no cadence nor audio offset, and says why", async () => {

@@ -4101,6 +4101,11 @@ impl MediaFile for BmffMedia {
             params: s.params(),
             fields: 1,
             captions: s.captions(),
+            integrity: ma_core::Integrity::Whole,
+            pts_source: ma_core::StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         }))
     }
 

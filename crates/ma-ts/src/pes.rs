@@ -161,6 +161,30 @@ pub struct EsChunk<'a> {
     pub gap_before: bool,
     /// Avec `gap_before` : numéro du 1er paquet reçu sur le PID après la perte.
     pub loss_packet: Option<u64>,
+    /// Offset de ce paquet.
+    pub loss_offset: Option<u64>,
+    /// Avec `gap_before` : paquets perdus d'après le compteur (modulo 16), au moins ; `None` :
+    /// nombre inconnu.
+    pub lost_packets: Option<u8>,
+    /// Le trou ne vient que de paquets embrouillés : rien n'est perdu, leur charge est illisible.
+    pub scrambled: bool,
+    /// Avec `gap_before` : des paquets embrouillés en sont, avec ou sans perte.
+    pub unreadable: bool,
+}
+
+/// Octets d'ES reçus avant le premier début de PES, sans perte entre eux : la fin d'une image dont le début
+/// n'est pas là, ou, après une perte, ce qu'on a d'images dont rien ne dit le nombre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub(crate) bytes: u64,
+    /// Paquets qui les portent.
+    pub(crate) packets: u32,
+    /// 1er de ces paquets : offset et numéro.
+    pub(crate) offset: u64,
+    pub(crate) packet: u64,
+    /// Fin du dernier, et son numéro.
+    pub(crate) end: EsPos,
+    pub(crate) last_packet: u64,
 }
 
 /// Phase d'un PES.
@@ -175,6 +199,40 @@ enum Phase {
     Data,
 }
 
+/// Ce qui reconnaît un paquet répété : `PUSI`, taille de la charge, et 32 octets pris à quatre endroits
+/// de celle-ci (la garder entière coûterait une copie par paquet). Le champ d'adaptation n'y est pas :
+/// un doublon peut porter un autre PCR (H.222.0 §2.4.3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sample {
+    pusi: bool,
+    len: usize,
+    parts: [[u8; 8]; 4],
+}
+
+impl Sample {
+    #[inline]
+    fn of(pkt: &ScannedPacket<'_>) -> Sample {
+        let payload = pkt.packet.payload;
+        let len = payload.len();
+        let mut parts = [[0; 8]; 4];
+        if len < 32 {
+            let (room, _) = parts.as_flattened_mut().split_at_mut(len);
+            room.copy_from_slice(payload);
+        } else {
+            for (part, at) in parts.iter_mut().zip([0, len / 3, 2 * len / 3, len - 8]) {
+                if let Some(bytes) = payload.get(at..).and_then(<[u8]>::first_chunk) {
+                    *part = *bytes;
+                }
+            }
+        }
+        Sample {
+            pusi: pkt.packet.header.pusi,
+            len,
+            parts,
+        }
+    }
+}
+
 /// Assembleur de PES d'un PID : suit le compteur de continuité et sépare, paquet par paquet,
 /// l'en-tête PES des octets d'ES.
 ///
@@ -187,13 +245,21 @@ pub struct PesAssembler {
     pid: u16,
     phase: Phase,
     last_cc: Option<u8>,
+    /// Charge du paquet de `last_cc`.
+    last: Option<Sample>,
     /// Le doublon admis après `last_cc` a déjà été vu.
     duplicate_seen: bool,
     /// Des octets ont été perdus depuis le dernier chunk renvoyé.
     gap: bool,
     /// Avec `gap` : 1er paquet reçu après la perte (charge lisible : ni TEI ni brouillage),
-    /// même s'il ne porte pas d'octet d'ES (en-tête PES réparti, PES abandonné).
-    loss_packet: Option<u64>,
+    /// même s'il ne porte pas d'octet d'ES (en-tête PES réparti, PES abandonné) : (numéro, offset).
+    loss_packet: Option<(u64, u64)>,
+    /// Avec `gap` : une cause au moins n'est pas l'embrouillage.
+    real: bool,
+    /// Avec `gap` : des paquets embrouillés en sont.
+    unreadable: bool,
+    /// Voir [`EsChunk::lost_packets`].
+    lost_packets: Option<u8>,
     scrambled_reported: bool,
     header: Vec<u8>,
     /// Paquet qui porte le début du PES en cours d'en-tête : (offset, index).
@@ -201,6 +267,10 @@ pub struct PesAssembler {
     /// Le PES ouvert avant la dernière jonction ([`PesAssembler::junction`]) a pu perdre sa fin :
     /// c'est le cas si le 1er paquet à charge utile qui suit le continue.
     cut: bool,
+    /// Un début de PES a été reçu, même illisible, ou une jonction franchie : la tête est finie.
+    started: bool,
+    /// Voir [`PesAssembler::head`].
+    head: Option<Box<(Head, Option<Head>)>>,
 }
 
 impl PesAssembler {
@@ -210,14 +280,64 @@ impl PesAssembler {
             pid,
             phase: Phase::Skip,
             last_cc: None,
+            last: None,
             duplicate_seen: false,
             gap: false,
             loss_packet: None,
+            real: false,
+            unreadable: false,
+            lost_packets: None,
             scrambled_reported: false,
             header: Vec::with_capacity(MAX_PES_HEADER + 184),
             header_packet: (0, 0, false),
             cut: false,
+            started: false,
+            head: None,
         }
+    }
+
+    /// Les octets reçus avant le premier début de PES, embrouillés exceptés, jusqu'à la première perte, puis
+    /// après elle ; rendus une fois, quand le chunk qui ouvre ce PES l'est. La perte que porte ce chunk est
+    /// située après le premier de ces octets.
+    pub(crate) fn head(&mut self) -> Option<(Head, Option<Head>)> {
+        self.head.take().map(|parts| *parts)
+    }
+
+    fn see_head(&mut self, pkt: &ScannedPacket<'_>) {
+        let len = pkt.packet.payload.len();
+        if len == 0 {
+            return;
+        }
+        let empty = Head {
+            bytes: 0,
+            packets: 0,
+            offset: pkt.offset,
+            packet: pkt.index,
+            end: EsPos {
+                packet_offset: pkt.offset,
+                skip: 0,
+            },
+            last_packet: pkt.index,
+        };
+        if self.head.is_none() {
+            // Ce qui manque avant la tête n'est pas entre elle et le PES qui vient.
+            (self.gap, self.real, self.unreadable) = (false, false, false);
+            (self.loss_packet, self.lost_packets) = (None, None);
+        }
+        let lost = self.gap && self.real;
+        let (head, tail) = &mut **self.head.get_or_insert_with(|| Box::new((empty, None)));
+        let part = if lost {
+            tail.get_or_insert(empty)
+        } else {
+            head
+        };
+        part.bytes += len as u64;
+        part.packets = part.packets.saturating_add(1);
+        part.end = EsPos {
+            packet_offset: pkt.offset,
+            skip: u16::try_from(len).unwrap_or(u16::MAX),
+        };
+        part.last_packet = pkt.index;
     }
 
     /// Assembleur qui reprend au milieu d'un PES (relecture à partir d'un paquet de données) :
@@ -226,6 +346,7 @@ impl PesAssembler {
     pub fn resuming(pid: u16) -> Self {
         PesAssembler {
             phase: Phase::Data,
+            started: true,
             ..PesAssembler::new(pid)
         }
     }
@@ -241,6 +362,7 @@ impl PesAssembler {
     pub fn junction(&mut self, pkt: &ScannedPacket<'_>, lost: bool, sink: &mut dyn MessageSink) {
         self.last_cc = None;
         self.duplicate_seen = false;
+        (self.started, self.head) = (true, None);
         self.cut = lost && self.phase != Phase::Skip;
         if self.phase == Phase::Header {
             if !lost {
@@ -255,16 +377,18 @@ impl PesAssembler {
     #[must_use]
     pub fn repeats(&self, pkt: &ScannedPacket<'_>) -> bool {
         let h = &pkt.packet.header;
-        h.pid == self.pid
-            && h.afc & 1 != 0
-            && !h.tei
-            && self.last_cc == Some(h.cc)
-            && !self.duplicate_seen
+        h.pid == self.pid && h.afc & 1 != 0 && !h.tei && self.is_duplicate(h.cc, &Sample::of(pkt))
+    }
+
+    /// Un seul doublon est admis, et seulement s'il a la charge du paquet d'avant : après une perte de
+    /// 16 n + 15 paquets, un autre paquet a le même compteur.
+    fn is_duplicate(&self, cc: u8, sample: &Sample) -> bool {
+        self.last_cc == Some(cc) && !self.duplicate_seen && self.last.as_ref() == Some(sample)
     }
 
     /// Perte constatée que le prochain chunk portera : numéro du 1er paquet reçu après elle.
     pub(crate) fn pending_loss(&self) -> Option<u64> {
-        self.loss_packet.filter(|_| self.gap)
+        self.loss_packet.filter(|_| self.gap).map(|l| l.0)
     }
 
     /// Vrai tant qu'un en-tête PES attend la suite de ses octets.
@@ -280,9 +404,12 @@ impl PesAssembler {
             .pid(self.pid)
     }
 
-    /// Des octets sont perdus : le PES dont l'en-tête n'est pas fini est abandonné.
-    fn lose(&mut self) {
+    /// Des octets sont perdus (`real`), ou illisibles : le PES dont l'en-tête n'est pas fini est
+    /// abandonné.
+    fn lose(&mut self, real: bool) {
         self.gap = true;
+        self.real |= real;
+        self.unreadable |= !real;
         if self.phase == Phase::Header {
             self.phase = Phase::Skip;
             self.header.clear();
@@ -292,9 +419,11 @@ impl PesAssembler {
     /// Traite un paquet ; renvoie ses octets d'ES s'il en porte. Les paquets d'un autre PID ou
     /// sans charge utile sont ignorés.
     ///
-    /// - Compteur de continuité : un doublon unique est ignoré ; un saut est un trou
+    /// - Compteur de continuité : un doublon unique (même charge) est ignoré ; un saut, ou un compteur
+    ///   répété avec une autre charge, est un trou
     ///   (`gap_before` sur le chunk suivant, message `ts-cc-gap`), sauf avec
-    ///   `discontinuity_indicator`. Le premier paquet n'a pas d'historique.
+    ///   `discontinuity_indicator`. Le premier paquet n'a pas d'historique. Un paquet sans charge qui
+    ///   porte cet indicateur donne au compteur sa nouvelle origine (H.222.0 §2.4.3.5).
     /// - `transport_error_indicator` : charge ignorée, trou, historique de compteur oublié.
     /// - Brouillage : charge ignorée, trou, message `ts-scrambled` une fois par PID.
     pub fn push<'a>(
@@ -303,56 +432,76 @@ impl PesAssembler {
         sink: &mut dyn MessageSink,
     ) -> Option<EsChunk<'a>> {
         let h = &pkt.packet.header;
-        if h.pid != self.pid || h.afc & 1 == 0 {
-            return None;
-        }
-        if h.tei {
-            self.lose();
-            self.last_cc = None;
+        if h.pid != self.pid {
             return None;
         }
         let discontinuity = pkt.packet.adaptation.is_some_and(|a| a.discontinuity);
-        match self.last_cc {
-            Some(last) if last == h.cc && !self.duplicate_seen => {
-                self.duplicate_seen = true;
-                return None;
+        if h.afc & 1 == 0 {
+            // Sans charge : le compteur repart de celui de ce paquet, s'il avait une histoire.
+            if discontinuity && !h.tei && self.last_cc.is_some() {
+                (self.last_cc, self.last, self.duplicate_seen) = (Some(h.cc), None, false);
             }
+            return None;
+        }
+        if h.tei {
+            self.lose(true);
+            self.last_cc = None;
+            return None;
+        }
+        let sample = Sample::of(pkt);
+        if self.is_duplicate(h.cc, &sample) {
+            self.duplicate_seen = true;
+            return None;
+        }
+        let repeated = self.last_cc == Some(h.cc) && self.last == Some(sample);
+        match self.last_cc {
+            // Même compteur que l'annonce sans charge : admis, comme dans `loss.rs`.
+            Some(last) if self.last.is_none() && h.cc == last => {}
             Some(last) if !discontinuity && h.cc != (last + 1) & 0x0F => {
                 sink.push(
                     self.message(pkt, &CC_GAP)
                         .param("expected", Param::UInt(u64::from((last + 1) & 0x0F)))
                         .param("got", Param::UInt(u64::from(h.cc))),
                 );
-                self.lose();
+                // Dans la tête, où toute perte ferait une entrée, une répétition n'en est pas une.
+                if self.started || !repeated {
+                    self.lose(true);
+                }
+                // Paquet répété plus d'une fois : il ne compte aucune perte.
+                let n = h.cc.wrapping_sub(last + 1) & 0x0F;
+                if !repeated {
+                    self.lost_packets = Some(self.lost_packets.unwrap_or(0).saturating_add(n));
+                }
             }
             _ => {}
         }
-        if self.last_cc != Some(h.cc) {
+        if !repeated {
             self.duplicate_seen = false;
         }
-        self.last_cc = Some(h.cc);
+        (self.last_cc, self.last) = (Some(h.cc), Some(sample));
+        self.started |= h.pusi;
         if h.scrambling != 0 {
             if !self.scrambled_reported {
                 self.scrambled_reported = true;
                 sink.push(self.message(pkt, &SCRAMBLED));
             }
-            self.lose();
+            self.lose(false);
             return None;
         }
         if std::mem::take(&mut self.cut) && !h.pusi {
-            self.gap = true;
+            (self.gap, self.real) = (true, true);
         }
         // 1er paquet reçu après une perte (celui qui révèle une rupture de compteur compris).
         if self.gap {
-            self.loss_packet.get_or_insert(pkt.index);
+            self.loss_packet.get_or_insert((pkt.index, pkt.offset));
         }
         let payload = pkt.packet.payload;
         if h.pusi {
             if self.phase == Phase::Header {
                 // En-tête jamais terminé : le PES précédent est perdu.
                 sink.push(self.message(pkt, &PES_INVALID));
-                self.gap = true;
-                self.loss_packet.get_or_insert(pkt.index);
+                (self.gap, self.real) = (true, true);
+                self.loss_packet.get_or_insert((pkt.index, pkt.offset));
             }
             self.header.clear();
             self.header.extend_from_slice(payload);
@@ -362,22 +511,47 @@ impl PesAssembler {
             return self.decode_header(pkt, 0, sink);
         }
         match self.phase {
-            Phase::Skip => None,
+            Phase::Skip => {
+                if !self.started {
+                    self.see_head(pkt);
+                }
+                None
+            }
             Phase::Header => {
                 let before = self.header.len();
                 self.header.extend_from_slice(payload);
                 self.decode_header(pkt, before, sink)
             }
-            Phase::Data => (!payload.is_empty()).then(|| EsChunk {
-                data: payload,
-                pos: EsPos {
+            Phase::Data => {
+                let pos = EsPos {
                     packet_offset: pkt.offset,
                     skip: 0,
-                },
-                pes_start: None,
-                gap_before: std::mem::take(&mut self.gap),
-                loss_packet: self.loss_packet.take(),
-            }),
+                };
+                (!payload.is_empty()).then(|| self.chunk(payload, pos, None))
+            }
+        }
+    }
+
+    /// Chunk rendu, avec la perte constatée depuis le précédent.
+    fn chunk<'a>(
+        &mut self,
+        data: &'a [u8],
+        pos: EsPos,
+        pes_start: Option<PesStart>,
+    ) -> EsChunk<'a> {
+        let gap_before = std::mem::take(&mut self.gap);
+        let real = std::mem::take(&mut self.real);
+        let loss = self.loss_packet.take();
+        EsChunk {
+            data,
+            pos,
+            pes_start,
+            gap_before,
+            loss_packet: loss.map(|l| l.0),
+            loss_offset: loss.map(|l| l.1),
+            lost_packets: self.lost_packets.take(),
+            scrambled: gap_before && !real,
+            unreadable: std::mem::take(&mut self.unreadable),
         }
     }
 
@@ -395,7 +569,7 @@ impl PesAssembler {
                 sink.push(self.message(pkt, &PES_INVALID));
                 self.phase = Phase::Skip;
                 self.header.clear();
-                self.gap = true;
+                (self.gap, self.real) = (true, true);
                 return None;
             }
         };
@@ -409,24 +583,20 @@ impl PesAssembler {
         self.header.clear();
         // Ancrage au paquet du PUSI si l'en-tête a commencé dans un paquet précédent.
         let packet_offset = if before == 0 { pkt.offset } else { offset };
-        Some(EsChunk {
-            data,
-            pos: EsPos {
-                packet_offset,
-                skip: 0,
-            },
-            pes_start: Some(PesStart {
-                pts: parsed.pts,
-                dts: parsed.dts,
-                forbidden_stamps: parsed.forbidden_stamps,
-                trick_mode: parsed.trick_mode,
-                packet_offset: offset,
-                packet_index: index,
-                random_access,
-            }),
-            gap_before: std::mem::take(&mut self.gap),
-            loss_packet: self.loss_packet.take(),
-        })
+        let pos = EsPos {
+            packet_offset,
+            skip: 0,
+        };
+        let start = PesStart {
+            pts: parsed.pts,
+            dts: parsed.dts,
+            forbidden_stamps: parsed.forbidden_stamps,
+            trick_mode: parsed.trick_mode,
+            packet_offset: offset,
+            packet_index: index,
+            random_access,
+        };
+        Some(self.chunk(data, pos, Some(start)))
     }
 }
 
@@ -534,6 +704,31 @@ mod tests {
         assert_eq!(parse_pes_header(&[7]), Err(PesError::NoStartCode));
         bad[2] = 2;
         assert_eq!(parse_pes_header(&bad), Err(PesError::NoStartCode));
+    }
+
+    /// Relu à partir d'un paquet de données, un PES montre les mêmes pertes que lu depuis son début : un
+    /// paquet répété plus d'une fois en est une.
+    #[test]
+    fn resuming_sees_what_indexing_saw() {
+        let mut packets = pes_packets(PID, 0, &pes_bytes(Some(900), None, &es(900, 1)), 184);
+        packets.insert(3, packets[2]);
+        packets.insert(3, packets[2]);
+        let gaps = |mut asm: PesAssembler, from: usize| -> Vec<(usize, bool)> {
+            let mut sink = VecSink::default();
+            (from..packets.len())
+                .filter_map(|i| {
+                    let sp = ScannedPacket {
+                        offset: i as u64 * 188,
+                        index: i as u64,
+                        packet: parse_packet(&packets[i]).unwrap(),
+                    };
+                    asm.push(&sp, &mut sink).map(|c| (i, c.gap_before))
+                })
+                .collect()
+        };
+        let whole = gaps(PesAssembler::new(PID), 0);
+        assert!(whole.iter().any(|g| g.1));
+        assert_eq!(gaps(PesAssembler::resuming(PID), 1), whole[1..]);
     }
 
     #[test]
@@ -763,6 +958,67 @@ mod tests {
         assert!(!got[0].gap && sink.messages.is_empty());
     }
 
+    /// Tête rendue une fois, au premier PES ouvert ; ni doublon, ni paquet embrouillé, ni octet d'un PES
+    /// au début illisible.
+    #[ma_trace::covers("LOST.PIC.02")]
+    #[test]
+    fn head_is_what_precedes_the_first_pes() {
+        let tail = |cc| packet(PID, false, cc, None, &es(184, cc));
+        let scrambled = |mut p: [u8; 188]| {
+            p[3] |= 0x80;
+            p
+        };
+        let pes = |cc| pes_packets(PID, cc, &pes_bytes(Some(1), None, &es(300, 4)), 184);
+        let head_of = |packets: &[[u8; 188]]| {
+            let mut asm = PesAssembler::new(PID);
+            let mut heads = Vec::new();
+            for (i, raw) in (0u64..).zip(packets) {
+                let sp = ScannedPacket {
+                    offset: i * 188,
+                    index: i,
+                    packet: parse_packet(raw).unwrap(),
+                };
+                let opens = asm
+                    .push(&sp, &mut VecSink::default())
+                    .is_some_and(|c| c.pes_start.is_some());
+                if opens {
+                    heads.push(asm.head().map(|(head, tail)| {
+                        assert_eq!(tail, None);
+                        head
+                    }));
+                }
+            }
+            heads
+        };
+        let want = Head {
+            bytes: 2 * 184,
+            packets: 2,
+            offset: 0,
+            packet: 0,
+            end: EsPos {
+                packet_offset: 2 * 188,
+                skip: 184,
+            },
+            last_packet: 2,
+        };
+        let start = [tail(3), tail(3), tail(4)];
+        assert_eq!(
+            head_of(&[&start[..], &pes(5), &pes(7)].concat()),
+            [Some(want), None]
+        );
+        assert_eq!(head_of(&pes(5)), [None]);
+        let hidden = start.map(scrambled);
+        assert_eq!(head_of(&[&hidden[..], &pes(5)].concat()), [None]);
+        // Le premier début de PES est embrouillé : la suite est à lui.
+        let mut first = pes(5);
+        first[0] = scrambled(first[0]);
+        assert_eq!(head_of(&[&first[..], &pes(7)].concat()), [None]);
+        assert_eq!(
+            head_of(&[&start[..], &first, &pes(7)].concat()),
+            [Some(want)]
+        );
+    }
+
     /// Trois PES de 1000 octets d'ES (cc de 0 à 17 environ).
     fn three_pes() -> Vec<[u8; 188]> {
         let mut packets = Vec::new();
@@ -910,6 +1166,96 @@ mod tests {
         packets.remove(pusi - 1);
         let pusi = (pusi - 1) as u64;
         assert_eq!(losses(&packets), [(pusi + 1, Some(pusi))]);
+    }
+
+    /// Une discontinuité annoncée par un paquet sans charge donne l'origine du compteur : la charge suivante
+    /// y est contrôlée.
+    #[test]
+    fn announcement_without_payload_reanchors_the_counter() {
+        let af = |discontinuity| {
+            Some(AfSpec {
+                discontinuity,
+                ..AfSpec::default()
+            })
+        };
+        let head = pes_bytes(Some(1), None, &es(100, 3));
+        let data = es(184, 5);
+        for (announced, next, gaps) in [(true, 10, 0), (true, 9, 0), (true, 12, 1), (false, 10, 1)]
+        {
+            let packets = [
+                packet(PID, true, 4, None, &head),
+                packet(PID, false, 9, af(announced), &[]),
+                packet(PID, false, next, None, &data),
+            ];
+            let mut sink = VecSink::default();
+            let got = run(&packets, &mut sink);
+            assert_eq!(got.len(), 2, "{announced} {next}");
+            assert_eq!(sink.messages.len(), gaps, "{announced} {next}");
+        }
+    }
+
+    /// Compteur répété après une perte de 16 n + 15 paquets : pas un doublon, donc une perte.
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn repeated_counter_with_another_payload_is_a_loss() {
+        let mut packets = Vec::new();
+        for k in 0..8u8 {
+            let pes = pes_bytes(Some(u64::from(k) * 3600), None, &es(1000, k));
+            packets.extend(pes_packets(PID, packets.len() as u8, &pes, 184));
+        }
+        let starts: Vec<usize> = (0..packets.len())
+            .filter(|&i| packets[i][1] & 0x40 != 0)
+            .collect();
+        // Le paquet reçu après la perte ouvre un PES, puis en continue un.
+        for next in [starts[4], starts[4] + 2] {
+            let mut cut = packets.clone();
+            cut.drain(next - 15..next);
+            let first = next - 15;
+            assert_eq!(cut[first][3] & 15, cut[first - 1][3] & 15);
+            let mut sink = VecSink::default();
+            let got = run(&cut, &mut sink);
+            assert_eq!(sink.messages.len(), 1, "paquet {next}");
+            assert_eq!(sink.messages[0].id, CC_GAP.id);
+            let c = got
+                .iter()
+                .find(|c| c.pos.packet_offset == first as u64 * 188);
+            let c = c.expect("paquet lu");
+            assert!(c.gap && c.start.is_some() == (next == starts[4]));
+            assert_eq!(got.iter().filter(|c| c.gap).count(), 1);
+        }
+        // Un vrai doublon reste ignoré, au PCR près (H.222.0 §2.4.3.3) ; `repeats` l'annonce.
+        let af = |base| {
+            Some(AfSpec {
+                pcr: Some(ma_core::Pcr { base, ext: 0 }),
+                ..AfSpec::default()
+            })
+        };
+        let data = es(100, 3);
+        let mut asm = PesAssembler::new(PID);
+        let mut sink = VecSink::default();
+        let head = pes_bytes(Some(1), None, &data);
+        for (i, (raw, again)) in [
+            (packet(PID, true, 4, af(1), &head), false),
+            (packet(PID, true, 4, af(2), &head), true),
+            (packet(PID, false, 5, None, &data), false),
+            (packet(PID, true, 5, None, &data), false),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let sp = ScannedPacket {
+                offset: i as u64 * 188,
+                index: i as u64,
+                packet: parse_packet(raw).unwrap(),
+            };
+            assert_eq!(asm.repeats(&sp), *again, "paquet {i}");
+            let read = asm.push(&sp, &mut sink).is_some();
+            assert!(!(*again && read), "paquet {i}");
+        }
+        assert_eq!(
+            sink.messages.iter().filter(|m| m.id == CC_GAP.id).count(),
+            1
+        );
     }
 
     #[test]

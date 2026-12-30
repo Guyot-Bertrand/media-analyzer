@@ -44,17 +44,17 @@ function fileMenuEntries(): string[] {
 describe("quit entry of the file menu", () => {
   test.each(["foreground", "window"] as const)("present in %s mode", (mode) => {
     renderBar({ version: "0.6.0", mode, token: false });
-    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…", "Quitter l’application"]);
+    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…", "Exporter un diagnostic…", "Quitter l’application"]);
   });
 
   test.each(["serve", "dev"] as const)("absent in %s mode", (mode) => {
     renderBar({ version: "0.6.0", mode, token: false });
-    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…"]);
+    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…", "Exporter un diagnostic…"]);
   });
 
   test("absent while the mode is unknown", () => {
     renderBar(null);
-    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…"]);
+    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…", "Exporter un diagnostic…"]);
   });
 });
 
@@ -221,6 +221,7 @@ describe("help menu and tools menu", () => {
     fireEvent.click(screen.getByRole("button", { name: "Aide" }));
     expect(screen.getAllByRole("menuitem").map((e) => e.querySelector(".menu-item-label")?.textContent)).toEqual([
       "Raccourcis clavier",
+      "Exporter un diagnostic…",
       "À propos",
     ]);
     fireEvent.click(screen.getByRole("menuitem", { name: /Raccourcis clavier/ }));

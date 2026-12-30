@@ -63,6 +63,12 @@ err-not-decodable-before-first-rap = Picture not decodable: it precedes the firs
 err-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
 err-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
 err-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
+err-not-decodable-start-lost = Picture not decodable: its start was not read, and what remains cannot be decoded.
+err-not-decodable-absent-segment = Picture not decodable: it may depend on pictures of a missing segment.
+err-not-decodable-missing-reference = { $missing ->
+    [unknown] Picture not decodable: it may depend on a lost or damaged picture.
+   *[other] Picture not decodable: it may depend on picture { $missing }, lost or damaged.
+}
 err-not-decodable-other = Picture not decodable.
 err-decode = The decoder could not render this picture.
 err-unsupported-empty-file = The file is empty: nothing to analyze.
@@ -107,7 +113,7 @@ menu-view-tip = Show or hide the panels
 menu-analysis = Analysis
 menu-analysis-tip = Run or interrupt the analyses
 menu-help = Help
-menu-help-tip = Keyboard shortcuts, version
+menu-help-tip = Keyboard shortcuts, diagnostic, version
 menu-analysis-run = Run TR 101 290 and bitrates
 menu-analysis-run-tip = Run the TR 101 290 and bitrate analyses in a single pass over the file
 menu-analysis-run-busy-tip = A transport analysis pass is running: interrupt it first
@@ -122,6 +128,9 @@ menu-help-shortcuts = Keyboard shortcuts
 menu-help-shortcuts-tip = Show the list of keyboard shortcuts
 menu-help-about = About
 menu-help-about-tip = Application version
+menu-diagnostic = Export a diagnostic…
+menu-diagnostic-tip = Write a text file with no real name or content, to pass on so that a defect can be studied
+menu-diagnostic-none-tip = Export a diagnostic: no file open
 tb-recent-none-tip = No recent file
 shortcuts-title = Keyboard shortcuts
 shortcuts-group-nav = Moving between frames
@@ -327,6 +336,54 @@ thumb-tip-no-pts = PTS: missing from the stream
 thumb-tip-sep = {" · "}
 thumb-tip-undecodable = Picture not decodable: it precedes the first access point or depends on a missing picture
 thumb-tip-damaged = Bytes of this picture were lost in the transport
+thumb-label-degraded = { $type }, degraded
+thumb-label-undecodable = { $type }, not decodable
+type-unknown = unknown type
+type-unknown-tip = Unknown picture type: the header that gives it was not read
+# Lost or degraded picture (thumbnail, Video view, Data panel; M8f-bis)
+lost-label-start = Start lost
+lost-label-not-read = Start not read
+lost-label-capture = Cut at start of file
+lost-label-nothing = Lost
+lost-label-about = { $n ->
+    [one] About { $n } picture lost
+   *[other] About { $n } pictures lost
+}
+lost-label-unknown = Loss, unknown number of pictures
+lost-degraded = Degraded
+lost-why-slice-start = The start of this picture's data was lost in the transport: it cannot be decoded.
+lost-why-pes-start = The first packet of this picture is missing (lost or unreadable): it cannot be decoded.
+lost-why-nothing = This picture was entirely lost in the transport: its place is deduced from the neighbouring pictures.
+lost-why-capture-start = The file starts in the middle of this picture: this is normal for a capture taken while on air.
+lost-why-before-pmt = The start of this picture is before the table (PMT) that declares the video, and was not read.
+lost-why-about = { $n ->
+    [one] Long loss in the transport: about { $n } picture is missing here.
+   *[other] Long loss in the transport: about { $n } pictures are missing here, shown as a single entry.
+}
+lost-why-unknown = { $why ->
+    [clock_break] The counter and the clock change here (loss, or files joined end to end): the number of missing pictures cannot be deduced.
+    [variable_rate] Loss here: the rate of the neighbouring pictures is not regular, or not established, and the number of missing pictures cannot be deduced.
+    [unequal_durations] Pictures were lost here: they do not all have the same duration, and several numbers are possible.
+   *[several_losses] Pictures were lost here: several losses follow each other, and their number cannot be deduced.
+}
+lost-bytes = { $n ->
+    [0] No bytes received
+    [one] { $n } byte received
+   *[other] { $n } bytes received
+}
+lost-packets = { $n ->
+    [one] At least { $n } packet lost
+   *[other] At least { $n } packets lost
+}
+lost-packets-unknown = Unknown number of packets lost
+lost-pts-estimated = PTS { $pts } (estimated)
+lost-pts-unknown = PTS unknown
+lost-numbers-approximate = The numbers of the following pictures are approximate.
+lost-depends-segment = May depend on pictures of a missing segment
+lost-depends = { $state ->
+    [lost] May depend on picture { $n }, whose start is missing
+   *[damaged] May depend on picture { $n }, damaged
+}
 thumb-recenter = Recenter
 thumb-recenter-tip = Bring the bar back to the current frame without changing frames
 nav-mode = Navigation mode
@@ -439,6 +496,7 @@ data-depth-split = { $luma }-bit luma · { $chroma }-bit chroma
 data-ctb = CTB size
 data-ctb-tip = Size of a CTB in luma samples (HEVC), “—” outside HEVC
 data-frames = Pictures
+data-frames-lost = { $n }, { $lost } of them with their start not read
 data-frames-tip = Number of pictures indexed in the stream
 data-duration = Duration
 data-duration-tip = Duration of the video track from the index (first to last PTS + 1 picture)
@@ -563,10 +621,12 @@ data-pid-tip = PID of the picture’s elementary stream
 data-pts = PTS
 data-pts-tip = Presentation Time Stamp of the stream, 90 kHz (ISO/IEC 13818-1 §2.4.3.7)
 data-pts-estimated = { $value } (estimated, absent from the stream)
+data-pts-deduced = { $value } (estimated)
+data-pts-unknown = unknown
 data-dts = DTS
 data-dts-tip = Decoding Time Stamp of the stream, 90 kHz; “—” when not transmitted
 data-pts-delta = PTS − PTS0
-data-pts-delta-tip = Presentation time relative to the PTS of the stream’s first picture
+data-pts-delta-tip = Presentation time relative to the stream’s first known PTS
 data-packet = Packet number
 data-packet-tip = Number of the TS packet carrying the start of the picture’s PES
 data-offset = Offset
@@ -618,6 +678,12 @@ data-captions = CEA-608/708
 data-captions-tip = Closed captions in the picture’s user data
 data-captions-value = present
 data-no-tracks = No other track in the picture’s program.
+data-tracks-start-lost = { $why ->
+    [capture_start] The file starts in the middle of this picture, and its time was not read: no unit of the other tracks is attached to it.
+    [before_pmt] The start of this picture is before the table (PMT) that declares the video, and its time was not read: no unit of the other tracks is attached to it.
+    [nothing] This picture is lost, and its time was not read: no unit of the other tracks is attached to it.
+   *[other] The start of this picture is lost, and its time was not read: no unit of the other tracks is attached to it.
+}
 
 ## Report (Report.dc.html)
 report-title = Report
@@ -747,6 +813,8 @@ export-dlg-running = Exporting…
 export-dlg-percent = { $percent }%
 export-dlg-done = Report exported: { $path }
 export-dlg-cancelled = Export cancelled: the file was not written.
+export-dlg-cancelling = Cancellation requested. The export stops as soon as the disk or the network responds, and this dialog can be closed.
+export-dlg-cancel-failed = Cancellation not confirmed, the export may continue: { $reason }
 export-dlg-failed = Export failed: { $reason }
 export-dlg-path-empty = Enter the file path.
 export-dlg-path-relative = Enter an absolute path (starting with /).
@@ -786,6 +854,22 @@ export-dlg-name-frame = { $stem }-frame-data
 export-dlg-name-transport = { $stem }-tr-summary
 export-dlg-name-bitrates = { $stem }-bitrates
 export-dlg-name-timing = { $stem }-timing
+export-dlg-diag-title = Export a diagnostic
+export-dlg-diag-frame-ts = Frame { $pres }: the TS packets around its position and the nearby index entries will be described, as well as the start of the file.
+export-dlg-diag-frame-index = Frame { $pres }: its index entry and those of nearby frames will be described, as well as the start of the file.
+export-dlg-diag-start-ts = No frame chosen: only the TS packets and the index at the start of the file will be described.
+export-dlg-diag-start-index = No frame chosen: only the index at the start of the file will be described.
+export-dlg-diag-none = No frame chosen.
+export-dlg-diag-unopened = Source not open. Its first packets will be described only if it is a local TS file that the application can read.
+export-dlg-diag-content-ts = Contents: versions, system, decoding mode, tracks, TS packet headers, frame index, report messages, log.
+export-dlg-diag-content-index = Contents: versions, system, decoding mode, tracks, frame index, report messages, log.
+export-dlg-diag-content-unopened = Contents: versions, system, decoding mode, state of the opening (with its error if it failed), log.
+export-dlg-diag-name-home = The intended folder could not be read in full. A free name in the home folder is proposed instead.
+export-dlg-diag-name-unchecked = Could not check whether this name is free. A file with the same name would be replaced.
+export-dlg-diag-absent = Left out: images, sound, subtitle text, packet contents, raw text of FFmpeg errors and real names. Files, folders, servers and services get made-up names, in French in every language (dossier-1 for a folder, hote-1 for a server).
+export-dlg-diag-sent = Nothing is sent: the application only writes this file. Read it through before passing it on.
+export-dlg-diag-naming-tip = Inactive while a free file name is searched for in this folder
+export-dlg-diag-done = Diagnostic exported: { $path }
 
 ## Structure tree (StructureTree.dc.html)
 tree-title = Structure
@@ -1472,7 +1556,7 @@ open-col-date-tip = Sort by modification date; click again: reverse order
 open-list-missing = Folder not found
 open-list-denied = Access to this folder denied
 open-list-unavailable = Folder listing unavailable
-open-list-truncated = Folder truncated to the first 10,000 entries
+open-list-truncated = Incomplete list: folder with more than 10,000 entries, or only partly read
 open-list-empty = No entry to show.
 open-recent-empty = No recently opened file.
 open-show-all = All files
@@ -3174,6 +3258,12 @@ sheet-why-no-facts = no readable picture
 sheet-why-no-facts-long = No picture of the sequence could be interpreted.
 sheet-why-damaged = loss in the stream
 sheet-why-damaged-long = Packets were lost in the sequence: the affected pictures are not judged.
+sheet-why-start-lost = start of a picture lost
+sheet-why-start-lost-long = Pictures of the sequence have lost their start: they are neither read nor judged, and parameters may have been lost with them.
+sheet-why-capture-start = first picture cut by the start of the capture
+sheet-why-capture-start-long = The capture starts in the middle of the first picture, which is not judged. This is normal, and does not affect the verdict.
+sheet-why-before-pmt = start of a picture before the PMT
+sheet-why-before-pmt-long = The start of the first picture is before the table (PMT) that declares the video, and was not read: this picture is not judged, and parameters placed before this table may be missing.
 sheet-why-segment-unreachable = unreachable segment
 sheet-why-segment-unreachable-long = A remote segment could not be read.
 sheet-why-encrypted = encrypted video
@@ -3318,6 +3408,7 @@ sheet-gaps = { $n ->
    *[other] { $n } rules not judged
 } ({ $why })
 sheet-gaps-some = video not judged in full ({ $why })
+sheet-capture-start = 1 picture not judged, no effect on the verdict: first picture, cut by the start of the capture
 sheet-raw-container = declared by the container
 sheet-reopen = Open the file again
 sheet-reopen-tip = Opens the file again and indexes it: its analyses start over
@@ -3474,6 +3565,9 @@ timing-why-maybe-still = a picture may be a still picture, allowed 60 s in the b
 timing-why-no-hrd = the stream declares no HRD, which is not an error
 timing-why-no-sei = the stream declares a HRD, but not the SEI that give its times
 timing-why-unknown-fill = the stream does not say how much data the VBV holds (vbv_delay = 0xFFFF), and this is only known once it is certainly full
+timing-why-start-lost = the start of the picture is lost: it is not judged, and is not used to judge the others
+timing-why-capture-start = first picture, cut by the start of the capture: nothing is missing from the stream
+timing-why-before-pmt = the start of the picture is before the table (PMT) that declares the video, and was not read: the picture is not judged, and is not used to judge the others
 timing-why-other = reason this version cannot name
 timing-break-tip = { $cause }, at { $at }. The curves stop and start again: nothing joins them.
 timing-cut = No curve at this zoom: every point holds a break, and drawing it would join two unrelated parts.

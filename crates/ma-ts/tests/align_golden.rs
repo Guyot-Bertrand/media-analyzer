@@ -87,7 +87,19 @@ fn indexed(data: &[u8], stop: Option<u64>) -> TsIndex {
 fn cases() -> Vec<(&'static str, Vec<u8>)> {
     let file = |n: &str| std::fs::read(corpus_file(n)).unwrap();
     let one = file("ts_tracks");
-    let splice = [one.clone(), one].concat();
+    // Compteurs de la vidéo à la suite : la jonction n'en perd rien (sinon une image perdue de plus).
+    let mut again = one.clone();
+    let video = |p: &&[u8]| (u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])) == 0x100;
+    let counter = |p: &[u8]| p[3] & 0x0F;
+    let last = one.chunks(188).rfind(video).map(counter).unwrap();
+    let first = one.chunks(188).find(video).map(counter).unwrap();
+    let shift = last.wrapping_add(1).wrapping_sub(first);
+    for p in again.as_chunks_mut::<188>().0 {
+        if video(&&p[..]) {
+            p[3] = (p[3] & 0xF0) | (p[3].wrapping_add(shift) & 0x0F);
+        }
+    }
+    let splice = [one, again].concat();
     // Jonction par mise à jour de PMT : l'audio n'apparaît qu'à la 125e PUSI de 0x100.
     let two = file("ts_two_videos");
     let at = pusi_offset(&two, 0x100, 125);
@@ -153,4 +165,42 @@ fn alignment_identical_after_core_extraction() {
         .collect();
     assert!(diff.is_empty(), "empreintes différentes : {diff:#?}");
     assert_eq!(want.len(), got.len(), "nombre d'images");
+}
+
+/// La même jonction que `ts_tracks_splice`, compteurs de la vidéo non recalés : l'index ajoute l'image
+/// perdue, sans unité et avec sa raison ; les autres gardent leur empreinte d'avant l'extraction.
+#[ma_trace::covers("LOST.ANA.01")]
+#[test]
+fn splice_with_a_loss_adds_only_the_lost_picture() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let idx = indexed(&[one.clone(), one].concat(), None);
+    let mut got: Vec<_> = (0..)
+        .map_while(|pres| idx.aligned(0x100, pres).ok())
+        .collect();
+    let lost: Vec<usize> = (0..got.len())
+        .filter(|&i| got[i].start_lost.is_some())
+        .collect();
+    let [at] = lost[..] else {
+        panic!("images perdues : {lost:?}");
+    };
+    let added = got.remove(at);
+    assert_ne!(added.tracks, []);
+    assert!(added.tracks.iter().all(|t| t.units.is_empty()));
+    let want = std::fs::read_to_string(fixture()).unwrap();
+    let want = want
+        .lines()
+        .filter_map(|l| l.strip_prefix("ts_tracks_splice\tcomplete\t0x100\t"))
+        .map(|l| l.split('\t').nth(1).unwrap());
+    // La fixture finit par l'image d'après la dernière, non publiée.
+    let mut compared = 0;
+    for ((i, al), want) in (0u32..).zip(&mut got).zip(want) {
+        al.pres_idx = i;
+        let print = format!(
+            "{:016x}",
+            fnv1a(&format!("{:?}", Ok::<_, ma_ts::AlignError>(&*al)))
+        );
+        assert_eq!(print, want, "image {i} : {al:?}");
+        compared += 1;
+    }
+    assert_eq!((compared, at), (got.len(), 100));
 }

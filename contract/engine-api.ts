@@ -39,6 +39,21 @@ export const MAX_GROUPS = 1000;
 export const EXPORT_PAGE = 4096;
 
 /**
+ * Premiers paquets du fichier décrits par `export_diagnostic`.
+ */
+export const DIAG_FIRST_PACKETS = 500;
+
+/**
+ * Paquets décrits par `export_diagnostic` avant l'image choisie, et autant après.
+ */
+export const DIAG_AROUND_PACKETS = 200;
+
+/**
+ * Taille maximale du fichier de `export_diagnostic`.
+ */
+export const DIAG_MAX_BYTES = 4194304;
+
+/**
  * `count` maximal de `frames_window`.
  */
 export const MAX_WINDOW = 512;
@@ -288,7 +303,7 @@ export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no
 /**
  * Raison d'un `ApiError::NotDecodable`.
  */
-export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range";
+export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range" | "start_lost" | "missing_reference" | "absent_segment";
 
 /**
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
@@ -309,7 +324,11 @@ export type ApiError = { "type": "no_session" } | { "type": "session_closed", se
  * Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
  * playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
  */
-net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, } | { "type": "manifest", message: MsgRef, };
+net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason,
+/**
+ * `MissingReference` : `pres_idx` de l'image perdue ou abîmée.
+ */
+missing?: number, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, } | { "type": "manifest", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -895,7 +914,7 @@ export type GotoFrame = { video: number, pres_idx: number, target: NavTarget, };
 /**
  * Type d'image ; écrit en capitales (`"I"`), exception à la règle des énumérations.
  */
-export type PictureKind = "I" | "P" | "B";
+export type PictureKind = "I" | "P" | "B" | "UNKNOWN";
 
 /**
  * Point d'accès aléatoire d'une image.
@@ -913,6 +932,39 @@ export type LeadingName = "none" | "skippable" | "decodable";
 export type ParamSetName = "vps" | "sps" | "pps" | "sei" | "aud" | "seq_header" | "seq_ext" | "gop_header";
 
 /**
+ * Pourquoi le nombre d'images perdues ne se déduit pas.
+ */
+export type CountDoubtName = "clock_break" | "variable_rate" | "unequal_durations" | "several_losses";
+
+/**
+ * Nombre d'images perdues que représente une entrée.
+ */
+export type LostCountView = { "type": "one" } | { "type": "about", pictures: number, } | { "type": "unknown", why: CountDoubtName, };
+
+/**
+ * Ce qu'on sait d'une image dont le début est perdu. Ses octets reçus et leur position sont ceux de
+ * [`FrameItem`] (`size`, `offset`, `packet`).
+ */
+export type LostPicture = { why: LostWhyName,
+/**
+ * Images que l'entrée représente.
+ */
+count: LostCountView,
+/**
+ * Paquets perdus, au moins (le compteur de continuité revient à 0 tous les 16) ; absent : inconnu.
+ */
+packets_min?: number, };
+
+/**
+ * Première image perdue ou abîmée depuis le point d'accès : une autre peut en dépendre, sans que ce soit démontré.
+ */
+export type DegradedBy = { pres_idx: number, decode_idx: number,
+/**
+ * Son début est perdu ; faux : elle est abîmée.
+ */
+lost: boolean, };
+
+/**
  * Image d'une fenêtre (vignette).
  */
 export type FrameItem = { pres_idx: number, decode_idx: number, picture: PictureKind, rap: RapName, leading: LeadingName, param_sets: Array<ParamSetName>,
@@ -925,13 +977,17 @@ offset: number,
  */
 packet: number | null,
 /**
- * PTS du flux, 90 kHz.
+ * PTS du flux, 90 kHz ; `None` sans horodatage, ou inconnu (`pts_unknown`).
  */
 pts: number | null,
 /**
  * DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
  */
-dts: number | null, pts_estimated: boolean,
+dts: number | null,
+/**
+ * Le PTS n'est pas lu dans le flux. Vrai aussi quand il est inconnu : lire `pts_unknown` d'abord.
+ */
+pts_estimated: boolean,
 /**
  * Octets d'ES de l'image.
  */
@@ -947,7 +1003,28 @@ fields: number,
 /**
  * L'image peut être décodée (elle suit le premier RAP et n'en dépend pas d'un absent).
  */
-decodable: boolean, };
+decodable: boolean,
+/**
+ * Le début de l'image est perdu : ce qu'on en sait.
+ */
+lost?: LostPicture,
+/**
+ * Le PTS de l'image perdue n'a pas pu être déduit : `pts` est `None`, et `pts_estimated` est vrai aussi ; absent : faux.
+ */
+pts_unknown?: boolean,
+/**
+ * DTS déduit (90 kHz) d'une image perdue ; `dts` est alors `None`.
+ */
+dts_estimated?: number,
+/**
+ * Image perdue ou abîmée dont celle-ci peut dépendre.
+ */
+degraded_by?: DegradedBy,
+/**
+ * L'image peut dépendre d'images d'un segment absent (HLS, DASH), qui n'ont pas de numéro ; absent : faux.
+ * `degraded_by` est alors absent.
+ */
+absent_segment?: boolean, };
 
 /**
  * Images du mode `mode` de la piste `video`, en ordre de présentation croissant.
@@ -1138,9 +1215,13 @@ size: number, };
 export type FrameEntryView = { decode_idx: number, pres_idx: number,
 /**
  * Instant de l'index (90 kHz, PTS), clé de l'image ; ES brut : clé interne, jamais un
- * horodatage (`PtsOrderName::Decode`).
+ * horodatage (`PtsOrderName::Decode`). 0, sans objet, si `pts_unknown`.
  */
-time: number, picture: PictureKind, rap: RapName, leading: LeadingName, };
+time: number,
+/**
+ * Image perdue dont le PTS n'a pas pu être déduit ; absent : faux.
+ */
+pts_unknown?: boolean, picture: PictureKind, rap: RapName, leading: LeadingName, };
 
 /**
  * Rapport `num:den` (rapport d'aspect, fréquence d'images).
@@ -1356,7 +1437,12 @@ duration: number | null,
 /**
  * Débit moyen, en bit/s.
  */
-mean_bps: number | null, };
+mean_bps: number | null,
+/**
+ * Images au début perdu, comprises dans `published`, sans type ni taille d'image à compter ; leurs
+ * octets reçus comptent dans `mean_bps`. Absent : aucune.
+ */
+start_lost?: number, };
 
 /**
  * Configuration Dolby Vision déclarée par le conteneur.
@@ -1536,7 +1622,7 @@ measured_max: number | null, };
 /**
  * Pourquoi une règle n'a pas été jugée dans la séquence.
  */
-export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "disabled" | "other";
+export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "start_lost" | "capture_start" | "before_pmt" | "disabled" | "other";
 
 /**
  * Règle qui n'a pas pu juger une ligne.
@@ -1961,7 +2047,7 @@ export type NoSlope = "unfinished" | "unjudged" | "measured" | "short";
 /**
  * Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
  */
-export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "backlog" | "no_schedule" | "before_buffering" | "buffering_late" | "hrd_delay" | "decoding_unit" | "unknown_size" | "stream_edge" | "sequence_edge" | "unreadable" | "unknown_refs" | "mixed_delays" | "removal_late" | "level_limit" | "nothing_declared" | "rate_too_high" | "buffer_too_large" | "unknown_schedule" | "several_cpbs" | "no_clock" | "extreme" | "dpb_too_large" | "no_rate" | "unknown_profile" | "mpeg1" | "maybe_still" | "no_hrd" | "no_sei" | "unknown_fill" | "other";
+export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "backlog" | "no_schedule" | "before_buffering" | "buffering_late" | "hrd_delay" | "decoding_unit" | "unknown_size" | "stream_edge" | "sequence_edge" | "unreadable" | "unknown_refs" | "mixed_delays" | "removal_late" | "level_limit" | "nothing_declared" | "rate_too_high" | "buffer_too_large" | "unknown_schedule" | "several_cpbs" | "no_clock" | "extreme" | "dpb_too_large" | "no_rate" | "unknown_profile" | "mpeg1" | "maybe_still" | "no_hrd" | "no_sei" | "unknown_fill" | "start_lost" | "capture_start" | "before_pmt" | "other";
 
 /**
  * Règles jugées par une analyse de timing : seuil et sous-familles.
@@ -2123,6 +2209,11 @@ export type AlignRuleName = "overlap" | "last_at_or_before" | "starts_in";
 export type AlignStatusName = { "type": "complete" } | { "type": "partial" } | { "type": "near_discontinuity", unaligned: number, };
 
 /**
+ * Pourquoi le début d'une image manque.
+ */
+export type LostWhyName = "slice_start" | "pes_start" | "nothing" | "capture_start" | "before_pmt";
+
+/**
  * Unité horodatée d'une piste.
  */
 export type UnitView = {
@@ -2196,13 +2287,23 @@ export type Alignment = { video: number, pres_idx: number,
  */
 order: PtsOrderName,
 /**
- * Instant de l'image dans le repère de l'index (ticks de 90 kHz).
+ * Instant de l'image dans le repère de l'index (ticks de 90 kHz). 0, sans objet, comme `duration`, si
+ * `pts_unknown`.
  */
 time: number, duration: number,
 /**
+ * Image perdue dont le PTS n'a pas pu être déduit ; absent : faux.
+ */
+pts_unknown?: boolean,
+/**
  * L'image porte des sous-titres CEA-608/708.
  */
-captions: boolean, tracks: Array<TrackUnitsView>, };
+captions: boolean,
+/**
+ * Le début de l'image est perdu et son instant n'est pas lu : aucune unité ne lui est rattachée, et
+ * pourquoi.
+ */
+start_lost?: LostWhyName, tracks: Array<TrackUnitsView>, };
 
 /**
  * État d'une analyse enregistrée.
@@ -2888,6 +2989,37 @@ lang?: Locale | null, };
  * progression, annulation ; `job_result` de la tâche finie : `JobResult::Unit`).
  */
 export type ExportView = { job: JobId, };
+
+/**
+ * Image choisie d'un export de diagnostic.
+ */
+export type DiagnosticPicture = { video: number, pres_idx: number, };
+
+/**
+ * Export de diagnostic demandé à `Engine::export_diagnostic` : un texte à envoyer pour étudier un
+ * défaut. Aucun nom réel n'y est écrit (fichier, dossier, machine, URL, service…) : des noms
+ * fabriqués les remplacent.
+ */
+export type DiagnosticExport = {
+/**
+ * Chemin absolu du fichier à écrire, aux mêmes règles que `ReportExport::path`.
+ */
+path: string,
+/**
+ * Image dont les paquets, l'index et le décodage sont décrits, en plus du début du fichier.
+ */
+picture?: DiagnosticPicture | null,
+/**
+ * Langue de l'en-tête et des titres ; absente : celle des réglages (`ui.language`). Le reste du
+ * fichier est le même en toute langue.
+ */
+lang?: Locale | null, };
+
+/**
+ * Réponse de `Engine::export_diagnostic` : la tâche de fond qui écrit le fichier (`JobKind::Export`,
+ * progression, annulation ; `job_result` de la tâche finie : `JobResult::Unit`).
+ */
+export type ExportDiagnostic = { job: JobId, };
 
 /**
  * Genre d'échec réseau (`ApiError::Io.net`).
@@ -4564,6 +4696,12 @@ export type ExportReportRequest = { session: SessionId, export: ReportExport, };
 export type ExportViewRequest = { session: SessionId, export: ViewExport, };
 
 /**
+ * `export_diagnostic` : exporte dans `export.path` de quoi étudier un défaut, sans nom réel (tâche de
+ * fond). Accepte aussi une session en cours d'ouverture ou en échec, tant qu'elle n'est pas fermée.
+ */
+export type ExportDiagnosticRequest = { session: SessionId, export: DiagnosticExport, };
+
+/**
  * `open_url` (M8a) : ferme le contenu courant et ouvre l'URL `url` (`http`, `https` : manifeste
  * HLS ou ressource TS ; `file` : comme `open`). Rend la nouvelle session sans attendre.
  */
@@ -4830,6 +4968,7 @@ export type EngineMethods = {
   bitrate_series: { request: BitrateSeriesRequest, response: Reply<BitrateSeries> },
   export_report: { request: ExportReportRequest, response: Answer<ExportReport> },
   export_view: { request: ExportViewRequest, response: Answer<ExportView> },
+  export_diagnostic: { request: ExportDiagnosticRequest, response: Answer<ExportDiagnostic> },
   open_url: { request: OpenUrlRequest, response: SessionId },
   analyze_variant: { request: AnalyzeVariantRequest, response: SessionId },
   analyze_rendition: { request: AnalyzeRenditionRequest, response: SessionId },

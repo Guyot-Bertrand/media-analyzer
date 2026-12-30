@@ -57,6 +57,13 @@
 //! vidéo n'est pas lancé, bien que les analyses le soient toujours : fMP4 distant, `analyses` en dit la
 //! raison (`wait`).
 //!
+//! Scénario [`LOST`] (M8f-bis) : `h264_720p_nob` amputé en mémoire (capture commencée dans une image, début
+//! d'une image I perdu, deux images perdues de suite), court : `session`, `structure`, `frames_window`
+//! (toutes les images), `nav_targets`, `syntax_frame`, `frame_data` et `alignment` des images perdues,
+//! `request_frame` d'une image perdue, d'une image que la perte rend non décodable et d'une saine, `report_page`,
+//! puis `report_target` et `report_of_frame` de chaque message d'image perdue ; enfin l'exemple différé, une
+//! valeur ramenée aux bornes et `lifecycle`.
+//!
 //! Scénario MP4 (M8b, [`MP4_RECORDED`]) : `mp4_h264_aac` (MP4) et `fmp4_ref` (fMP4), court comme
 //! le scénario OTT : ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; `session`,
 //! `settings`, `jobs`, `analyses`, `structure`, `frames_window` (10 images), `frame_data` des
@@ -118,6 +125,12 @@ pub const ON_DEMAND: &str = "es_h264";
 
 /// Fichiers du scénario MP4 (M8b) : MP4 non fragmenté et fMP4 (noms du corpus généré).
 pub const MP4_RECORDED: [&str; 2] = ["mp4_h264_aac", "fmp4_ref"];
+
+/// Enregistrement du scénario des images perdues (M8f-bis) : fichier fabriqué depuis [`LOST_BASE`].
+pub const LOST: &str = "ts_lost";
+
+/// Fichier du corpus généré que le scénario [`LOST`] ampute.
+pub const LOST_BASE: &str = "h264_720p_nob";
 
 /// Enregistrement du scénario OTT (M8a) : fixture HLS servie en local, hors du corpus.
 pub const HLS: &str = "hls_ts";
@@ -296,6 +309,7 @@ impl Recorder {
             decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
             resolver: Arc::new(FsResolver),
             downloads_dir: None,
+            versions: ma_engine::Versions::default(),
             test: TestHooks {
                 export_point: Some(Arc::new(move |p| at.at(p))),
                 serial_analyses: true,
@@ -1241,8 +1255,9 @@ impl Recorder {
         }
     }
 
-    /// Le scénario MP4 (voir la documentation du module).
-    fn scenario_mp4(&mut self, fragmented: bool) {
+    /// Début des scénarios courts : session, réglages, ouverture, fin de l'indexation et des analyses, état et
+    /// structure ; rend la première piste vidéo.
+    fn opened(&mut self) -> u32 {
         self.call(SessionRequest {})
             .expect("session avant l'ouverture");
         let mut settings = Settings::default();
@@ -1280,13 +1295,120 @@ impl Recorder {
         self.call(JobsRequest { session }).expect("tâches");
         self.call(AnalysesRequest { session }).expect("analyses");
         let _ = self.reply(StructureRequest { session });
-        let video = info
-            .file
+        info.file
             .expect("fichier ouvert")
             .videos
             .first()
             .map(|v| v.video)
-            .expect("une piste vidéo");
+            .expect("une piste vidéo")
+    }
+
+    /// Fin des scénarios courts : mode de décodage, exemple différé, valeur ramenée aux bornes, cycle de vie.
+    fn closing(&mut self) {
+        let session = self.session;
+        self.call(DecodeModeRequest { session })
+            .expect("mode de décodage");
+        self.deferred_example_of(ReportFilter::default());
+        let read = self.engine.settings();
+        let mut settings = read.clone();
+        settings.video.jump_gops = 9;
+        self.call(SetSettingsRequest {
+            settings,
+            expected: Some(read),
+        })
+        .expect("réglages");
+        self.until("message du cycle de vie", |r| !r.lifecycle.is_empty());
+        self.call(LifecycleRequest {}).expect("journal");
+        self.until("derniers états", Recorder::merged_settled);
+    }
+
+    /// Le scénario des images perdues (voir la documentation du module).
+    fn scenario_lost(&mut self) {
+        let video = self.opened();
+        let session = self.session;
+        let window = self.reply(FramesWindowRequest {
+            session,
+            video,
+            mode: NavMode::All,
+            pres_idx: 0,
+            count: 128,
+        });
+        let items = ready(window).expect("images").items;
+        let lost: Vec<_> = items.iter().filter(|i| i.lost.is_some()).collect();
+        assert_eq!(lost.len(), 4, "images perdues");
+        for item in &lost {
+            let (pres_idx, decode_idx) = (item.pres_idx, item.decode_idx);
+            let _ = self.call(NavTargetsRequest {
+                session,
+                video,
+                mode: NavMode::All,
+                pres_idx,
+            });
+            let _ = self.reply(SyntaxFrameRequest {
+                session,
+                video,
+                decode_idx,
+            });
+            let _ = self.reply(FrameDataRequest {
+                session,
+                video,
+                decode_idx,
+            });
+            let _ = self.reply(AlignmentRequest {
+                session,
+                video,
+                pres_idx,
+            });
+        }
+        // Une saine, celle dont le début est perdu, et la première qui en dépend.
+        let intra = lost[1].pres_idx;
+        for pres_idx in [intra - 1, intra, intra + 1] {
+            let request = FrameRequest {
+                video,
+                pres_idx,
+                region: None,
+                out_width: 640,
+                out_height: 360,
+            };
+            let ticket = self
+                .call(RequestFrameRequest { session, request })
+                .expect("demande d'image")
+                .value;
+            self.until("image", |r| r.frames.contains_key(&ticket.0));
+        }
+        let page = self.reply(ReportPageRequest {
+            session,
+            filter: ReportFilter::default(),
+            from: ReportFrom::Start,
+            limit: 100,
+        });
+        let rows = ready(page).expect("rapport").rows;
+        let said = ["ts-picture-", "ts-capture-starts-mid-picture"];
+        for row in rows {
+            if !said.iter().any(|id| row.description.id.starts_with(id)) {
+                continue;
+            }
+            let seq = row.seq;
+            let _ = self.reply(ReportTargetRequest { session, seq });
+            let frame = row.frame.expect("image du message");
+            let _ = self.reply(ReportOfFrameRequest {
+                session,
+                video: frame.video,
+                decode_idx: frame.decode_idx,
+                limit: 10,
+            });
+        }
+        let _ = self.reply(ReportCountsRequest {
+            session,
+            filter: ReportFilter::default(),
+        });
+        self.closing();
+    }
+
+    /// Le scénario MP4 (voir la documentation du module).
+    fn scenario_mp4(&mut self, fragmented: bool) {
+        let video = self.opened();
+        let session = self.session;
         let _ = self.reply(FramesWindowRequest {
             session,
             video,
@@ -1319,20 +1441,7 @@ impl Recorder {
             session,
             filter: ReportFilter::default(),
         });
-        self.call(DecodeModeRequest { session })
-            .expect("mode de décodage");
-        self.deferred_example_of(ReportFilter::default());
-        let read = self.engine.settings();
-        let mut settings = read.clone();
-        settings.video.jump_gops = 9;
-        self.call(SetSettingsRequest {
-            settings,
-            expected: Some(read),
-        })
-        .expect("réglages");
-        self.until("message du cycle de vie", |r| !r.lifecycle.is_empty());
-        self.call(LifecycleRequest {}).expect("journal");
-        self.until("derniers états", Recorder::merged_settled);
+        self.closing();
     }
 
     /// Événements gardés, regroupés : sessions dans l'ordre, indexation complète, fins des
@@ -1575,6 +1684,39 @@ pub fn record_mp4(name: &str) -> String {
     r.finish()
 }
 
+/// Flux du scénario [`LOST`] : la capture commence au milieu de l'image 5 ; le début de l'image 50 (I) est perdu,
+/// son en-tête de PES restant ; les images 85 et 86 le sont entières.
+fn lost_stream() -> Vec<u8> {
+    use ma_testkit::cut::{cut_before, drop_packets, picture_map, split_heads};
+    use ma_testkit::tstd_mux::VIDEO_PID;
+    let ts = std::fs::read(ma_testkit::corpus_file(LOST_BASE)).expect("corpus généré");
+    let ts = split_heads(&ts, VIDEO_PID);
+    let map = picture_map(&ts, VIDEO_PID);
+    let intra = &map[50];
+    assert_eq!(intra.kind, 'I');
+    let slice = intra.packets.iter().position(|&n| n == intra.first_slice);
+    let mut gone = intra.packets[1..=slice.expect("début de tranche")].to_vec();
+    let pair = map[85..87].iter().flat_map(|p| p.packets.iter().copied());
+    gone.extend(pair);
+    // Paquets d'avant la première perte : mêmes numéros dans le flux amputé.
+    let first = &map[5].packets;
+    cut_before(&drop_packets(&ts, &gone), first[first.len() / 2])
+}
+
+/// Enregistre le scénario des images perdues sur le flux amputé.
+///
+/// # Panics
+/// Corpus généré absent.
+#[must_use]
+pub fn record_lost() -> String {
+    let dir = tempfile::tempdir().expect("dossier du flux amputé");
+    let path = dir.path().join(format!("{LOST}.ts"));
+    std::fs::write(&path, lost_stream()).expect("flux amputé");
+    let mut r = Recorder::start(&path, false);
+    r.scenario_lost();
+    r.finish()
+}
+
 /// Remplace l'origine `origin` (début de chaîne) par [`HLS_SERVER`] dans toutes les chaînes.
 fn replace_origin(v: &mut Value, origin: &str) {
     match v {
@@ -1650,9 +1792,8 @@ fn main() {
         assert!(
             RECORDED.contains(&name.as_str())
                 || MP4_RECORDED.contains(&name.as_str())
-                || name == HLS
-                || name == DASH,
-            "{name} n'est pas enregistré ({RECORDED:?}, {MP4_RECORDED:?}, {HLS}, {DASH})"
+                || [LOST, HLS, DASH].contains(&name.as_str()),
+            "{name} n'est pas enregistré ({RECORDED:?}, {MP4_RECORDED:?}, {LOST}, {HLS}, {DASH})"
         );
     }
     std::fs::create_dir_all(&out).expect("dossier de sortie");
@@ -1678,14 +1819,14 @@ fn main() {
         std::fs::write(&dest, &text).expect("écriture de l'enregistrement");
         println!("{} : {} octets", dest.display(), text.len());
     }
-    for name in [HLS, DASH] {
+    for name in [LOST, HLS, DASH] {
         if only.as_deref().is_some_and(|o| o != name) {
             continue;
         }
-        let text = if name == HLS {
-            record_hls()
-        } else {
-            record_dash()
+        let text = match name {
+            LOST => record_lost(),
+            HLS => record_hls(),
+            _ => record_dash(),
         };
         let dest = out.join(format!("{name}.json"));
         std::fs::write(&dest, &text).expect("écriture de l'enregistrement");

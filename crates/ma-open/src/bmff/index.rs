@@ -1102,6 +1102,7 @@ impl EntryBuilder {
                 picture: p.picture,
                 rap: rap_kind(p.rap, span),
                 leading: p.leading,
+                start_lost: false,
             });
             batch.es_bytes += u64::from(p.sample.size);
             p.sample.to_bytes(&mut batch.rows);

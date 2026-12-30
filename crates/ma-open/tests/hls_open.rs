@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ma_core::{AlignStatus, Family, Param, Severity};
+use ma_core::{AlignStatus, Family, Integrity, Param, Severity};
 use ma_io::NetErrorKind;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
@@ -618,6 +618,13 @@ fn missing_segment_does_not_fail_variant() {
     assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
     assert_eq!(param(lost[0], "segment"), Some(&Param::UInt(1)));
     assert_no_cc_error(&msgs);
+    // La jonction n'ajoute ni image perdue ni message : la ligne « absent » dit déjà ce qui manque.
+    assert_eq!(offsets.len(), count_in(0) + count_in(2));
+    let v = media.videos()[0].id;
+    let whole = |i: u32| media.frame_info(v, i).unwrap().unwrap().integrity == Integrity::Whole;
+    assert!((0..frames(&*media)).all(whole));
+    let pictures = msgs.iter().filter(|m| m.id.starts_with("ts-picture"));
+    assert_eq!(pictures.count(), 0, "{:?}", ids(&msgs));
     media.close();
 }
 

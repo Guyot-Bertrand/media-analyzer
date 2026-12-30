@@ -16,7 +16,7 @@ use unic_langid::LanguageIdentifier;
 use crate::api::{Locale, MsgRef, ParamValue};
 use crate::convert;
 
-const FR: &str = include_str!("../../../locales/fr/engine.ftl");
+pub(crate) const FR: &str = include_str!("../../../locales/fr/engine.ftl");
 const EN: &str = include_str!("../../../locales/en/engine.ftl");
 
 /// Rendu des messages dans une langue.
@@ -125,6 +125,26 @@ mod tests {
         assert!(load(&mut bundle, "a = 1\n").is_empty(), "catalogue sain");
         assert_eq!(load(&mut bundle, "a = 2\n").len(), 1);
         assert_eq!(load(&mut bundle, "a = {\n").len(), 1);
+    }
+
+    #[test]
+    fn a_long_loss_of_one_picture_is_singular() {
+        let read = |lang, n| {
+            let params = vec![
+                ("pid", ParamValue::Pid(256)),
+                ("count", ParamValue::UInt(n)),
+            ];
+            Renderer::new(lang).render(&msg("ts-picture-missing-about", params))
+        };
+        for (lang, n, want) in [
+            (Locale::Fr, 1, "environ 1 image manque, montrée"),
+            (Locale::Fr, 40, "environ 40 images manquent, montrées"),
+            (Locale::En, 1, "about 1 picture is missing, shown"),
+            (Locale::En, 40, "about 40 pictures are missing, shown"),
+        ] {
+            let text = read(lang, n);
+            assert!(text.contains(want), "{text}");
+        }
     }
 
     #[test]

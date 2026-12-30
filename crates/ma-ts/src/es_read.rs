@@ -3,7 +3,7 @@
 //! l'endommage), pour que le contrôle de syntaxe à la demande situe ses messages comme
 //! l'indexation.
 
-use ma_core::{Discontinuities, Message, MessageSink};
+use ma_core::{Discontinuities, Integrity, LostWhy, Message, MessageSink};
 use ma_io::{IoError, NetErrorKind, ReadAt};
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues, readable};
@@ -585,7 +585,17 @@ pub(crate) fn read_entry(
     let mut r = Replay::new(disc, (au.start, au.end), buf, Some(map));
     r.base = au.packet_index;
     r.look_past_end = au.damaged;
-    r.replay(src, format, pid)
+    r.replay(src, format, pid)?;
+    // Image au début perdu dont les octets reçus commencent juste après la perte.
+    let lost = match au.integrity {
+        // Le début n'est pas perdu : il est hors du fichier, ou avant la PMT.
+        Integrity::StartLost(l) => !matches!(l.why, LostWhy::CaptureStart | LostWhy::BeforePmt),
+        _ => false,
+    };
+    if lost && map.loss.is_none() {
+        map.loss = Some(au.packet_index);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -596,7 +606,7 @@ mod tests {
     use crate::pes::{MAX_AU_BYTES, PesAssembler};
     use crate::scan::PacketScanner;
     use crate::testutil::{packet, pes_bytes, pes_packets, repacketize};
-    use ma_core::VecSink;
+    use ma_core::{StampSource, VecSink};
     use ma_io::testing::MemSource;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -784,6 +794,15 @@ mod tests {
                     stamps: ma_core::StampFlags::NONE,
                     display_fields: 0,
                     packet_span: 0,
+                    integrity: if loss.is_some() {
+                        Integrity::Damaged
+                    } else {
+                        Integrity::Whole
+                    },
+                    pts_source: StampSource::Read,
+                    dts_estimated: None,
+                    reference: false,
+                    depends_on: None,
                 };
                 read_entry(
                     &src,
@@ -835,6 +854,11 @@ mod tests {
                 stamps: ma_core::StampFlags::NONE,
                 display_fields: 0,
                 packet_span: 0,
+                integrity: Integrity::Damaged,
+                pts_source: StampSource::Read,
+                dts_estimated: None,
+                reference: false,
+                depends_on: None,
             }
         };
         read_entry(
@@ -888,6 +912,11 @@ mod tests {
             stamps: ma_core::StampFlags::NONE,
             display_fields: 0,
             packet_span: 0,
+            integrity: Integrity::Damaged,
+            pts_source: StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         };
         let read = |data: Vec<u8>| {
             let src = MemSource::new(data);
@@ -945,6 +974,11 @@ mod tests {
             stamps: ma_core::StampFlags::NONE,
             display_fields: 0,
             packet_span: 0,
+            integrity: Integrity::Damaged,
+            pts_source: StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         };
         (au, e, loss, last.1)
     }

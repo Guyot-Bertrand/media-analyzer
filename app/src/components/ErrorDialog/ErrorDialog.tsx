@@ -2,7 +2,7 @@
 // « Quitter l'application » et au refus d'une action du menu Analyse (sans fichier, ni « Réessayer » ni autre fichier) ; les erreurs des vues
 // s'affichent dans la vue (`ViewError`). Titre selon le genre d'échec, chemin du fichier, message
 // et précision du moteur, jamais de code système (UI.ERR.01) ; action principale focalisée,
-// Échap ferme.
+// Échap ferme. Session en échec : « Exporter un diagnostic… » (DIAG.EXPORT.01).
 import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
@@ -42,6 +42,7 @@ export function ErrorDialog({
   onChooseFile,
   chooseUrl = false,
   onRetry,
+  onDiagnostic = null,
 }: {
   error: EngineFailure | TransportFailure;
   /** Fichier concerné, s'il est connu. */
@@ -53,6 +54,8 @@ export function ErrorDialog({
   chooseUrl?: boolean;
   /** « Réessayer » (moteur injoignable). */
   onRetry?: () => void;
+  /** Export de diagnostic de la session en échec ; `null` : aucune session à décrire. */
+  onDiagnostic?: (() => void) | null;
 }): JSX.Element {
   useModal();
   const t = useT();
@@ -91,7 +94,7 @@ export function ErrorDialog({
         aria-modal="true"
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-body`}
-        className="error-dialog"
+        className={onDiagnostic === null ? "error-dialog" : "error-dialog error-dialog-wide"}
         onKeyDown={onKeyDown}
       >
         <div className="error-dialog-head">
@@ -113,6 +116,13 @@ export function ErrorDialog({
               {t("action-close")}
             </button>
           </Tooltip>
+          {onDiagnostic !== null && (
+            <Tooltip content={t("menu-diagnostic-tip")}>
+              <button type="button" className="button button-secondary" onClick={onDiagnostic}>
+                {t("menu-diagnostic")}
+              </button>
+            </Tooltip>
+          )}
           {retry !== undefined && (
             <Tooltip content={t("dlg-retry-tip")}>
               <button ref={primary} type="button" className="button button-primary" onClick={retry}>

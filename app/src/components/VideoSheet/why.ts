@@ -38,6 +38,9 @@ export const WHY_TEXTS = {
   segment_unreachable: { short: "sheet-why-segment-unreachable", long: "sheet-why-segment-unreachable-long" },
   encrypted: { short: "sheet-why-encrypted", long: "sheet-why-encrypted-long" },
   profile_unjudged: { short: "sheet-why-profile-unjudged", long: "sheet-why-profile-unjudged-long" },
+  start_lost: { short: "sheet-why-start-lost", long: "sheet-why-start-lost-long" },
+  capture_start: { short: "sheet-why-capture-start", long: "sheet-why-capture-start-long" },
+  before_pmt: { short: "sheet-why-before-pmt", long: "sheet-why-before-pmt-long" },
   disabled: { short: "sheet-why-disabled", long: "sheet-why-disabled-long" },
   other: { short: "sheet-why-other", long: "sheet-why-other-long" },
 } as const satisfies Record<UnjudgedReason, WhyText>;
@@ -103,10 +106,10 @@ export function mainReason(row: SheetRow): UnjudgedRule | null {
 
 /**
  * La raison retire quelque chose au contrôle : ni descripteur facultatif, ni règle qui n'avait rien à comparer,
- * ni règles coupées par l'utilisateur.
+ * ni règles coupées par l'utilisateur, ni première image coupée par le début de la capture.
  */
 export function isRealGap(u: UnjudgedRule): boolean {
-  return u.why !== "no_descriptor" && u.why !== "not_compared" && u.why !== "disabled";
+  return u.why !== "no_descriptor" && u.why !== "not_compared" && u.why !== "disabled" && u.why !== "capture_start";
 }
 
 /** Raison en quelques mots. */

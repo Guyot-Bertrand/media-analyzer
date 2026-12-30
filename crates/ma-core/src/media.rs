@@ -12,6 +12,9 @@ pub enum PictureType {
     I,
     P,
     B,
+    /// Type jamais lu : le début de l'image est perdu ([`FrameEntry::start_lost`]). Un découpeur ne
+    /// le rend pas.
+    Unknown,
 }
 
 /// Point d'accès aléatoire.
@@ -62,7 +65,10 @@ pub enum Leading {
 }
 
 /// Entrée d'index d'une image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// `Debug` n'écrit `start_lost` que s'il est vrai : le texte d'une entrée ordinaire, dont des tests
+/// gardent l'empreinte, ne change pas.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameEntry {
     pub decode_idx: u32,
     pub pres_idx: u32,
@@ -76,6 +82,42 @@ pub struct FrameEntry {
     pub picture: PictureType,
     pub rap: RapKind,
     pub leading: Leading,
+    /// Le début de l'image est perdu ([`crate::Integrity::StartLost`]) : l'entrée la représente, mais
+    /// elle ne se décode pas.
+    pub start_lost: bool,
+}
+
+impl FrameEntry {
+    /// Un décodage peut commencer à cette image : [`RapKind::is_start`], et son début est lu.
+    #[must_use]
+    pub fn is_start(&self) -> bool {
+        self.rap.is_start() && !self.start_lost
+    }
+
+    /// Image de tête sautable de `access`, le dernier point d'accès lu avant elle ; `lost` : le début
+    /// d'une image est perdu entre les deux. Le type de NAL d'une RASL dit qu'elle est de tête, pas de
+    /// qui : si elle est présentée après `access`, c'est la tête d'une CRA perdue. Sans perte, le rang ne
+    /// dit rien : il suit le décodage quand le flux n'a pas d'horodatage.
+    #[must_use]
+    pub fn leads(&self, access: &FrameEntry, lost: bool) -> bool {
+        self.leading == Leading::Skippable && (!lost || self.pres_idx < access.pres_idx)
+    }
+}
+
+impl std::fmt::Debug for FrameEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("FrameEntry");
+        d.field("decode_idx", &self.decode_idx)
+            .field("pres_idx", &self.pres_idx)
+            .field("pts", &self.pts)
+            .field("picture", &self.picture)
+            .field("rap", &self.rap)
+            .field("leading", &self.leading);
+        if self.start_lost {
+            d.field("start_lost", &true);
+        }
+        d.finish()
+    }
 }
 
 /// Ordre que suivent les PTS de l'index ([`FrameEntry::pts`]) à la sortie du décodeur.

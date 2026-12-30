@@ -470,6 +470,7 @@ impl EsBuilder {
                 picture: p.picture,
                 rap: rap_kind(p.rap, span),
                 leading: p.leading,
+                start_lost: false,
             });
             batch.es_bytes += u64::from(p.info.size);
             p.info.to_bytes(&mut batch.rows);
@@ -1435,6 +1436,8 @@ mod tests {
                 reference: picture != PictureType::B,
                 ..AuMeta::default()
             },
+            start_read: true,
+            read_at: start,
         }
     }
 

@@ -1,6 +1,6 @@
 //! Plan d'accès aléatoire : choix de l'image de départ du décodage pour atteindre une image cible.
 
-use crate::{AuSource, Codec, FrameEntry, Leading, RapKind};
+use crate::{AuSource, Codec, FrameEntry, RapKind};
 
 /// Raison pour laquelle une image ne peut pas être décodée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -13,18 +13,23 @@ pub enum NotDecodable {
     BrokenLink,
     #[error("numéro d'image hors du fichier")]
     OutOfRange,
+    #[error("le début de l'image est perdu")]
+    StartLost,
 }
 
 /// Dernier RAP d'index de décodage au plus égal à `from` (recherche arrière linéaire : elle
 /// s'arrête au premier RAP rencontré, donc au plus un GOP en arrière ; sans RAP avant `from`,
-/// elle parcourt tout jusqu'à l'entrée 0). Elle ne sort pas des images de codec `codec` : un
+/// elle parcourt tout jusqu'à l'entrée 0), et si le début d'une image est perdu après lui. Elle ne sort pas des images de codec `codec` : un
 /// décodeur ne franchit pas un changement de codec.
-fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<FrameEntry> {
+fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<(FrameEntry, bool)> {
+    let mut lost = false;
     (0..=from)
         .rev()
         .take_while(|&i| src.codec_at(i) == codec)
         .filter_map(|i| src.entry(i))
-        .find(|e| e.rap.is_start())
+        .inspect(|e| lost |= e.start_lost)
+        .find(FrameEntry::is_start)
+        .map(|e| (e, lost))
 }
 
 /// `decode_idx` à partir duquel décoder pour obtenir l'image `decode_idx`.
@@ -33,30 +38,37 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<Frame
 /// (RASL, B précédant un I de GOP ouvert), ou si elle précède la fin de l'intervalle de reprise
 /// d'un `Recovery { pres_span }`, on part du RAP précédent. Exception : une cible `Skippable` dont le
 /// RAP le plus proche est un `Bla` (lien rompu) n'est pas décodable : le RAP précédent a été
-/// remplacé par un raccordement. Un point de reprise HEVC approché ([`RapKind::is_start`] faux)
+/// remplacé par un raccordement. Une RASL dont la CRA est perdue n'est pas une image de tête du RAP
+/// d'avant ([`FrameEntry::leads`]) : on part de lui. Un point de reprise HEVC approché ([`RapKind::is_start`] faux)
 /// n'est pas un RAP ici, comme dans tout ce module. Un changement de codec
-/// ([`AuSource::codec_at`]) vaut un début de source : aucun départ avant lui.
+/// ([`AuSource::codec_at`]) vaut un début de source : aucun départ avant lui. Une image au début
+/// perdu n'est jamais un départ ([`FrameEntry::is_start`]) ; celles qui en dépendent restent
+/// essayées : c'est le décodeur qui dit s'il les rend.
 ///
 /// # Errors
-/// `OutOfRange` si `decode_idx` n'est pas dans la source ; `BeforeFirstRap` si aucun RAP ne
+/// `OutOfRange` si `decode_idx` n'est pas dans la source ; `StartLost` si le début de la cible est
+/// perdu ; `BeforeFirstRap` si aucun RAP ne
 /// précède la cible ; `LeadingOfFirstRap` si la cible a besoin d'un RAP antérieur au premier
 /// (image `Skippable` ou en reprise du premier RAP) ; `BrokenLink` pour une image `Skippable`
 /// d'un `Bla`, ou de la fenêtre d'une reprise à `broken_link`. Une fenêtre non résolue
 /// (`pres_span == u32::MAX`) n'est jamais un départ suffisant : on recule.
 pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodable> {
     let target = src.entry(decode_idx).ok_or(NotDecodable::OutOfRange)?;
+    if target.start_lost {
+        return Err(NotDecodable::StartLost);
+    }
     let codec = src.codec_at(decode_idx);
     let mut from = decode_idx;
     let mut nearest = true;
     loop {
-        let Some(rap) = rap_at_or_before(src, from, codec) else {
+        let Some((rap, lost)) = rap_at_or_before(src, from, codec) else {
             return Err(if nearest {
                 NotDecodable::BeforeFirstRap
             } else {
                 NotDecodable::LeadingOfFirstRap
             });
         };
-        let skipped = nearest && target.leading == Leading::Skippable;
+        let skipped = nearest && target.leads(&rap, lost);
         if skipped && rap.rap == RapKind::Bla {
             return Err(NotDecodable::BrokenLink);
         }
@@ -91,7 +103,7 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
 
 /// `decode_idx` du premier RAP (ordre de décodage) ; aucune image avant lui n'est décodable.
 fn first_rap(src: &dyn AuSource) -> Option<u32> {
-    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.rap.is_start()))
+    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.is_start()))
 }
 
 /// Image `pres_idx` décodable ([`start_for`] l'accepte), sachant le premier RAP `rap` : une image
@@ -137,15 +149,17 @@ fn rap_at_or_before_within(
     from: u32,
     codec: Codec,
     budget: &mut u32,
-) -> Result<Option<FrameEntry>, Exhausted> {
+) -> Result<Option<(FrameEntry, bool)>, Exhausted> {
+    let mut lost = false;
     for i in (0..=from).rev() {
         if src.codec_at(i) != codec {
             break;
         }
-        if let Some(e) = entry_within(src, i, budget)?
-            && e.rap.is_start()
-        {
-            return Ok(Some(e));
+        if let Some(e) = entry_within(src, i, budget)? {
+            if e.is_start() {
+                return Ok(Some((e, lost)));
+            }
+            lost |= e.start_lost;
         }
     }
     Ok(None)
@@ -159,18 +173,21 @@ fn start_for_bounded(
     let Some(target) = entry_within(src, decode_idx, budget)? else {
         return Ok(Err(NotDecodable::OutOfRange));
     };
+    if target.start_lost {
+        return Ok(Err(NotDecodable::StartLost));
+    }
     let codec = src.codec_at(decode_idx);
     let mut from = decode_idx;
     let mut nearest = true;
     loop {
-        let Some(rap) = rap_at_or_before_within(src, from, codec, budget)? else {
+        let Some((rap, lost)) = rap_at_or_before_within(src, from, codec, budget)? else {
             return Ok(Err(if nearest {
                 NotDecodable::BeforeFirstRap
             } else {
                 NotDecodable::LeadingOfFirstRap
             }));
         };
-        let skipped = nearest && target.leading == Leading::Skippable;
+        let skipped = nearest && target.leads(&rap, lost);
         if skipped && rap.rap == RapKind::Bla {
             return Ok(Err(NotDecodable::BrokenLink));
         }
@@ -220,7 +237,7 @@ pub fn start_for_within(
 /// `Exhausted` si le budget s'épuise avant la réponse.
 pub fn first_rap_within(src: &dyn AuSource, budget: &mut u32) -> Result<Option<u32>, Exhausted> {
     for d in 0..src.len() {
-        if entry_within(src, d, budget)?.is_some_and(|e| e.rap.is_start()) {
+        if entry_within(src, d, budget)?.is_some_and(|e| e.is_start()) {
             return Ok(Some(d));
         }
     }
@@ -281,8 +298,8 @@ pub fn last_decodable_within(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PictureType;
     use crate::fake::FakeSource;
+    use crate::{Leading, PictureType};
 
     #[ma_trace::covers("NAV.ORACLE.02")]
     #[test]
@@ -394,6 +411,7 @@ mod tests {
                     exact: true,
                 },
                 leading: Leading::None,
+                start_lost: false,
             }],
         );
         assert_eq!(start_for(&first, 0), Err(NotDecodable::LeadingOfFirstRap));
@@ -431,6 +449,7 @@ mod tests {
             picture,
             rap,
             leading,
+            start_lost: false,
         };
         let intra = RapKind::Intra { closed_gop: false };
         let s = FakeSource::from_entries(
@@ -585,6 +604,10 @@ mod tests {
             FakeSource::recovery(3, 10, 4),
             FakeSource::starting_mid_gop(0, 10, 2, 5),
             FakeSource::closed_gops(0, 4, 0),
+            FakeSource::open_gops(3, 8, 2)
+                .with_start_lost(0)
+                .with_start_lost(23),
+            lost_access(&FakeSource::recovery(3, 10, 4), 10),
         ]
     }
 
@@ -632,6 +655,88 @@ mod tests {
         assert_eq!(first_rap_within(&s, &mut budget), Err(Exhausted));
         let mut budget = 9;
         assert_eq!(first_rap_within(&s, &mut budget), Ok(Some(8)));
+    }
+
+    /// Une image au début perdu n'est pas décodable et n'est jamais un départ ; celles qui en
+    /// dépendent restent essayées.
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn lost_picture_is_not_decodable() {
+        let both = |s: &FakeSource, d| {
+            let r = start_for(s, d);
+            assert_eq!(start_for_within(s, d, &mut 1_000), Some(r), "image {d}");
+            r
+        };
+        // P du 2e GOP perdue : elle seule est refusée.
+        let s = FakeSource::closed_gops(3, 10, 2).with_start_lost(11);
+        assert_eq!(both(&s, 11), Err(NotDecodable::StartLost));
+        for d in (0..30).filter(|&d| d != 11) {
+            assert_eq!(both(&s, d), Ok(d / 10 * 10), "image {d}");
+        }
+        // IDR du 2e GOP perdue : ses P partent de l'IDR d'avant.
+        let s = FakeSource::closed_gops(3, 10, 2).with_start_lost(10);
+        assert_eq!(both(&s, 10), Err(NotDecodable::StartLost));
+        assert_eq!((both(&s, 11), both(&s, 21)), (Ok(0), Ok(20)));
+        // En tête, avant tout point d'accès : c'est sa perte qui est dite.
+        let s = FakeSource::starting_mid_gop(2, 10, 2, 4).with_start_lost(0);
+        assert_eq!(both(&s, 0), Err(NotDecodable::StartLost));
+        assert_eq!(both(&s, 1), Err(NotDecodable::BeforeFirstRap));
+        assert_eq!(
+            (first_decodable(&s), last_decodable(&s)),
+            (Some(4), Some(23))
+        );
+        // Champ seul lu d'un point d'accès : marqué point d'accès, mais jamais un départ.
+        let s = lost_access(&FakeSource::closed_gops(3, 10, 2), 0);
+        assert_eq!(both(&s, 5), Err(NotDecodable::BeforeFirstRap));
+        assert_eq!(first_rap_within(&s, &mut 1_000), Ok(Some(10)));
+        assert_eq!(first_decodable(&s), Some(10));
+        let s = lost_access(&FakeSource::closed_gops(3, 10, 2), 10);
+        assert_eq!(both(&s, 15), Ok(0));
+    }
+
+    /// CRA perdue : ses RASL ne sont pas celles du point d'accès d'avant. Elles restent essayées depuis
+    /// lui, au lieu d'être dites « avant le premier point d'accès » ou « lien rompu ».
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn heads_of_a_lost_access_are_tried() {
+        let both = |s: &FakeSource, d| {
+            let r = start_for(s, d);
+            assert_eq!(start_for_within(s, d, &mut 1_000), Some(r), "image {d}");
+            r
+        };
+        let s = FakeSource::open_gops(4, 8, 2).with_start_lost(8);
+        assert_eq!((both(&s, 9), both(&s, 10)), (Ok(0), Ok(0)));
+        assert_eq!(both(&s, 1), Err(NotDecodable::LeadingOfFirstRap));
+        assert_eq!((both(&s, 17), both(&s, 18)), (Ok(0), Ok(0)));
+        let s = FakeSource::broken_link_gops(4, 8, 2).with_start_lost(16);
+        assert_eq!(both(&s, 9), Err(NotDecodable::BrokenLink));
+        assert_eq!((both(&s, 17), both(&s, 18)), (Ok(8), Ok(8)));
+    }
+
+    /// ES brut : les rangs suivent le décodage, et une RASL y a un rang au-delà de sa CRA. Elle reste la
+    /// sienne.
+    #[test]
+    fn heads_in_decode_order_stay_heads() {
+        let open = FakeSource::open_gops(3, 8, 2);
+        let entries = (0..open.len()).filter_map(|d| open.entry(d)).map(|mut e| {
+            e.pres_idx = e.decode_idx;
+            e.pts = i64::from(e.decode_idx);
+            e
+        });
+        let s = FakeSource::from_entries(Codec::Hevc, entries.collect())
+            .with_pts_order(crate::PtsOrder::Decode);
+        assert_eq!(start_for(&s, 1), Err(NotDecodable::LeadingOfFirstRap));
+        assert_eq!(start_for(&s, 9), Ok(0));
+        assert_eq!(start_for_within(&s, 9, &mut 1_000), Some(Ok(0)));
+    }
+
+    /// `s` dont le point d'accès `d` a son début perdu et reste marqué point d'accès.
+    fn lost_access(s: &FakeSource, d: u32) -> FakeSource {
+        let entries = (0..s.len()).filter_map(|i| s.entry(i)).map(|mut e| {
+            e.start_lost = e.decode_idx == d;
+            e
+        });
+        FakeSource::from_entries(s.codec(), entries.collect())
     }
 
     #[test]

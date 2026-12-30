@@ -23,7 +23,7 @@ use ma_bits::{UnitTree, Value};
 use ma_core::facts::{
     DeclaredRate, Entropy, FactId, FactUnit, HdrNature, HrdRate, PictureCoding, VideoFacts,
 };
-use ma_core::{Codec, Family, ParamKind, Severity};
+use ma_core::{Codec, Family, LostWhy, ParamKind, Severity};
 use ma_open::{
     CheckState, ConfRule, Enabled, FactsQuality, FrameSyntax, Gap, MediaFile, Needs, RULES,
     RatedFacts, SubFamily, SyntaxAccess, SyntaxError, Why, Wrapping, fact_of_syntax_rule, judges,
@@ -426,6 +426,9 @@ fn reason(code: &str) -> UnjudgedReason {
         "segment_unreachable" => R::SegmentUnreachable,
         "encrypted" => R::Encrypted,
         "profile_unjudged" => R::ProfileUnjudged,
+        "start_lost" => R::StartLost,
+        "capture_start" => R::CaptureStart,
+        "before_pmt" => R::BeforePmt,
         _ => R::Other,
     }
 }
@@ -438,6 +441,8 @@ fn of_lost_pictures(why: UnjudgedReason) -> bool {
             | UnjudgedReason::AuSkipped
             | UnjudgedReason::AuCut
             | UnjudgedReason::SegmentUnreachable
+            | UnjudgedReason::StartLost
+            | UnjudgedReason::BeforePmt
     )
 }
 
@@ -520,7 +525,12 @@ impl Judge<'_> {
         if lost {
             said.unjudged.push(UnjudgedRule {
                 rule: None,
-                why: UnjudgedReason::Damaged,
+                why: match source.read.start_lost {
+                    _ if source.read.damaged => UnjudgedReason::Damaged,
+                    Some(LostWhy::BeforePmt) => UnjudgedReason::BeforePmt,
+                    Some(_) => UnjudgedReason::StartLost,
+                    None => UnjudgedReason::Damaged,
+                },
                 partial: false,
             });
         }
@@ -1162,6 +1172,8 @@ mod tests {
             facts: j.facts.clone(),
             quality: j.quality,
             decode_idx: 0,
+            start_lost: None,
+            damaged: false,
         };
         let source = Source {
             read: &read,
@@ -1350,6 +1362,9 @@ mod tests {
             "damaged",
             "segment_unreachable",
             "encrypted",
+            "start_lost",
+            "capture_start",
+            "before_pmt",
         ] {
             assert_ne!(reason(code), UnjudgedReason::Other, "{code}");
         }
@@ -1444,6 +1459,8 @@ mod tests {
         for (code, why) in [
             ("au_skipped", UnjudgedReason::AuSkipped),
             ("segment_unreachable", UnjudgedReason::SegmentUnreachable),
+            ("start_lost", UnjudgedReason::StartLost),
+            ("before_pmt", UnjudgedReason::BeforePmt),
         ] {
             let lost = [because("vid-level-rate", code)];
             let of = |quality| {
@@ -1539,6 +1556,31 @@ mod tests {
         let r = of(FactsQuality::Partial);
         assert_eq!(r.verdict, Verdict::NotApplicable);
         assert_eq!(whys(&r), [("", UnjudgedReason::Damaged, false)]);
+
+        // La raison est celle de l'image sans son début, sauf si une image abîmée y est aussi pour quelque chose.
+        let j = Judge {
+            quality: FactsQuality::Partial,
+            ..done(&f)
+        };
+        for (start_lost, damaged, want) in [
+            (LostWhy::Nothing, false, UnjudgedReason::StartLost),
+            (LostWhy::BeforePmt, false, UnjudgedReason::BeforePmt),
+            (LostWhy::Nothing, true, UnjudgedReason::Damaged),
+        ] {
+            let read = RatedFacts {
+                facts: f.clone(),
+                quality: j.quality,
+                decode_idx: 0,
+                start_lost: Some(start_lost),
+                damaged,
+            };
+            let source = Source {
+                read: &read,
+                frame: None,
+            };
+            let r = j.row(FactId::Mastering, &source);
+            assert_eq!(whys(&r), [("", want, false)]);
+        }
     }
 
     /// Une mesure attend la fin de la passe ; elle n'est jamais « non déclarée ».

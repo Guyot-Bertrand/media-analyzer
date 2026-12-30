@@ -40,6 +40,7 @@ mod tests {
             picture: crate::PictureType::I,
             rap: crate::RapKind::Idr,
             leading: crate::Leading::None,
+            start_lost: false,
         };
         assert_eq!(e.picture, ma_core::PictureType::I);
         let _: ma_core::Codec = crate::Codec::H264;

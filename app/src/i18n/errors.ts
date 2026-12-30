@@ -54,6 +54,9 @@ const NOT_DECODABLE = {
   leading_of_first_rap: "err-not-decodable-leading-of-first-rap",
   broken_link: "err-not-decodable-broken-link",
   out_of_range: "err-not-decodable-out-of-range",
+  start_lost: "err-not-decodable-start-lost",
+  missing_reference: "err-not-decodable-missing-reference",
+  absent_segment: "err-not-decodable-absent-segment",
 } as const satisfies Record<NotDecodableReason, string>;
 
 const UNSUPPORTED = {
@@ -186,7 +189,11 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
       }
       return none(lookup(IO, e.kind, "err-io-other"));
     case "not_decodable":
-      return none(lookup(NOT_DECODABLE, e.reason, "err-not-decodable-other"));
+      return {
+        id: lookup(NOT_DECODABLE, e.reason, "err-not-decodable-other"),
+        // Image perdue ou abîmée dont celle-ci peut dépendre, en ordre de présentation.
+        args: e.reason === "missing_reference" ? { missing: e.missing ?? "unknown" } : {},
+      };
     case "decode":
       return none("err-decode");
     case "unsupported":

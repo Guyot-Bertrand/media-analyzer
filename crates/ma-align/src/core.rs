@@ -49,6 +49,8 @@
 //!   `Partial` toutes les images qui suivent) ; une piste sans aucune unité sans `time`
 //!   (décompte gardé par publication, [`crate::FactsCache`]) n'est pas lue ;
 //! - `captions` = `FrameSpan::captions` ;
+//! - **image au début perdu, à l'instant déduit ou inconnu** (`FrameSpan::start_lost`) : rien ne dit
+//!   quelles unités elle recouvre ; aucune n'est rendue, chaque piste est `Partial` ;
 //! - **plafonds** (sécurité : une période d'un MP4 couvre tout le fichier, jusqu'à 1 024
 //!   pistes) : au plus [`MAX_TRACK_UNITS`] unités lues par piste et par candidat, au plus
 //!   [`MAX_ALIGN_UNITS`] rendues par réponse (pistes dans l'ordre donné ; une piste qui atteint
@@ -73,7 +75,8 @@
 //! l'horizon lu est déjà validée quand les requêtes la lisent, et ses segments aussi.
 
 use ma_core::{
-    AlignRule, AlignStatus, Alignment, PtsOrder, TrackHorizon, TrackSegment, TrackUnits, Unit,
+    AlignRule, AlignStatus, Alignment, LostWhy, PtsOrder, TrackHorizon, TrackSegment, TrackUnits,
+    Unit,
 };
 use ma_store::{Store, StoreError, TrackRow, Untimed};
 
@@ -100,6 +103,8 @@ pub struct FrameSpan {
     pub offset: u64,
     /// L'image porte des sous-titres CEA-608/708.
     pub captions: bool,
+    /// Voir [`Alignment::start_lost`] : `time` n'est pas lu, aucune unité n'est cherchée.
+    pub start_lost: Option<LostWhy>,
 }
 
 /// Segment d'une piste candidat pour une image, et décalage entre les deux repères.
@@ -249,6 +254,18 @@ pub fn align(
     // Unités rendues jusqu'ici (plafond total).
     let mut given = 0usize;
     for row in tracks {
+        if frame.start_lost.is_some() {
+            out.push(TrackUnits {
+                pid: row.pid,
+                kind: row.kind,
+                unit: row.unit,
+                rule: row.kind.rule(row.unit),
+                status: AlignStatus::Partial,
+                units: Vec::new(),
+                unplaced: 0,
+            });
+            continue;
+        }
         let cap = MAX_TRACK_UNITS.min(MAX_ALIGN_UNITS.saturating_sub(given));
         let horizon = store.unit_horizon(row.pid);
         let track = cache.get(store, row.pid)?;
@@ -327,6 +344,7 @@ pub fn align(
         time: t,
         duration: frame.duration,
         captions: frame.captions,
+        start_lost: frame.start_lost,
         tracks: out,
     })
 }

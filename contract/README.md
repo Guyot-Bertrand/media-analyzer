@@ -7,7 +7,7 @@ Ce dossier porte le contrat entre le moteur (`crates/ma-engine`) et l'interface 
 |---|---|---|
 | `engine-api.ts` | En-tête (nombres : tout `number` est un double, entier de 64 bits exact sous 2^53 ; suffixes `…View` et `…Name`), `API_VERSION`, bornes (`MAX_PAGE`, `QUERY_BUDGET_MS`…), types TypeScript du contrat (`ts-rs`), requêtes des méthodes (champ facultatif : `champ?:`), table `EngineMethods` (méthode → requête, réponse) et `EngineByteMethods` (octets hors JSON). | `MA_BLESS=1 cargo nextest run -p ma-engine contract` |
 | `v1-names.txt` | Instantané **typé** du contrat à la version 1, une ligne par élément : types (`Type`, ou `Type = corps` pour un alias simple), champs avec leur type (`Type.champ: T`, `Type.champ?: T` s'il est facultatif), variantes (`Type::variante`) et leurs champs typés (`Type::variante.champ: T`), méthodes avec leur requête et leur réponse (`EngineMethods.m(Requête): Réponse`), bornes avec leur valeur (`const NOM = valeur`). | créé au gel (`MA_BLESS=1`, seulement s'il n'existe pas) |
-| `recordings/*.json` | Enregistrements du mock de l'interface : un scénario fixe rejoué par le moteur sur un fichier du **corpus généré** (`ts_ref`, `tr_cc`, `mpts_3prog`, `es_h264` ; scénario MP4 : `mp4_h264_aac`, `fmp4_ref`) ; `hls_ts` : scénario OTT sur une fixture HLS tirée de `ts_ref`, servie par un serveur HTTP local ; `dash_multiperiod` : même scénario sur un MPD du corpus généré, servi de même. | `cargo xtask mock record` |
+| `recordings/*.json` | Enregistrements du mock de l'interface : un scénario fixe rejoué par le moteur sur un fichier du **corpus généré** (`ts_ref`, `tr_cc`, `mpts_3prog`, `es_h264` ; scénario MP4 : `mp4_h264_aac`, `fmp4_ref`) ; `ts_lost` : fichier du corpus généré, amputé en mémoire ; `hls_ts` : scénario OTT sur une fixture HLS tirée de `ts_ref`, servie par un serveur HTTP local ; `dash_multiperiod` : même scénario sur un MPD du corpus généré, servi de même. | `cargo xtask mock record` |
 
 ## Enregistrements
 
@@ -40,6 +40,10 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   `SegmentTemplate`) : arbre `period`, `adaptation_set`, `variant`, texte du MPD avec ses chemins
   et ses blocs repliables, segments avec leur Period, leur numéro et leur instant, et
   `computed_segments` des variantes 0 et 1.
+- `ts_lost` (M8f-bis) : `h264_720p_nob` amputé en mémoire par l'enregistreur. L'image 0 est la fin d'une image
+  coupée par le début de la capture (PTS inconnu), l'image 45 une I dont le début est perdu, les images 80 et 81
+  sont perdues entières (PTS estimé). Fenêtre de toutes les images, refus de syntaxe, de données et de décodage
+  des images perdues ou privées de leur référence, messages du rapport et leur image.
 - `mp4_h264_aac` et `fmp4_ref` (M8b) ont le scénario MP4, court, décrit au même endroit :
   ouverture, structure (`bmff`, `moov`, pistes), 10 images, `frame_data` (échantillon MP4),
   `mp4_summary`, `boxes`, `box_detail`, `box_bytes`, `box_map`, `box_goto`, `box_search`,

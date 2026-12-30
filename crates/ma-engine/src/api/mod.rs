@@ -4,7 +4,7 @@
 //! Règle des énumérations : une énumération dont une variante au moins porte des données est
 //! étiquetée (`#[serde(tag = "type")]`, variantes struct ou unitaires) ; une énumération toute
 //! unitaire s'écrit comme une chaîne (`"error"`) et devient une union de chaînes en TypeScript.
-//! Les chaînes sont en `snake_case`, sauf `PictureKind` (`"I" | "P" | "B"`, en capitales).
+//! Les chaînes sont en `snake_case`, sauf `PictureKind` (`"I" | "P" | "B" | "UNKNOWN"`, en capitales).
 //! Exception d'étiquette : `FrameIndex` est étiquetée par `order` (`"pres"`, `"decode"`), l'ordre
 //! du numéro qu'elle porte. Les entiers de 64 bits sont déclarés `number` : les valeurs du moteur
 //! restent sous 2^53.
@@ -66,11 +66,13 @@ pub use error::{
 };
 pub use event::{Event, Lifecycle, LifecycleMessage, VideoFrames};
 pub use export::{
-    EXPORT_PAGE, ExportFormat, ExportReport, ExportView, ExportedView, ReportExport, ViewExport,
+    DIAG_AROUND_PACKETS, DIAG_FIRST_PACKETS, DIAG_MAX_BYTES, DiagnosticExport, DiagnosticPicture,
+    EXPORT_PAGE, ExportDiagnostic, ExportFormat, ExportReport, ExportView, ExportedView,
+    ReportExport, ViewExport,
 };
 pub use frames::{
-    FrameItem, FramesWindow, GotoFrame, LeadingName, NavAction, NavMode, NavTarget, NavTargets,
-    ParamSetName, PictureKind, RapName,
+    CountDoubtName, DegradedBy, FrameItem, FramesWindow, GotoFrame, LeadingName, LostCountView,
+    LostPicture, NavAction, NavMode, NavTarget, NavTargets, ParamSetName, PictureKind, RapName,
 };
 pub use ids::{JobId, SessionId};
 pub use image::{
@@ -83,14 +85,15 @@ pub use job::{
 pub use message::{MsgRef, ParamValue, Severity};
 pub use methods::{
     AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
-    CloseRequest, DecodeModeRequest, EngineRequest, ExportReportRequest, ExportViewRequest,
-    FrameDataRequest, FramePixelsRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest,
-    JobsRequest, LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest,
-    ReportCountsRequest, ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest,
-    ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
-    SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
-    StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest, WaitFrameRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, ExportDiagnosticRequest, ExportReportRequest,
+    ExportViewRequest, FrameDataRequest, FramePixelsRequest, FramesWindowRequest, GotoFrameRequest,
+    JobResultRequest, JobsRequest, LifecycleRequest, NavTargetsRequest, OpenRequest,
+    PcrInfoRequest, ReportCountsRequest, ReportGroupsRequest, ReportOfFrameRequest,
+    ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
+    SelectVideoRequest, SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest,
+    StartAnalysisRequest, StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest,
+    TrDashboardRequest, TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest,
+    WaitFrameRequest,
 };
 pub use methods::{
     AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,
@@ -146,11 +149,11 @@ pub use structure::{
 };
 pub use syntax::{
     ActiveParamView, AlignRuleName, AlignStatusName, Alignment, AuUnitView, AudioCodecName,
-    BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, NodeValue, ParamUnitView,
-    PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStats,
-    SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView,
-    TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView,
-    UnitView,
+    BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, LostWhyName, NodeValue,
+    ParamUnitView, PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView,
+    SeqStats, SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView,
+    TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName,
+    UnitTreeView, UnitView,
 };
 pub use timing::{
     Assumptions, AudioChoice, BreakCauseName, BreakView, BuffersRulesView, CadenceSourceName,

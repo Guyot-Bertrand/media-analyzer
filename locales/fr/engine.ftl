@@ -25,6 +25,47 @@ ts-pes-invalid = En-tête PES invalide ou incomplet sur le PID { $pid } : PES 
 ts-au-no-pts = Image sans PTS sur le PID { $pid } : PTS estimé.
 ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus que la taille maximale d'une image.
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
+ts-capture-starts-mid-picture = La vidéo du PID { $pid } commence au milieu d'une image : { $why ->
+        [before_pmt] le début de cette image est avant la table (PMT) qui déclare la vidéo
+        [pes_start] des paquets perdus ou illisibles la précèdent, et le début de cette image a pu en faire partie
+       *[capture_start] le début de cette image est avant le début du fichier
+    }. Il en reste { $bytes ->
+        [one] { $bytes } octet
+       *[other] { $bytes } octets
+    } dans { $packets ->
+        [one] { $packets } paquet
+       *[other] { $packets } paquets
+    }.
+ts-pictures-before-pmt = { $pictures ->
+        [one] { $pictures } début de PES reçu
+       *[other] { $pictures } débuts de PES reçus
+    } sur le PID { $pid } ({ $packets ->
+        [one] { $packets } paquet
+       *[other] { $packets } paquets
+    }) avant la table (PMT) qui déclare la vidéo. L'index commence après cette table.
+ts-picture-missing = Paquets perdus sur le PID { $pid } : { $count ->
+        [one] { $count } image manque, placée d'après les images voisines
+       *[other] { $count } images manquent, placées d'après les images voisines
+    }.
+ts-picture-missing-about = Longue perte sur le PID { $pid } : { $count ->
+        [one] environ { $count } image manque, montrée
+       *[other] environ { $count } images manquent, montrées
+    } par une seule case. Les numéros des images suivantes sont approximatifs.
+ts-picture-missing-unknown = { $why ->
+        [clock_break] Rupture sur le PID { $pid } : le compteur et l'horloge changent ici (perte, ou fichiers mis bout à bout), nombre d'images manquantes inconnu
+        [variable_rate] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : la cadence des images voisines n'est pas régulière, ou pas établie
+        [unequal_durations] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : les images n'ont pas toutes la même durée, plusieurs nombres sont possibles
+       *[several_losses] Perte sur le PID { $pid }, nombre d'images manquantes inconnu : plusieurs pertes se suivent entre deux images horodatées
+    }. Les numéros des images suivantes sont approximatifs.
+ts-picture-start-lost = Début d'image perdu sur le PID { $pid } : { $bytes ->
+        [0] aucun octet reçu
+        [one] { $bytes } octet reçu
+       *[other] { $bytes } octets reçus
+    }, { $packets ->
+        [0] nombre de paquets perdus inconnu
+        [one] au moins { $packets } paquet perdu
+       *[other] au moins { $packets } paquets perdus
+    }.
 ts-pts-discontinuity = Discontinuité de PTS sur le PID { $pid } : nouveau segment de présentation.
 ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $count } images publiées sans attendre de point d'accès.
 syn-events-lost = Rapport de syntaxe incomplet : { $count } événements (fautes ou jeux de paramètres) perdus, file du découpeur pleine.
@@ -371,6 +412,12 @@ api-not-decodable-before-first-rap = Image non décodable : elle précède le p
 api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
 api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
 api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
+api-not-decodable-start-lost = Image non décodable : son début n'a pas été lu, et le reste ne suffit pas à la décoder.
+api-not-decodable-absent-segment = Image non décodable : elle peut dépendre d'images d'un segment absent.
+api-not-decodable-missing-reference = { $missing ->
+    [unknown] Image non décodable : elle peut dépendre d'une image perdue ou abîmée.
+   *[other] Image non décodable : elle peut dépendre de l'image { $missing }, perdue ou abîmée.
+}
 
 # Décodage des images (ma-engine)
 decode-failed = Le décodeur n'a pas pu rendre l'image.
@@ -1629,6 +1676,9 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
     [mixed-delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres
     [removal-late] en faible délai, une image est retirée du VBV plus tard que prévu, et les instants suivants ne sont plus sûrs
     [unknown-fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr : l'image n'y est peut-être pas entière
+    [start-lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
+    [capture-start] première image, coupée par le début de la capture : rien ne manque au flux
+    [before-pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
     [before-access] le flux commence avant le premier point d'accès : ces images ne peuvent pas être décodées seules
     [access-late] le premier point d'accès vient plus de 10 s après le début du flux
     [before-pcr] le premier PCR n'est pas encore arrivé : l'heure d'arrivée des paquets est inconnue
@@ -1806,5 +1856,23 @@ export-timing-why = { $reason ->
     [no_hrd] le flux ne déclare pas de HRD, ce qui n'est pas une erreur
     [no_sei] le flux déclare un HRD, mais pas les SEI qui en donnent les instants
     [unknown_fill] le flux ne dit pas combien de données le VBV contient (vbv_delay = 0xFFFF), et on ne le sait que lorsqu'il est plein à coup sûr
+    [start_lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
+    [capture_start] première image, coupée par le début de la capture : rien ne manque au flux
+    [before_pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
    *[other] raison que cette version ne sait pas nommer
 }
+export-diag-title = Diagnostic de Media Analyzer
+export-diag-content = Contenu : versions, structure du flux, en-têtes des premiers paquets et de ceux autour de l'image choisie s'il y en a une, index, messages, journal, issues de décodage connues
+export-diag-content-index = Contenu : versions, structure du fichier, index des images, messages, journal, issues de décodage connues
+export-diag-content-unopened = Contenu : versions, état de l'ouverture (avec son erreur si elle a échoué), journal ; en-têtes des premiers paquets seulement si la source est un TS local lisible
+export-diag-absent = Absent : image, son, texte des sous-titres, contenu des paquets, noms réels (fichiers, dossiers, adresses, services), texte brut des erreurs de FFmpeg
+export-diag-names = Noms fabriqués : fichier-1, dossier-1, hote-1, texte-1. Le même nom désigne toujours la même chose dans ce fichier.
+export-diag-review = À relire avant l'envoi
+export-diag-versions = Versions et système
+export-diag-session = Session et décodeur
+export-diag-container = Conteneur, programmes et pistes
+export-diag-packets = Paquets
+export-diag-entries = Index des images
+export-diag-messages = Messages du rapport
+export-diag-journal = Journal du programme
+export-diag-decoding = Décodage autour de l'image choisie

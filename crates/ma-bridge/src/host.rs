@@ -6,6 +6,7 @@
 //! rendra en M6b. Seuls les chemins absolus sont servis : un chemin relatif (qui dépendrait du
 //! dossier courant du pont) reçoit 400.
 
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
@@ -57,7 +58,7 @@ pub struct DirEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DirListing {
     pub entries: Vec<DirEntry>,
-    /// Vrai si des entrées ont été retirées au-delà de [`MAX_LIST`].
+    /// Vrai s'il manque des entrées : retirées au-delà de [`MAX_LIST`], ou pas lues (erreur en cours de liste).
     pub truncated: bool,
 }
 
@@ -136,6 +137,20 @@ pub fn complete_path(prefix: &str) -> Vec<PathEntry> {
     entries
 }
 
+/// Noms lus d'un dossier, triés, [`MAX_LIST`] au plus, et s'il en manque : liste trop longue, ou lecture en
+/// erreur en cours de route.
+fn listed(read: impl Iterator<Item = std::io::Result<OsString>>) -> (Vec<String>, bool) {
+    let mut failed = false;
+    let mut names: Vec<String> = read
+        .filter_map(|n| n.inspect_err(|_| failed = true).ok())
+        .filter_map(|n| n.into_string().ok())
+        .collect();
+    names.sort();
+    let truncated = failed || names.len() > MAX_LIST;
+    names.truncate(MAX_LIST);
+    (names, truncated)
+}
+
 /// Contenu de `dir` : toutes les entrées (cachées comprises), liens suivis, noms non UTF-8
 /// omis, triées par nom (ordre des octets) puis tronquées à [`MAX_LIST`].
 ///
@@ -148,13 +163,7 @@ pub fn list_dir(dir: &Path) -> Result<DirListing, ListError> {
         _ => ListError::Missing,
     })?;
     // Noms d'abord : seules les entrées gardées après la troncature sont interrogées.
-    let mut names: Vec<String> = read
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    let truncated = names.len() > MAX_LIST;
-    names.truncate(MAX_LIST);
+    let (names, truncated) = listed(read.map(|e| e.map(|e| e.file_name())));
     let entries = names
         .into_iter()
         .map(|name| {
@@ -333,6 +342,18 @@ mod tests {
         assert_eq!(l.entries.len(), MAX_LIST);
         assert!(l.truncated);
         assert_eq!(l.entries[0].name, "f00000");
+    }
+
+    /// Un nom absent de la liste ne doit pas passer pour libre.
+    #[ma_trace::covers("UI.OPEN.01", "DIAG.EXPORT.01")]
+    #[test]
+    fn a_read_error_in_the_middle_of_a_folder_is_a_truncated_list() {
+        let name = |n: &str| Ok(OsString::from(n));
+        let whole = listed([name("b"), name("a")].into_iter());
+        assert_eq!(whole, (vec!["a".to_owned(), "b".to_owned()], false));
+        let failed = Err(std::io::Error::other("partage coupé"));
+        let part = listed([name("b"), failed, name("a")].into_iter());
+        assert_eq!(part, (vec!["a".to_owned(), "b".to_owned()], true));
     }
 
     #[ma_trace::covers("UI.OPEN.01")]

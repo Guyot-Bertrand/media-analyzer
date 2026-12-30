@@ -9,7 +9,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, Samples, StampFlags, VecSink};
+use ma_core::{
+    Codec, FrameEntry, Integrity, Leading, PictureType, RapKind, Samples, StampFlags, StampSource,
+    VecSink,
+};
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
 use ma_store::ReadLane;
@@ -1572,10 +1575,14 @@ fn loss_after_the_pes_start_drops_its_stamps() {
     let k = second(&full);
     assert_eq!(full[1].1.start.packet_offset, packets[k + 1]);
 
-    // En-têtes de l'AU perdus : la suivante du même PES n'en prend pas les horodatages.
+    // En-têtes de l'AU perdus : elle est comptée, et la suivante du même PES n'en prend pas les
+    // horodatages.
     let (_, got) = index_without_packet(&l, packets[k + 1]);
-    assert_eq!(stamps(&got), [both, none, both, both]);
-    assert_eq!(damaged(&got), [true, false, false, false]);
+    assert_eq!(stamps(&got), [both, none, none, both, both]);
+    assert_eq!(damaged(&got), [true, true, false, false, false]);
+    assert!(matches!(got[1].1.integrity, Integrity::StartLost(_)));
+    // Deux places vides, et une image reçue sans PTS : on ne sait laquelle est à elle.
+    assert_eq!(got[1].1.pts_source, StampSource::Unknown);
     for (f, a) in &got {
         assert_eq!(a.stamps.pts(), !a.pts_estimated, "{}", f.decode_idx);
     }

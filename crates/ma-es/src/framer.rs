@@ -11,6 +11,12 @@
 //! MPEG-2, une unité garde ses zéros de fin, qui peuvent être des bits significatifs, sauf les
 //! deux du `00 00 01` suivant (F1, comme `cbs_mpeg2` de `FFmpeg`) ; la dernière unité du flux
 //! les garde tous. Une unité faite seulement de zéros reste ignorée, comme avant.
+//!
+//! Perte ([`AuFramer::lose`]) : les octets reçus restent poussés à la suite, mais l'AU ouverte est
+//! « entamée ». Entamée et sans tranche, elle est close au délimiteur suivant, ou à l'unité qui
+//! ouvre une AU et commence un PES ([`AuFramer::pes_start`]) ; un SPS, un PPS ou une SEI au milieu
+//! du PES est à elle. Si un délimiteur l'a ouverte, seul un délimiteur la clôt : une image peut être
+//! répartie sur plusieurs PES, le dernier au PTS de la suivante. Sans perte, rien de cela ne joue.
 
 use crate::events::EsEvent;
 use crate::startcode::{trailing_dropped, zeros_after};
@@ -21,7 +27,9 @@ use crate::{AuBoundary, AuFramer, AuMeta, MAX_PARAM_SET_BYTES};
 pub(crate) enum NalKind {
     /// N'ouvre jamais d'AU (bourrage, fin de séquence, SEI suffixe…).
     Other,
-    /// Ouvre une AU s'il suit une tranche de l'AU courante (AUD, SPS, SEI préfixe…).
+    /// Délimiteur d'AU : comme `Opener`, et ferme aussi une AU entamée sans tranche.
+    Delimiter,
+    /// Ouvre une AU s'il suit une tranche de l'AU courante (SPS, SEI préfixe…).
     Opener,
     /// Première tranche d'une image : ouvre une AU s'il suit une tranche de l'AU courante.
     FirstSlice,
@@ -40,6 +48,10 @@ pub(crate) trait NalParser: Send {
     fn read(&mut self, unit: &[u8], len: u64, es_offset: u64) -> NalKind;
     /// Verse l'unité du dernier `read` dans l'AU courante.
     fn add(&mut self);
+    /// Voir [`AuBoundary::start_read`], pour l'AU courante ; `has_slice` : une tranche y a été lue.
+    fn start_read(&self, has_slice: bool) -> bool {
+        has_slice
+    }
     /// Métadonnées de l'AU courante ; l'état de l'AU est remis à zéro (pas les jeux de
     /// paramètres).
     fn take(&mut self) -> AuMeta;
@@ -68,12 +80,22 @@ struct Pending {
     len: u64,
     /// Octets gardés au plus dans `Framer::buf`.
     cap: usize,
+    /// Rien que des zéros entre le début d'un PES et le code de début.
+    at_pes: bool,
+    /// Des octets manquent dans l'unité, ou juste après elle.
+    lost: bool,
 }
 
 /// AU ouverte.
 struct OpenAu {
     start: u64,
     has_slice: bool,
+    /// Un délimiteur l'a ouverte : la suivante a le sien aussi.
+    delimited: bool,
+    /// Des octets y manquent.
+    lost: bool,
+    /// Voir [`AuBoundary::read_at`].
+    read_at: Option<u64>,
 }
 
 pub(crate) struct Framer<P> {
@@ -86,6 +108,8 @@ pub(crate) struct Framer<P> {
     /// Premiers octets de l'unité en cours (capacité fixe `MAX_PARAM_SET_BYTES`).
     buf: Vec<u8>,
     au: Option<OpenAu>,
+    /// Offset du dernier début de PES signalé.
+    pes_at: Option<u64>,
 }
 
 impl<P: NalParser> Framer<P> {
@@ -97,6 +121,7 @@ impl<P: NalParser> Framer<P> {
             pending: None,
             buf: Vec::with_capacity(MAX_PARAM_SET_BYTES),
             au: None,
+            pes_at: None,
         }
     }
 
@@ -136,25 +161,45 @@ impl<P: NalParser> Framer<P> {
         self.buf
             .truncate(usize::try_from(real).unwrap_or(usize::MAX));
         let kind = self.parser.read(&self.buf, real, p.unit_at);
-        let opens = matches!(kind, NalKind::Opener | NalKind::FirstSlice)
-            && self.au.as_ref().is_none_or(|a| a.has_slice);
+        let opener = matches!(
+            kind,
+            NalKind::Delimiter | NalKind::Opener | NalKind::FirstSlice
+        );
+        let delimiter = kind == NalKind::Delimiter;
+        let opens = opener
+            && self.au.as_ref().is_none_or(|a| {
+                a.has_slice || (a.lost && (delimiter || (p.at_pes && !a.delimited)))
+            });
         if opens {
             if let Some(a) = self.au.take() {
-                out.push(AuBoundary {
-                    start: a.start,
-                    end: p.start,
-                    meta: self.parser.take(),
-                });
+                self.close(&a, p.start, out);
             }
             self.au = Some(OpenAu {
                 start: p.start,
                 has_slice: false,
+                delimited: delimiter,
+                lost: false,
+                read_at: None,
             });
         }
         if let Some(a) = &mut self.au {
             self.parser.add();
             a.has_slice |= matches!(kind, NalKind::FirstSlice | NalKind::Slice);
+            a.lost |= p.lost;
+            if a.read_at.is_none() && self.parser.start_read(a.has_slice) {
+                a.read_at = Some(p.start);
+            }
         }
+    }
+
+    fn close(&mut self, a: &OpenAu, end: u64, out: &mut Vec<AuBoundary>) {
+        out.push(AuBoundary {
+            start: a.start,
+            end,
+            meta: self.parser.take(),
+            start_read: a.read_at.is_some(),
+            read_at: a.read_at.unwrap_or(end),
+        });
     }
 }
 
@@ -179,6 +224,7 @@ impl<P: NalParser> AuFramer for Framer<P> {
                 } else {
                     2
                 };
+                let zeros = self.zeros;
                 self.end_nal(true, out);
                 self.buf.clear();
                 self.pending = Some(Pending {
@@ -186,6 +232,10 @@ impl<P: NalParser> AuFramer for Framer<P> {
                     unit_at: one_at + 1,
                     len: 0,
                     cap: 0,
+                    at_pes: self
+                        .pes_at
+                        .is_some_and(|at| at + 2 <= one_at && at + zeros >= one_at),
+                    lost: false,
                 });
                 self.zeros = 0;
             } else {
@@ -196,19 +246,26 @@ impl<P: NalParser> AuFramer for Framer<P> {
         }
     }
 
-    /// Termine le flux : l'AU ouverte n'est rendue que si elle a une tranche. Des jeux de
+    fn lose(&mut self) {
+        // Avant le 1er code de début, aucune AU n'est ouverte.
+        if let Some(p) = &mut self.pending {
+            p.lost = true;
+        }
+    }
+
+    fn pes_start(&mut self) {
+        self.pes_at = Some(self.offset);
+    }
+
+    /// Termine le flux : l'AU ouverte n'est rendue que si elle a une tranche, ou est entamée. Des jeux de
     /// paramètres, AUD ou SEI seuls (flux fait seulement de SPS/PPS, ou fin de flux après la
     /// dernière image) ne font pas une image : leurs octets ne sont dans aucune AU.
     fn finish(&mut self, out: &mut Vec<AuBoundary>) {
         self.end_nal(false, out);
         self.buf.clear();
         self.zeros = 0;
-        if let Some(a) = self.au.take().filter(|a| a.has_slice) {
-            out.push(AuBoundary {
-                start: a.start,
-                end: self.offset,
-                meta: self.parser.take(),
-            });
+        if let Some(a) = self.au.take().filter(|a| a.has_slice || a.lost) {
+            self.close(&a, self.offset, out);
         }
         self.parser.end();
     }
@@ -254,6 +311,171 @@ mod tests {
                 MAX_SLICE_HEADER_BYTES
             ),
             (4096, 65_536, 1024)
+        );
+    }
+
+    /// Geste d'un essai : des octets, une perte, un début de PES.
+    enum Do<'a> {
+        Push(&'a [u8]),
+        Lose,
+        Pes,
+    }
+    use Do::{Lose, Pes, Push};
+
+    /// (début, fin, début lu) de chaque AU.
+    fn cuts<P: NalParser>(parser: P, steps: &[Do<'_>]) -> Vec<(u64, u64, bool)> {
+        let mut f = Framer::new(parser);
+        let mut out = Vec::new();
+        for s in steps {
+            match s {
+                Push(b) => f.push(b, &mut out),
+                Lose => f.lose(),
+                Pes => f.pes_start(),
+            }
+        }
+        f.finish(&mut out);
+        out.iter().map(|a| (a.start, a.end, a.start_read)).collect()
+    }
+
+    const AUD: [u8; 6] = [0, 0, 0, 1, 9, 0xF0];
+    const SPS: [u8; 7] = [0, 0, 0, 1, 0x67, 66, 0x80];
+    const IDR: [u8; 8] = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21];
+    /// Suite d'une tranche dont le début est perdu.
+    const REST: [u8; 5] = [0x55; 5];
+
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn lost_slice_start_closes_at_the_delimiter() {
+        let steps = |loss| {
+            [
+                Push(&AUD),
+                if loss { Lose } else { Pes },
+                Push(&REST),
+                Push(&AUD),
+                Push(&IDR),
+            ]
+        };
+        assert_eq!(
+            cuts(H264::default(), &steps(true)),
+            [(0, 11, false), (11, 25, true)]
+        );
+        // Sans perte, une AU sans tranche ne se ferme pas.
+        assert_eq!(cuts(H264::default(), &steps(false)), [(0, 25, true)]);
+        // Dernière image du flux.
+        assert_eq!(
+            cuts(H264::default(), &[Push(&AUD), Lose, Push(&REST)]),
+            [(0, 11, false)]
+        );
+        assert_eq!(cuts(H264::default(), &[Push(&AUD), Push(&REST)]), []);
+    }
+
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn lost_slice_start_closes_at_a_pes_only() {
+        let run = |second: &[Do<'_>]| {
+            let mut steps = vec![Push(&SPS[..]), Lose, Push(&REST[..])];
+            steps.extend(second.iter().map(|d| match d {
+                Push(b) => Push(b),
+                Lose => Lose,
+                Pes => Pes,
+            }));
+            cuts(H264::default(), &steps)
+        };
+        // SPS ou tranche au 1er octet d'un PES : image suivante.
+        assert_eq!(
+            run(&[Pes, Push(&SPS), Push(&IDR)]),
+            [(0, 12, false), (12, 27, true)]
+        );
+        assert_eq!(run(&[Pes, Push(&IDR)]), [(0, 12, false), (12, 20, true)]);
+        // Zéros devant le code de début.
+        assert_eq!(
+            run(&[Pes, Push(&[0, 0]), Push(&IDR)]),
+            [(0, 14, false), (14, 22, true)]
+        );
+        // Au milieu du PES : ils sont à l'image entamée.
+        assert_eq!(run(&[Push(&SPS), Push(&IDR)]), [(0, 27, true)]);
+        assert_eq!(
+            run(&[Pes, Push(&REST), Push(&SPS), Push(&IDR)]),
+            [(0, 32, true)]
+        );
+        // Le PES commence dans le code de début : l'unité a commencé avant lui.
+        assert_eq!(
+            run(&[Push(&IDR[..3]), Pes, Push(&IDR[3..])]),
+            [(0, 20, true)]
+        );
+    }
+
+    /// Une image ouverte par son délimiteur a le sien : seul un autre délimiteur la ferme, même si un
+    /// PES (au PTS d'une image suivante) commence sur sa tranche.
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn a_delimited_picture_closes_at_a_delimiter_only() {
+        for head in [&SPS[..], &[]] {
+            let end = 6 + head.len() as u64 + 5 + 8;
+            assert_eq!(
+                cuts(
+                    H264::default(),
+                    &[
+                        Push(&AUD),
+                        Push(head),
+                        Lose,
+                        Push(&REST),
+                        Pes,
+                        Push(&IDR),
+                        Push(&AUD),
+                        Push(&IDR),
+                    ]
+                ),
+                [(0, end, true), (end, end + 14, true)]
+            );
+        }
+    }
+
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn mpeg2_start_is_the_picture_header() {
+        use crate::mpeg2::Mpeg2;
+        const SEQ: [u8; 12] = [0, 0, 1, 0xB3, 0x2D, 2, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+        const PIC: [u8; 8] = [0, 0, 1, 0, 0, 0x0F, 0xFF, 0xF8];
+        const SLICE: [u8; 6] = [0, 0, 1, 1, 0x2B, 0x7E];
+        // En-tête d'image perdu, tranches lues.
+        assert_eq!(
+            cuts(
+                Mpeg2::default(),
+                &[Push(&SEQ), Lose, Push(&SLICE), Push(&PIC), Push(&SLICE)]
+            ),
+            [(0, 18, false), (18, 32, true)]
+        );
+        // En-tête lu, toutes les tranches perdues : close au PES suivant, son début est lu.
+        assert_eq!(
+            cuts(
+                Mpeg2::default(),
+                &[Push(&PIC), Lose, Pes, Push(&PIC), Push(&SLICE)]
+            ),
+            [(0, 8, true), (8, 22, true)]
+        );
+    }
+
+    #[test]
+    fn a_loss_marks_the_picture_it_is_in() {
+        // Perte après une image entière : la suivante, sans tranche encore, n'est pas entamée.
+        let steps = [
+            Push(&AUD[..]),
+            Push(&IDR),
+            Lose,
+            Push(&AUD),
+            Push(&SPS),
+            Push(&AUD),
+            Push(&IDR),
+        ];
+        assert_eq!(
+            cuts(H264::default(), &steps),
+            [(0, 14, true), (14, 41, true)]
+        );
+        // Avant le 1er code de début : sans effet.
+        assert_eq!(
+            cuts(H264::default(), &[Lose, Push(&AUD), Push(&IDR)]),
+            [(0, 14, true)]
         );
     }
 }

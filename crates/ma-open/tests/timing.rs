@@ -1373,7 +1373,8 @@ fn one_picture_has_the_margin_of_the_curve() {
         .unwrap();
     let timing = media.media.timing_analysis().unwrap();
     let (mut dated, mut judged) = (0, 0);
-    let count = u32::try_from(200 - 1).unwrap();
+    let count = 200;
+    let mut empty = 0;
     for idx in 0..count - 2 {
         let Some(p) = timing.picture_times(VIDEO, idx, &|| false).unwrap() else {
             panic!("image {idx}");
@@ -1384,6 +1385,12 @@ fn one_picture_has_the_margin_of_the_curve() {
             curve.get(&idx).is_some_and(|c| c.1),
             "{idx} {p:?}"
         );
+        if p.size == 0 {
+            // L'image perdue : aucun octet, donc aucun instant.
+            assert_eq!((p.why.is_some(), p.margin, p.dts), (true, None, None));
+            empty += 1;
+            continue;
+        }
         assert!(p.size > 0 && p.pes.is_some() && p.dts_derived, "{p:?}");
         assert_eq!(p.dts, p.pts);
         if let Some(margin) = p.margin {
@@ -1394,6 +1401,7 @@ fn one_picture_has_the_margin_of_the_curve() {
         }
         judged += u32::from(p.why.is_none());
     }
+    assert_eq!(empty, 1);
     assert!(dated > 190 && judged > 180, "{dated} {judged}");
     assert_eq!(
         timing.picture_times(VIDEO, 10_000, &|| false).unwrap(),

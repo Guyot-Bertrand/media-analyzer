@@ -69,19 +69,22 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Select, Sender};
 use ma_core::AuSource;
 use ma_decode::{
-    DecodedFrame, DecoderFactory, FrameError, FrameResult, FrameService, ModePref, NavConfig,
-    NavStats, PrefetchConfig, Readiness, Rect, Size, Viewport,
+    DecodeErrorKind, DecodedFrame, DecoderFactory, FrameError, FrameResult, FrameService, ModePref,
+    NavConfig, NavStats, PrefetchConfig, Readiness, Rect, Size, Viewport,
 };
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    ApiError, DecodeModeName, Event, FrameDescriptor, FrameOutcome, FramePixels, FrameRequest,
-    FrameTicket, HwDecode, MsgRef, PlaneDesc, RequestField, SessionId, VideoSettings, ViewRect,
+    ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameOutcome, FramePixels,
+    FrameRequest, FrameTicket, HwDecode, MsgRef, PlaneDesc, RequestField, SessionId, VideoSettings,
+    ViewRect,
 };
 use crate::convert;
 use crate::events::EventHub;
+use crate::frames;
 use crate::gate::NavGuard;
 use crate::messages;
+use crate::session::{DecodeLog, Fallback};
 
 /// Images de la vue dont les pixels sont gardés.
 pub const VIEW_KEEP: usize = 2;
@@ -112,6 +115,8 @@ pub(crate) struct Env {
     /// Mode effectif changé (après son `Event::DecodeMode`, hors du registre) : décision de
     /// lancement des analyses (`launch.rs`).
     pub mode_changed: Box<dyn Fn() + Send + Sync>,
+    /// Issues et replis retenus par la session.
+    pub log: Arc<DecodeLog>,
     /// Crochet de banc : capacité du cache du navigateur à la place de celle de D14.
     #[cfg(feature = "bench")]
     pub nav_cache_frames: Option<usize>,
@@ -1033,11 +1038,16 @@ impl Worker {
             .is_some_and(|f| f.sent.generation == generation)
             && let Some(f) = self.inflight.take()
         {
+            self.env
+                .log
+                .outcome(f.sent.video, f.sent.pres, Err(internal()));
             tickets.push(f.view.ticket);
         }
+        let log = &self.env.log;
         self.near.retain(|n| {
             let dead = n.generation == generation;
             if dead {
+                log.outcome(n.video, n.pres, Err(internal()));
                 tickets.push(n.ticket);
             }
             !dead
@@ -1122,6 +1132,9 @@ impl Worker {
             return;
         }
         if let Err(e) = self.ensure(v.req.video) {
+            self.env
+                .log
+                .outcome(v.req.video, v.req.pres_idx, Err(e.clone()));
             self.finish(v.ticket, Err(e));
             return;
         }
@@ -1162,6 +1175,9 @@ impl Worker {
         let (video, out) = (t.video, t.out);
         let set = t.set.clone();
         if let Err(e) = self.ensure(video) {
+            for (_, pres) in &set {
+                self.env.log.outcome(video, *pres, Err(e.clone()));
+            }
             self.fail_all(set.iter().map(|(t, _)| *t).collect(), &e);
             self.thumbs = None;
             return;
@@ -1186,12 +1202,37 @@ impl Worker {
         })
     }
 
+    /// L'image `sent` n'est pas rendue (absente, ou son AU refusée) et peut dépendre d'une image perdue ou abîmée.
+    fn missing_reference(&self, sent: &Sent, e: &FrameError) -> Option<ApiError> {
+        if !matches!(e, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData) {
+            return None;
+        }
+        let src = self.media.source(sent.video)?;
+        let decode_idx = sent.decode_idx.or_else(|| src.decode_idx_of(sent.pres))?;
+        frames::missing_reference(self.media.as_ref(), src.as_ref(), sent.video, decode_idx)
+    }
+
+    /// Issue de `sent`, retenue par la session.
     fn outcome(
         &self,
         sent: &Sent,
         r: FrameResult,
     ) -> Result<(FrameDescriptor, Arc<FramePixels>), ApiError> {
-        let frame = r.map_err(|e| convert::frame_error(&e, sent.video))?;
+        let out = self.rendered(sent, r);
+        let result = out.as_ref().map(|(d, _)| d.corrupt).map_err(Clone::clone);
+        self.env.log.outcome(sent.video, sent.pres, result);
+        out
+    }
+
+    fn rendered(
+        &self,
+        sent: &Sent,
+        r: FrameResult,
+    ) -> Result<(FrameDescriptor, Arc<FramePixels>), ApiError> {
+        let frame = r.map_err(|e| {
+            self.missing_reference(sent, &e)
+                .unwrap_or_else(|| convert::frame_error(&e, sent.video))
+        })?;
         // Une image servie est publiée : son index de décodage est connu (sinon `OutOfRange`).
         let decode_idx = sent
             .decode_idx
@@ -1259,6 +1300,13 @@ impl Worker {
             });
         }
         for notice in notices {
+            if let DecodeNotice::FellBackToSoftware { pres_idx, reason } = &notice {
+                self.env.log.fallback(Fallback {
+                    video,
+                    pres_idx: *pres_idx,
+                    reason: reason.clone(),
+                });
+            }
             self.out.emit(Event::Decode {
                 session: self.session,
                 video,

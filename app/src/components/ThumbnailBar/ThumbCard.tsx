@@ -8,6 +8,7 @@ import type { FrameResult } from "../../video/feed";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { degradedDetail, isDegraded, isLost, lostDetail, lostLabel, typeLetter } from "./lost";
 import { paramTags } from "./thumbnails";
 
 /** Issue d'une vignette : celle du moteur, ou l'échec du transport qui l'a empêchée. */
@@ -51,6 +52,28 @@ function ThumbImage({
   );
 }
 
+/**
+ * Le décodeur n'a pas pu rendre l'image. Un autre échec (lecture, horodatage en double, rendu) ne dit
+ * rien de l'image elle-même.
+ */
+function refusedByDecoder(r: ThumbResult | undefined): boolean {
+  if (r?.type !== "failed") return false;
+  return r.error.type === "not_decodable" || (r.error.type === "decode" && r.error.message.id === "decode-failed");
+}
+
+/** Marque d'une image abîmée, ou qui peut dépendre d'une image perdue : picto et texte. */
+function DegradedMark({ besideLed }: { besideLed: boolean }): JSX.Element {
+  const t = useT();
+  return (
+    <span className={besideLed ? "thumb-degraded beside-led" : "thumb-degraded"} data-testid="thumb-degraded">
+      <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3.6.6h-3v6.8h2.2l.8-2.6-1.6-1.4zM5.6.6h1.8v6.8H4.8l.9-3.4L4 2.8z" />
+      </svg>
+      {t("lost-degraded")}
+    </span>
+  );
+}
+
 export interface ThumbCardProps {
   item: FrameItem;
   /** Image courante de la piste. */
@@ -86,19 +109,36 @@ export function ThumbCard(p: ThumbCardProps): JSX.Element {
         : result?.type === "transport"
           ? failureText(result.failure).message
           : null;
-  const typeText = i.rap.type === "idr" ? "IDR" : i.picture;
-  const parts = [t("thumb-tip-indexes", { dec: p.n(i.decode_idx), pres: p.n(i.pres_idx) })];
-  parts.push(t("thumb-tip-offset", { offset: p.n(i.offset) }));
-  if (i.packet !== null) parts.push(t("thumb-tip-packet", { packet: p.n(i.packet) }));
-  parts.push(
-    i.pts === null
-      ? t("thumb-tip-no-pts")
-      : t(i.pts_estimated ? "thumb-tip-pts-estimated" : "thumb-tip-pts", { pts: p.n(i.pts) }),
-  );
-  let tip = parts.join(t("thumb-tip-sep"));
-  if (!i.decodable) tip += `\n${t("thumb-tip-undecodable")}`;
-  if (i.damaged) tip += `\n${t("thumb-tip-damaged")}`;
+  const unknownType = i.picture === "UNKNOWN";
+  const typeText = i.rap.type === "idr" && !unknownType ? "IDR" : typeLetter(i.picture);
+  const refusedImage = refusedByDecoder(result);
+  const indexes = t("thumb-tip-indexes", { dec: p.n(i.decode_idx), pres: p.n(i.pres_idx) });
+  let tip: string;
+  if (isLost(i)) {
+    tip = [indexes, ...lostDetail(t, i)].join("\n");
+  } else {
+    const parts = [indexes, t("thumb-tip-offset", { offset: p.n(i.offset) })];
+    if (i.packet !== null) parts.push(t("thumb-tip-packet", { packet: p.n(i.packet) }));
+    parts.push(
+      i.pts_unknown === true
+        ? t("lost-pts-unknown")
+        : i.pts === null
+          ? t("thumb-tip-no-pts")
+          : t(i.pts_estimated ? "thumb-tip-pts-estimated" : "thumb-tip-pts", { pts: p.n(i.pts) }),
+    );
+    tip = parts.join(t("thumb-tip-sep"));
+    if (!i.decodable) tip += `\n${t("thumb-tip-undecodable")}`;
+    const why = degradedDetail(t, i);
+    // Le refus du décodeur dit déjà de quoi celle-ci peut dépendre.
+    const named = result?.type === "failed" && result.error.type === "not_decodable" && (result.error.reason === "missing_reference" || result.error.reason === "absent_segment");
+    if (why !== null && !named) tip += `\n${why}`;
+  }
+  if (unknownType) tip += `\n${t("type-unknown-tip")}`;
   if (imageError !== null) tip += `\n${imageError}`;
+  const degraded = isDegraded(i) && i.decodable && !refusedImage;
+  let said = isLost(i) ? lostLabel(t, i.lost) : unknownType ? t("type-unknown") : typeText;
+  if (!isLost(i) && (!i.decodable || refusedImage)) said = t("thumb-label-undecodable", { type: said });
+  if (degraded) said = t("thumb-label-degraded", { type: said });
   return (
     <Tooltip content={tip}>
       <button
@@ -106,7 +146,7 @@ export function ThumbCard(p: ThumbCardProps): JSX.Element {
         role="option"
         aria-selected={p.isCurrent}
         tabIndex={p.tabStop ? 0 : -1}
-        aria-label={t("thumb-label", { pres: p.n(i.pres_idx), type: typeText })}
+        aria-label={t("thumb-label", { pres: p.n(i.pres_idx), type: said })}
         className={p.isCurrent ? "thumb current" : "thumb"}
         data-testid="thumb"
         data-pres={i.pres_idx}
@@ -118,7 +158,11 @@ export function ThumbCard(p: ThumbCardProps): JSX.Element {
         onClick={p.onSelect}
       >
         <span className="thumb-image" style={{ height: p.imgH }}>
-          {i.decodable ? (
+          {isLost(i) ? (
+            <span className="thumb-bad thumb-lost" data-testid="thumb-lost">
+              <span className="thumb-lost-text">{lostLabel(t, i.lost)}</span>
+            </span>
+          ) : i.decodable && !refusedImage ? (
             <ThumbImage result={result} failed={imageError !== null} draw={p.draw} restorations={p.restorations} />
           ) : (
             <span className="thumb-bad" data-testid="thumb-undecodable">
@@ -128,6 +172,7 @@ export function ThumbCard(p: ThumbCardProps): JSX.Element {
           <span className={`thumb-type thumb-type-${i.picture.toLowerCase()} mono`} data-testid="thumb-type" translate="no">
             {typeText}
           </span>
+          {degraded && <DegradedMark besideLed={issue !== undefined} />}
           {issue !== undefined && (
             <span className="thumb-led">
               <Led state={issue === "error" ? "err" : "warn"} size={11} label={t(LED_LABEL_IDS[issue === "error" ? "err" : "warn"])} />

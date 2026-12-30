@@ -858,6 +858,7 @@ fn picture_name(p: PictureType) -> &'static str {
         PictureType::I => "I",
         PictureType::P => "P",
         PictureType::B => "B",
+        PictureType::Unknown => "UNKNOWN",
     }
 }
 

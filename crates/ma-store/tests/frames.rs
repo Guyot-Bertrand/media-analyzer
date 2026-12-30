@@ -59,6 +59,7 @@ fn from_permutation(pres_of: &[u32], kinds: &[u8], pts0: i64) -> (Vec<FrameEntry
                 picture: PICTURES[usize::from(k % 3)],
                 rap: rap(k / 3, u32::from(k) * 7),
                 leading: LEADINGS[usize::from(k / 21 % 3)],
+                start_lost: false,
             }
         })
         .collect();
@@ -131,6 +132,45 @@ proptest! {
     }
 }
 
+/// Type inconnu et début perdu tiennent dans l'octet d'étiquette, sans toucher au point d'accès ni
+/// aux voisines ; une entrée au début perdu n'est plus dite image de tête.
+#[test]
+fn compact_table_keeps_unknown_and_lost() {
+    let mut entries = Vec::new();
+    for k in 0..10u8 {
+        for picture in [
+            PictureType::I,
+            PictureType::P,
+            PictureType::B,
+            PictureType::Unknown,
+        ] {
+            for leading in LEADINGS {
+                for start_lost in [false, true] {
+                    let d = u32::try_from(entries.len()).unwrap();
+                    entries.push(FrameEntry {
+                        decode_idx: d,
+                        pres_idx: d,
+                        pts: i64::from(d) * 3600,
+                        picture,
+                        rap: rap(k, 5),
+                        leading,
+                        start_lost,
+                    });
+                }
+            }
+        }
+    }
+    let by_pres: Vec<u32> = (0..u32::try_from(entries.len()).unwrap()).collect();
+    let mut fi = FrameIndex::new(0x100, 4);
+    push_all(&mut fi, &entries, &by_pres, 7);
+    for e in &mut entries {
+        if e.start_lost {
+            e.leading = Leading::None;
+        }
+    }
+    check(&fi, &entries, &by_pres);
+}
+
 /// Permutation cohérente avec un écart réel de 40 000 : l'image décodée en premier est présentée
 /// au rang 40 000.
 #[test]
@@ -182,6 +222,7 @@ fn compact_bytes_per_frame(rap: RapKind) -> f64 {
                 picture: PictureType::P,
                 rap: if i % 50 == 0 { rap } else { RapKind::None },
                 leading: Leading::None,
+                start_lost: false,
             })
             .collect();
         let by_pres: Vec<u32> = (d..d + k).collect();
@@ -314,6 +355,7 @@ fn simple_entries(first: u32, n: u32) -> (Vec<FrameEntry>, Vec<u32>) {
             picture: PictureType::I,
             rap: RapKind::Idr,
             leading: Leading::None,
+            start_lost: false,
         })
         .collect();
     (e, (first..first + n).collect())

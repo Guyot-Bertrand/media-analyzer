@@ -1,7 +1,7 @@
 // Analyse d'une variante au niveau de l'application (UI.OTT.TREE.01) : l'écran principal reste
 // affiché pendant la reconstitution (arbre du manifeste, variante en attente, « Annuler »), un
 // échec de la session de la variante est dit, et l'annulation rend la variante d'avant.
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { TransportFailure } from "./api/errors";
@@ -367,6 +367,29 @@ test("a failed variant session keeps the main screen, its tab and its tree, befo
   await waitFor(() => expect(rowOf(1)).not.toHaveAttribute("aria-busy"));
   expect(screen.getByTestId("shell")).toBe(shell);
   expect(tab()).toBe("tab-manifest");
+});
+
+test("a failed variant session can be described: the export takes the place of its dialog, then gives it back", async () => {
+  covers("DIAG.EXPORT.01");
+  const e = engine(false);
+  e.transport.on("export_diagnostic", (r) => ({ session: r.session, value: { job: 9 } }));
+  renderWithApp(<App />, { transport: e.transport, state: { ...READY, settings: syntheticSettings() }, prefs: PREFS });
+  await startAnalysis(e, 1);
+  await e.fail(2);
+  fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Exporter un diagnostic…" }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await waitFor(() => expect(screen.getByTestId("export-start")).toHaveAttribute("aria-disabled", "false"));
+  fireEvent.click(screen.getByTestId("export-start"));
+  await waitFor(() => expect(e.calls("export_diagnostic")).toEqual([{ session: 2, export: { path: expect.stringMatching(/\/diagnostic\.txt$/) as unknown, lang: "fr" } }]));
+  await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
+  act(() =>
+    e.transport.emit({
+      type: "job",
+      job: { job: 9, session: 2, kind: "export", priority: "background", state: "done", progress: 1, step: null, runs: [], error: null },
+    }),
+  );
+  fireEvent.click(screen.getByTestId("export-close"));
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
 });
 
 test("a variant missing from a local copy: the dialog says so, with what to do, and nothing about the network", async () => {

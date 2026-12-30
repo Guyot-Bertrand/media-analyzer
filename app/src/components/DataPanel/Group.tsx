@@ -8,6 +8,7 @@ import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 export function Group({
   id,
   titleId,
+  title,
   soon = false,
   count,
   error = null,
@@ -15,6 +16,8 @@ export function Group({
 }: {
   id: string;
   titleId: string;
+  /** Titre déjà traduit, à la place de `titleId` (libellé qui porte un nombre). */
+  title?: string;
   soon?: boolean;
   /** Nombre montré après le titre (événements actifs). */
   count?: string;
@@ -23,11 +26,12 @@ export function Group({
 }): JSX.Element {
   const t = useT();
   const failureText = useFailureText();
+  const heading = title ?? t(titleId);
   const failure = error === null ? null : failureText(error);
   return (
-    <section className={`dp-group dp-group-${id}`} data-testid={`data-group-${id}`} aria-label={t(titleId)}>
+    <section className={`dp-group dp-group-${id}`} data-testid={`data-group-${id}`} aria-label={heading}>
       <div className="dp-group-head">
-        <span>{t(titleId)}</span>
+        <span>{heading}</span>
         {soon && (
           <span className="dp-soon" data-testid="data-soon">
             {t("data-soon")}

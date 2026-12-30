@@ -178,6 +178,22 @@ pub(crate) const API_NOT_DECODABLE_OUT_OF_RANGE: MsgDef = MsgDef {
     id: "api-not-decodable-out-of-range",
     params: &[],
 };
+/// Image non décodable : son début n'a pas été lu.
+pub(crate) const API_NOT_DECODABLE_START_LOST: MsgDef = MsgDef {
+    id: "api-not-decodable-start-lost",
+    params: &[],
+};
+/// Image que le décodeur ne rend pas, et qui peut dépendre de l'image `missing` (ordre de présentation), perdue ou abîmée ;
+/// `unknown` : numéro absent.
+pub(crate) const API_NOT_DECODABLE_MISSING_REFERENCE: MsgDef = MsgDef {
+    id: "api-not-decodable-missing-reference",
+    params: &["missing"],
+};
+/// Image que le décodeur ne rend pas, et qui peut dépendre d'images d'un segment absent.
+pub(crate) const API_NOT_DECODABLE_ABSENT_SEGMENT: MsgDef = MsgDef {
+    id: "api-not-decodable-absent-segment",
+    params: &[],
+};
 /// Écriture conditionnelle des réglages refusée : ils ont changé depuis leur lecture.
 pub(crate) const API_SETTINGS_CHANGED: MsgDef = MsgDef {
     id: "api-settings-changed",
@@ -1254,6 +1270,81 @@ pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
     params: &["path", "bytes"],
 };
 
+/// Export de diagnostic. En-tête : ce qu'est le fichier.
+pub(crate) const EXPORT_DIAG_TITLE: MsgDef = MsgDef {
+    id: "export-diag-title",
+    params: &[],
+};
+/// Export de diagnostic. En-tête : ce que le fichier contient, pour un TS ouvert.
+pub(crate) const EXPORT_DIAG_CONTENT: MsgDef = MsgDef {
+    id: "export-diag-content",
+    params: &[],
+};
+/// Le même, pour un média ouvert qui n'est pas un TS : aucun paquet.
+pub(crate) const EXPORT_DIAG_CONTENT_INDEX: MsgDef = MsgDef {
+    id: "export-diag-content-index",
+    params: &[],
+};
+/// Le même, sans média ouvert : ni structure, ni index, ni messages.
+pub(crate) const EXPORT_DIAG_CONTENT_UNOPENED: MsgDef = MsgDef {
+    id: "export-diag-content-unopened",
+    params: &[],
+};
+/// Export de diagnostic. En-tête : ce qui n'y est pas.
+pub(crate) const EXPORT_DIAG_ABSENT: MsgDef = MsgDef {
+    id: "export-diag-absent",
+    params: &[],
+};
+/// Export de diagnostic. En-tête : les noms sont fabriqués.
+pub(crate) const EXPORT_DIAG_NAMES: MsgDef = MsgDef {
+    id: "export-diag-names",
+    params: &[],
+};
+/// Export de diagnostic. En-tête : à relire.
+pub(crate) const EXPORT_DIAG_REVIEW: MsgDef = MsgDef {
+    id: "export-diag-review",
+    params: &[],
+};
+/// Export de diagnostic. Titre : versions.
+pub(crate) const EXPORT_DIAG_VERSIONS: MsgDef = MsgDef {
+    id: "export-diag-versions",
+    params: &[],
+};
+/// Export de diagnostic. Titre : session et décodeur.
+pub(crate) const EXPORT_DIAG_SESSION: MsgDef = MsgDef {
+    id: "export-diag-session",
+    params: &[],
+};
+/// Export de diagnostic. Titre : conteneur, programmes, pistes.
+pub(crate) const EXPORT_DIAG_CONTAINER: MsgDef = MsgDef {
+    id: "export-diag-container",
+    params: &[],
+};
+/// Export de diagnostic. Titre : paquets.
+pub(crate) const EXPORT_DIAG_PACKETS: MsgDef = MsgDef {
+    id: "export-diag-packets",
+    params: &[],
+};
+/// Export de diagnostic. Titre : entrées de l'index.
+pub(crate) const EXPORT_DIAG_ENTRIES: MsgDef = MsgDef {
+    id: "export-diag-entries",
+    params: &[],
+};
+/// Export de diagnostic. Titre : messages du rapport.
+pub(crate) const EXPORT_DIAG_MESSAGES: MsgDef = MsgDef {
+    id: "export-diag-messages",
+    params: &[],
+};
+/// Export de diagnostic. Titre : journal du moteur.
+pub(crate) const EXPORT_DIAG_JOURNAL: MsgDef = MsgDef {
+    id: "export-diag-journal",
+    params: &[],
+};
+/// Export de diagnostic. Titre : décodage.
+pub(crate) const EXPORT_DIAG_DECODING: MsgDef = MsgDef {
+    id: "export-diag-decoding",
+    params: &[],
+};
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     API_NO_SESSION,
@@ -1292,6 +1383,9 @@ pub const MESSAGES: &[MsgDef] = &[
     API_NOT_DECODABLE_LEADING_OF_FIRST_RAP,
     API_NOT_DECODABLE_BROKEN_LINK,
     API_NOT_DECODABLE_OUT_OF_RANGE,
+    API_NOT_DECODABLE_START_LOST,
+    API_NOT_DECODABLE_MISSING_REFERENCE,
+    API_NOT_DECODABLE_ABSENT_SEGMENT,
     DECODE_FAILED,
     DECODE_AMBIGUOUS,
     DECODE_FALLBACK,
@@ -1309,6 +1403,21 @@ pub const MESSAGES: &[MsgDef] = &[
     LIFECYCLE_THREADS_STUCK,
     LIFECYCLE_PARAM_UNITS_UNKNOWN,
     SEARCH_REBUILD_FAILED,
+    EXPORT_DIAG_TITLE,
+    EXPORT_DIAG_CONTENT,
+    EXPORT_DIAG_CONTENT_INDEX,
+    EXPORT_DIAG_CONTENT_UNOPENED,
+    EXPORT_DIAG_ABSENT,
+    EXPORT_DIAG_NAMES,
+    EXPORT_DIAG_REVIEW,
+    EXPORT_DIAG_VERSIONS,
+    EXPORT_DIAG_SESSION,
+    EXPORT_DIAG_CONTAINER,
+    EXPORT_DIAG_PACKETS,
+    EXPORT_DIAG_ENTRIES,
+    EXPORT_DIAG_MESSAGES,
+    EXPORT_DIAG_JOURNAL,
+    EXPORT_DIAG_DECODING,
     EXPORT_REPORT_TITLE,
     EXPORT_REPORT_DATE,
     EXPORT_REPORT_FILTER,

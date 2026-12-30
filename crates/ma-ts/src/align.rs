@@ -105,7 +105,7 @@
 use std::cell::OnceCell;
 
 use ma_align::{Candidate, FrameSpan, Picked, SegmentPicker, TrackFacts};
-use ma_core::{Alignment, PtsOrder, TrackHorizon};
+use ma_core::{Alignment, FrameEntry, Integrity, PtsOrder, StampSource, TrackHorizon};
 use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow};
 
 use crate::index::{Segment, TsIndex, VideoIndex};
@@ -149,25 +149,12 @@ struct Frame {
     duration: i64,
 }
 
-fn frame_of(v: &VideoIndex, pres: u32) -> Option<Frame> {
-    let pts = |p: u32| v.decode_idx_of(p).and_then(|d| v.entry(d)).map(|e| e.pts);
-    let decode_idx = v.decode_idx_of(pres)?;
-    let time = v.entry(decode_idx)?.pts;
-    let duration = pres
-        .checked_add(1)
-        .and_then(pts)
-        .map(|next| next.saturating_sub(time))
-        .or_else(|| {
-            pres.checked_sub(1)
-                .and_then(pts)
-                .map(|prev| time.saturating_sub(prev))
-        })
-        .unwrap_or(DEFAULT_DURATION);
-    Some(Frame {
-        decode_idx,
-        time,
-        duration,
-    })
+/// Voisines au PTS inconnu sautées au plus de chaque côté d'une image pour en trouver la durée.
+const MAX_SKIPPED: usize = 64;
+
+/// Entrée de rang de présentation `pres`.
+fn entry_at(v: &VideoIndex, pres: u32) -> Option<FrameEntry> {
+    v.decode_idx_of(pres).and_then(|d| v.entry(d))
 }
 
 /// Position dans `segs` du segment de l'image de rang de décodage `d`.
@@ -276,6 +263,42 @@ impl SegmentPicker for TsPicker<'_> {
 }
 
 impl TsIndex {
+    /// Image de rang de présentation `pres` ; sa durée va jusqu'à la suivante, à défaut depuis la
+    /// précédente. Une voisine au PTS inconnu ne porte qu'une clé interne : elle est sautée.
+    fn span_of(&self, video: u16, pres: u32) -> Result<Frame, AlignError> {
+        let entry = |p: u32| {
+            self.with_video(video, |v| entry_at(v, p))
+                .ok_or(AlignError::UnknownVideo)
+        };
+        let own = entry(pres)?.ok_or(AlignError::NotPublished)?;
+        let dated = |ranks: &mut dyn Iterator<Item = u32>| -> Result<Option<i64>, AlignError> {
+            for p in ranks.take(MAX_SKIPPED) {
+                let Some(e) = entry(p)? else {
+                    return Ok(None);
+                };
+                let unknown = e.start_lost
+                    && self
+                        .au(video, e.decode_idx)?
+                        .is_some_and(|au| au.pts_source == StampSource::Unknown);
+                if !unknown {
+                    return Ok(Some(e.pts));
+                }
+            }
+            Ok(None)
+        };
+        let next = dated(&mut (pres.saturating_add(1)..=u32::MAX))?;
+        let duration = match next {
+            Some(next) => next.saturating_sub(own.pts),
+            None => dated(&mut (0..pres).rev())?
+                .map_or(DEFAULT_DURATION, |prev| own.pts.saturating_sub(prev)),
+        };
+        Ok(Frame {
+            decode_idx: own.decode_idx,
+            time: own.pts,
+            duration,
+        })
+    }
+
     /// Unités de chaque autre piste du programme de la vidéo `video_pid` rattachées à son image
     /// de rang de présentation `pres_idx`, dans le repère de cette vidéo, avec leur statut
     /// (règle dans le module `align`). Toute vidéo d'un programme est alignée dans son propre
@@ -286,10 +309,7 @@ impl TsIndex {
     /// (vidéo indexée qu'aucun programme ne déclare), `Store` (lecture en base). Jamais
     /// `NoReferenceFrame` (compromis de M7, retiré).
     pub fn aligned(&self, video_pid: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
-        let frame = self
-            .with_video(video_pid, |v| frame_of(v, pres_idx))
-            .ok_or(AlignError::UnknownVideo)?
-            .ok_or(AlignError::NotPublished)?;
+        let frame = self.span_of(video_pid, pres_idx)?;
         // Avancement, débit, puis par piste horizon, segments et unités (voir le module).
         let complete = self.progress().complete;
         let skew = self.ts_rate_bps().map(skew_bytes);
@@ -318,6 +338,10 @@ impl TsIndex {
             seg: vseg.seg,
             offset: o,
             captions: au.captions,
+            start_lost: match au.integrity {
+                Integrity::StartLost(l) if au.pts_source != StampSource::Read => Some(l.why),
+                _ => None,
+            },
         };
         let picker = TsPicker {
             index: self,

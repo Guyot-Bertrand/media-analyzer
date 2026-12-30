@@ -183,9 +183,13 @@ pub struct FrameEntryView {
     pub decode_idx: u32,
     pub pres_idx: u32,
     /// Instant de l'index (90 kHz, PTS), clé de l'image ; ES brut : clé interne, jamais un
-    /// horodatage (`PtsOrderName::Decode`).
+    /// horodatage (`PtsOrderName::Decode`). 0, sans objet, si `pts_unknown`.
     #[ts(type = "number")]
     pub time: i64,
+    /// Image perdue dont le PTS n'a pas pu être déduit ; absent : faux.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub pts_unknown: bool,
     pub picture: PictureKind,
     pub rap: RapName,
     pub leading: LeadingName,
@@ -401,6 +405,11 @@ pub struct SeqStats {
     /// Débit moyen, en bit/s.
     #[ts(type = "number | null")]
     pub mean_bps: Option<u64>,
+    /// Images au début perdu, comprises dans `published`, sans type ni taille d'image à compter ; leurs
+    /// octets reçus comptent dans `mean_bps`. Absent : aucune.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_lost: Option<u32>,
 }
 
 /// Ordre des instants des images.
@@ -543,6 +552,22 @@ pub struct TrackUnitsView {
     pub unplaced: u32,
 }
 
+/// Pourquoi le début d'une image manque.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LostWhyName {
+    /// Son début de tranche est perdu, d'autres de ses octets sont reçus.
+    SliceStart,
+    /// Son début de PES est perdu.
+    PesStart,
+    /// Rien d'elle n'est reçu.
+    Nothing,
+    /// Elle commence avant le début du fichier.
+    CaptureStart,
+    /// Son début est arrivé avant la PMT qui déclare la vidéo.
+    BeforePmt,
+}
+
 /// « Une image et tout ce qui l'accompagne » (`Engine::alignment`) : unités des autres pistes
 /// du programme.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -552,12 +577,22 @@ pub struct Alignment {
     /// `Decode` (ES brut) : `time` et `duration` sont une clé interne et son pas, jamais un
     /// horodatage à présenter.
     pub order: PtsOrderName,
-    /// Instant de l'image dans le repère de l'index (ticks de 90 kHz).
+    /// Instant de l'image dans le repère de l'index (ticks de 90 kHz). 0, sans objet, comme `duration`, si
+    /// `pts_unknown`.
     #[ts(type = "number")]
     pub time: i64,
     #[ts(type = "number")]
     pub duration: i64,
+    /// Image perdue dont le PTS n'a pas pu être déduit ; absent : faux.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub pts_unknown: bool,
     /// L'image porte des sous-titres CEA-608/708.
     pub captions: bool,
+    /// Le début de l'image est perdu et son instant n'est pas lu : aucune unité ne lui est rattachée, et
+    /// pourquoi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_lost: Option<LostWhyName>,
     pub tracks: Vec<TrackUnitsView>,
 }

@@ -55,7 +55,7 @@ test("open window browses the mock tree from the home folder", async ({ page }) 
   await entries.first().dblclick();
   await expect(field).toHaveValue("/home/demo/corpus/");
   // Tous ouvrables, MP4, fMP4, playlist HLS (revue finale de M8b) et MPD (M8d) compris.
-  await expect(entries).toHaveCount(8);
+  await expect(entries).toHaveCount(9);
   for (const name of ["fmp4_ref.mp4", "manifest.mpd", "master.m3u8", "mp4_h264_aac.mp4"]) {
     await expect(dialog.locator(`[data-testid="open-entry"][data-name="${name}"]`)).toHaveCount(1);
   }

@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ma_core::TrackKind;
+use ma_core::{Rational, TrackKind};
 use ma_store::{
     CurveBatch, CurveId, CurveInfoRow, ReadLane, RunId, RunKind, RunReporter, RunStatus, Store,
     StoreError, TimingInfoRow,
@@ -276,17 +276,35 @@ impl TimingAnalysis {
         })
     }
 
-    /// Instant de décodage de l'image `decode_idx`, dans le repère de [`PictureTimes::dts`] ; `None` : pas connu.
+    /// Temps écoulé sur l'axe entre la 1re image d'un tronçon, `first`, et l'image `decode_idx` du même tronçon ;
+    /// `cadence` : [`TimingInfoRow::cadence`] de l'analyse. Les images perdues en tête du tronçon y ont leur place.
+    /// `None` : `decode_idx` n'a pas d'instant de décodage lu.
     ///
     /// # Errors
     /// Celles de [`TimingAnalysis::picture_times`].
-    pub fn decode_time(&self, video: u32, decode_idx: u32) -> Result<Option<i64>, CheckError> {
+    pub fn axis_offset(
+        &self,
+        video: u32,
+        (first, decode_idx): (u32, u32),
+        cadence: Option<(u64, u64)>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<i64>, CheckError> {
         let Some(pictures) = self.pictures(video) else {
             return Ok(None);
         };
-        picture::decode_time(&pictures, decode_idx).map_err(|stop| match stop {
-            Stop::Failed(e) => e,
-            Stop::Cancelled => CheckError::Store(StoreError::Discarded),
+        let stopped = || {
+            if cancel() || self.closed.load(Ordering::SeqCst) {
+                Err(Stop::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        let picture = walk::picture_ticks(cadence.map(|(num, den)| Rational { num, den }));
+        picture::axis_offset(&pictures, (first, decode_idx), picture, &stopped).map_err(|stop| {
+            match stop {
+                Stop::Failed(e) => e,
+                Stop::Cancelled => CheckError::Store(StoreError::Discarded),
+            }
         })
     }
 

@@ -42,16 +42,17 @@ function Screens(): React.JSX.Element {
  */
 function VariantFailure(): React.JSX.Element | null {
   const store = useAppStore();
+  const flow = useOpenFlow();
   const request = useApp(failedVariant);
   const error = useApp((s) => s.session?.error ?? null);
-  if (request === null || error === null) return null;
+  if (request === null || error === null || flow.diagnosing) return null;
   const back = (): void => {
     store
       .getState()
       .leaveFailedVariant()
       .catch((e: unknown) => console.error("leaving the failed variant failed", e));
   };
-  return <ErrorDialog error={new EngineFailure(error)} onClose={back} />;
+  return <ErrorDialog error={new EngineFailure(error)} onClose={back} onDiagnostic={flow.exportDiagnostic} />;
 }
 
 /**

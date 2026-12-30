@@ -18,6 +18,7 @@ mod events;
 mod file;
 mod index;
 mod loss;
+mod lost;
 mod messages;
 mod observe;
 mod packet;
@@ -29,6 +30,7 @@ mod source;
 mod structure;
 mod syntax;
 mod tables;
+mod taint;
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks;
 #[cfg(any(test, feature = "testutil"))]
@@ -46,6 +48,9 @@ pub use index::{
     RECORD_BYTES, Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
 };
 pub use loss::Loss;
+pub use lost::MAX_LOST_PICTURES;
+/// Ce dont une image peut dépendre ([`AuInfo::depends_on`]).
+pub use ma_core::DependsOn;
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).

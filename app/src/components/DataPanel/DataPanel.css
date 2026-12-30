@@ -147,6 +147,10 @@
   background: var(--type-b);
 }
 
+.dp-badge-UNKNOWN {
+  background: var(--overlay-label-bg);
+}
+
 .dp-copy-status {
   flex: none;
   margin: 0;

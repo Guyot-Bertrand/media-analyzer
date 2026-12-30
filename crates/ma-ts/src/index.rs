@@ -39,9 +39,32 @@
 //! - **`damaged`** (R12) : un trou (rupture de continuité, TEI, brouillage, PES sauté) ne
 //!   réinitialise pas le découpeur : les octets suivants sont poussés à la suite et toute AU qui
 //!   chevauche le trou (`start < trou <= end`) est marquée `damaged`. Elle reste dans l'index,
-//!   avec ses octets restants. Deux compromis : un code de début perdu dans le trou fusionne
-//!   deux AU (une seule entrée `damaged`, une image de moins) ; des octets recollés de part et
-//!   d'autre du trou peuvent former un faux `00 00 01` (une AU de trop, `damaged`).
+//!   avec ses octets restants. Compromis : des octets recollés de part et d'autre du trou peuvent
+//!   former un faux `00 00 01` (une AU de trop, `damaged`).
+//! - **Début perdu** (`ts-picture-start-lost`, [`LostWhy::SliceStart`]) : le découpeur, prévenu de
+//!   la perte, rend l'AU ouverte dont aucune tranche n'est lue au lieu de la fondre dans la
+//!   suivante. Sans délimiteur ni en-tête reçu, c'est le PES qui la révèle : un PTS annonce une
+//!   image qui commence dans son PES (H.222.0 §2.4.3.7) ; si des octets y manquent et qu'aucune
+//!   AU n'y commence, une entrée prend ses octets, ôtés à l'AU d'avant. Un PES sans PTS n'en donne
+//!   jamais : il peut continuer une image. L'entrée a les horodatages lus, un type inconnu, et ne
+//!   compte que comme image de référence d'un point de reprise. Dans une vidéo codée par champs,
+//!   elle est un champ si sa voisine, la parité ou l'écart des PTS le disent : l'image reste une
+//!   seule entrée, au début perdu si ses deux champs le sont, sinon abîmée ; de type inconnu si
+//!   seul un 2e champ P est lu (il suit un I ou un P). Des paquets embrouillés seuls ne
+//!   sont pas une perte : rien de cela ne joue.
+//! - **Images perdues** (`ts-picture-missing`, module `lost`) : une perte qui emporte un début de PES
+//!   laisse un écart dans les DTS. Une porte (`Gate`) retient alors les AU qui suivent, compte les
+//!   images qui manquent et les place d'après les PTS vides ; chacune fait une entrée, qui n'apprend
+//!   rien aux autres. Nombre incertain : une seule entrée, au PTS inconnu, sous une clé interne.
+//! - **Tête** (`ts-capture-starts-mid-picture`, [`LostWhy::CaptureStart`]) : les octets d'une vidéo reçus
+//!   avant son premier début de PES sont la fin d'une image : une entrée, la 1re du décodage. Son PTS est
+//!   inconnu (module `lost`) : elle est présentée avant toutes les autres, dont aucune ne change. Raison
+//!   [`LostWhy::PesStart`] si quelque chose, sur un PID quelconque, a pu être perdu ou n'a pas pu être lu
+//!   avant elle : son début en est peut-être. Une perte entre elle et le premier début de PES fait une
+//!   2e entrée, au nombre d'images inconnu. Raison
+//!   [`LostWhy::BeforePmt`] si le début de cette image a pu être reçu sans être lu : début de PES vu
+//!   avant la PMT, ou vidéo déclarée en cours de fichier. Rien après une jonction déclarée, ni pour un PID
+//!   qui revient. Les images reçues avant la PMT ne sont que comptées (`ts-pictures-before-pmt`).
 //! - **Segments de PTS** (R14) : un RAP dont le PTS recule de plus d'1 s sous le maximum du
 //!   segment, ou le 1er RAP commencé à partir du paquet d'un `discontinuity_indicator` sur le
 //!   PID de PCR du programme (un RAP de l'ancienne base encore en cours n'en est pas), ouvre un
@@ -115,8 +138,9 @@ use std::time::Duration;
 
 use ma_core::descriptors::{TimingDescriptors, VideoDescriptors};
 use ma_core::{
-    Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
-    Param, PictureType, Progress, RapKind, Severity, Signal, StampFlags, TsUnwrapper,
+    Cause, Codec, CountDoubt, DependsOn, DiscCursor, Discontinuities, Family, FrameEntry,
+    Integrity, Leading, LostCount, LostStart, LostWhy, Message, MessageSink, Param, PictureType,
+    Progress, RapKind, Severity, Signal, StampFlags, StampSource, TsUnwrapper,
 };
 use ma_es::{
     AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
@@ -134,16 +158,20 @@ use crate::epochs::{Epoch, Epochs};
 use crate::es_read::{EsMap, read_entry, read_es_across};
 use crate::file::{BaseGuard, WeakGuard};
 use crate::loss::{Loss, LossTracker};
+use crate::lost::{CutHead, Gate, HeadLoss, HeadPicture, Hole, Item, LostPicture};
 use crate::messages::{
-    AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CC_GAP, FORCED_PUBLISH, PTS_DISCONTINUITY,
+    AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CAPTURE_STARTS_MID_PICTURE, CC_GAP, FORCED_PUBLISH,
+    PICTURE_MISSING, PICTURE_MISSING_ABOUT, PICTURE_MISSING_UNKNOWN, PICTURE_START_LOST,
+    PICTURES_BEFORE_PMT, PTS_DISCONTINUITY,
 };
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
 use crate::packet::{AdaptationField, PacketFormat};
-use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler, PesStart};
+use crate::pes::{EsChunk, EsPos, Head, MAX_AU_BYTES, PesAssembler, PesStart};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::structure::{EsInfo, StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
+use crate::taint::{Harm, Picture, Taint};
 use crate::tracks::Units;
 
 const SUB_FAMILY: &str = "index";
@@ -164,6 +192,8 @@ const MAX_PENDING: usize = 4096;
 const MAX_PENDING_BYTES: u64 = 64 << 20;
 /// PCR en attente de publication au plus (au-delà : versés à l'index sans attendre).
 const MAX_PCR_PENDING: usize = 4096;
+/// AU au début perdu retenues au plus, tant que la structure (images ou champs) est inconnue.
+const MAX_HELD: usize = 8;
 /// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
 pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
 /// Changements de PID du PCR suivis au plus par vidéo ([`TsIndex::pcr_pids`]).
@@ -172,10 +202,18 @@ pub const MAX_PCR_PIDS: usize = MAX_EPOCHS_PER_PROGRAM;
 pub(crate) const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
 const MASK_33: u64 = (1 << 33) - 1;
+/// `Record::pts_raw` d'une tête, tant que les images du segment ne sont pas décidées : il
+/// n'empêche aucune coupe. La décision le remplace par une clé (`EntryBuilder::mark`).
+const UNPLACED: i64 = i64::MIN;
 const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 
 /// Description d'une AU indexée (une entrée : deux AU pour une paire de champs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Debug` n'écrit `integrity`, `pts_source`, `dts_estimated` et `depends_on` que s'ils disent plus
+/// que `damaged`, `pts_estimated` et `dts`, et jamais `reference` : le texte d'une image ordinaire
+/// ne change pas.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // propriétés indépendantes, une par champ
 pub struct AuInfo {
     /// Premier octet (voir [`EsPos`]).
     pub start: EsPos,
@@ -191,8 +229,10 @@ pub struct AuInfo {
     /// DTS déroulé, dans le repère de `pts_raw` ; égal à `pts_raw` quand le PES n'en porte pas ;
     /// `None` pour un PTS estimé.
     pub dts: Option<i64>,
+    /// `pts_source != StampSource::Read`.
     pub pts_estimated: bool,
-    /// Des octets de l'entrée ont été perdus (rupture de continuité, TEI, brouillage).
+    /// Des octets de l'entrée ont été perdus (rupture de continuité, TEI, brouillage) :
+    /// `integrity != Integrity::Whole`.
     pub damaged: bool,
     pub params: ParamSet,
     /// Offset du paquet qui porte le début du PES où l'entrée commence.
@@ -222,6 +262,55 @@ pub struct AuInfo {
     /// Paquets du TS, de `packet_index` à celui qui porte le dernier octet : ce dernier a le numéro
     /// `packet_index + packet_span`.
     pub packet_span: u32,
+    pub integrity: Integrity,
+    /// Origine de `pts_raw`.
+    pub pts_source: StampSource,
+    /// DTS déduit, dans le repère de `pts_raw` ; `None` quand `dts` est présent.
+    pub dts_estimated: Option<i64>,
+    /// D'autres images peuvent en dépendre ([`AuMeta::reference`], d'un des champs).
+    pub reference: bool,
+    /// Première image perdue ou abîmée, ou segment absent, dont celle-ci dépend, depuis le point d'accès
+    /// d'où elle se décode ; `None` aussi pour une entrée au début perdu.
+    pub depends_on: Option<DependsOn>,
+}
+
+#[allow(clippy::missing_fields_in_debug, reason = "`reference` : voir le type")]
+impl std::fmt::Debug for AuInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("AuInfo");
+        d.field("start", &self.start)
+            .field("end", &self.end)
+            .field("size", &self.size)
+            .field("pts", &self.pts)
+            .field("pts_raw", &self.pts_raw)
+            .field("dts", &self.dts)
+            .field("pts_estimated", &self.pts_estimated)
+            .field("damaged", &self.damaged)
+            .field("params", &self.params)
+            .field("pes_packet", &self.pes_packet)
+            .field("packet_index", &self.packet_index)
+            .field("nal_type", &self.nal_type)
+            .field("fields", &self.fields)
+            .field("captions", &self.captions)
+            .field("random_access", &self.random_access)
+            .field("ends", &self.ends)
+            .field("stamps", &self.stamps)
+            .field("display_fields", &self.display_fields)
+            .field("packet_span", &self.packet_span);
+        if self.integrity.is_start_lost() {
+            d.field("integrity", &self.integrity);
+        }
+        if self.pts_source == StampSource::Unknown {
+            d.field("pts_source", &self.pts_source);
+        }
+        if let Some(dts) = &self.dts_estimated {
+            d.field("dts_estimated", dts);
+        }
+        if let Some(cause) = &self.depends_on {
+            d.field("depends_on", cause);
+        }
+        d.finish()
+    }
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).
@@ -272,6 +361,44 @@ const FLAG_RANDOM_ACCESS: u8 = 32;
 const FLAG_END_OF_SEQ: u8 = 64;
 const FLAG_END_OF_STREAM: u8 = 128;
 
+/// Octet des origines ([`Record::origins`]) : origine du PTS sur deux bits, puis ces drapeaux.
+const ORIGIN_PTS: u8 = 3;
+/// `Record::dts` est déduit ; jamais avec `FLAG_DTS`.
+const ORIGIN_DTS_ESTIMATED: u8 = 4;
+const ORIGIN_REFERENCE: u8 = 8;
+
+fn origins_of(pts: StampSource, dts_estimated: bool, reference: bool) -> u8 {
+    let pts = match pts {
+        StampSource::Read => 0,
+        StampSource::Estimated => 1,
+        StampSource::Unknown => 2,
+    };
+    pts | (u8::from(dts_estimated) * ORIGIN_DTS_ESTIMATED)
+        | (u8::from(reference) * ORIGIN_REFERENCE)
+}
+
+/// Intégrité d'une entrée dont le début a été reçu.
+fn received(damaged: bool) -> Integrity {
+    if damaged {
+        Integrity::Damaged
+    } else {
+        Integrity::Whole
+    }
+}
+
+/// Origine du PTS dans l'octet des origines ; `None` : octet impossible.
+fn pts_source_of(origins: u8) -> Option<StampSource> {
+    if origins & !(ORIGIN_PTS | ORIGIN_DTS_ESTIMATED | ORIGIN_REFERENCE) != 0 {
+        return None;
+    }
+    match origins & ORIGIN_PTS {
+        0 => Some(StampSource::Read),
+        1 => Some(StampSource::Estimated),
+        2 => Some(StampSource::Unknown),
+        _ => None,
+    }
+}
+
 /// Drapeaux d'une entrée hors horodatage et dégâts.
 fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
     [
@@ -288,7 +415,7 @@ fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
 
 /// Octets d'une ligne de détail en base : `Record` (privé) sérialisé, petit-boutiste, dans
 /// l'ordre de ses champs.
-pub const RECORD_BYTES: usize = 85;
+pub const RECORD_BYTES: usize = 92;
 
 /// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
 const PARAM_BITS: [ParamSet; 8] = [
@@ -302,7 +429,7 @@ const PARAM_BITS: [ParamSet; 8] = [
     ParamSet::GOP_HEADER,
 ];
 
-/// Entrée stockée, compacte (88 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
+/// Entrée stockée, compacte (96 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Record {
     start_packet: u64,
@@ -329,7 +456,33 @@ struct Record {
     leading: Leading,
     stamps: StampFlags,
     display_fields: u8,
+    /// Intégrité : code et paquets perdus de [`Integrity::to_parts`].
+    integrity: u8,
+    lost_packets: u8,
+    /// Voir [`origins_of`].
+    origins: u8,
+    /// Début perdu : le compte de [`Integrity::to_parts`] ; sinon `depends_on` ([`dependence_code`]).
+    detail: u32,
 }
+
+/// `depends_on` d'une ligne de détail : 0 si rien, [`ABSENT_SEGMENT`], sinon le rang de décodage + 1.
+fn dependence_code(cause: Option<DependsOn>) -> u32 {
+    match cause {
+        None => 0,
+        Some(DependsOn::Picture(idx)) => idx.saturating_add(1).min(ABSENT_SEGMENT - 1),
+        Some(DependsOn::AbsentSegment) => ABSENT_SEGMENT,
+    }
+}
+
+/// Inverse de [`dependence_code`].
+fn dependence_of(code: u32) -> Option<DependsOn> {
+    match code {
+        ABSENT_SEGMENT => Some(DependsOn::AbsentSegment),
+        _ => code.checked_sub(1).map(DependsOn::Picture),
+    }
+}
+
+const ABSENT_SEGMENT: u32 = u32::MAX;
 
 /// Lecteur petit-boutiste d'une ligne de détail (aucune panique : `None` en fin de ligne).
 struct RowReader<'a>(&'a [u8]);
@@ -389,6 +542,7 @@ impl Record {
             PictureType::I => 0,
             PictureType::P => 1,
             PictureType::B => 2,
+            PictureType::Unknown => 3,
         };
         let rap = match self.rap {
             RapTag::None => 0,
@@ -417,11 +571,15 @@ impl Record {
             leading,
             self.stamps.bits(),
             self.display_fields,
+            self.integrity,
+            self.origins,
+            self.lost_packets,
         ]);
+        out.extend_from_slice(&self.detail.to_le_bytes());
     }
 
-    /// Inverse de [`Record::to_bytes`] ; `None` si la ligne n'a pas la bonne taille ou porte un
-    /// code inconnu.
+    /// Inverse de [`Record::to_bytes`] ; `None` si la ligne n'a pas la bonne taille, porte un code
+    /// inconnu ou se contredit.
     fn from_bytes(row: &[u8]) -> Option<Record> {
         if row.len() != RECORD_BYTES {
             return None;
@@ -444,6 +602,7 @@ impl Record {
             0 => PictureType::I,
             1 => PictureType::P,
             2 => PictureType::B,
+            3 => PictureType::Unknown,
             _ => return None,
         };
         let rap = match r.u8()? {
@@ -466,6 +625,16 @@ impl Record {
             _ => return None,
         };
         let (stamps, display_fields) = (StampFlags::from_bits(r.u8()?), r.u8()?);
+        let (integrity, origins, lost_packets) = (r.u8()?, r.u8()?, r.u8()?);
+        let detail = r.u32()?;
+        let damaged = Integrity::from_parts(integrity, lost_packets, detail)? != Integrity::Whole;
+        let estimated = pts_source_of(origins)? != StampSource::Read;
+        if damaged != (flags & FLAG_DAMAGED != 0)
+            || estimated != (flags & FLAG_ESTIMATED != 0)
+            || (origins & ORIGIN_DTS_ESTIMATED != 0 && flags & FLAG_DTS != 0)
+        {
+            return None;
+        }
         Some(Record {
             start_packet,
             end_packet,
@@ -489,10 +658,21 @@ impl Record {
             leading,
             stamps,
             display_fields,
+            integrity,
+            lost_packets,
+            origins,
+            detail,
         })
     }
 
+    fn integrity(&self) -> Integrity {
+        // Le code vient de `Integrity::to_parts`, ou d'une ligne que `from_bytes` a vérifiée.
+        Integrity::from_parts(self.integrity, self.lost_packets, self.detail)
+            .unwrap_or(Integrity::Damaged)
+    }
+
     fn au(&self) -> AuInfo {
+        let integrity = self.integrity();
         AuInfo {
             start: EsPos {
                 packet_offset: self.start_packet,
@@ -523,6 +703,15 @@ impl Record {
             stamps: self.stamps,
             display_fields: self.display_fields,
             packet_span: self.packet_span,
+            integrity,
+            pts_source: pts_source_of(self.origins).unwrap_or(StampSource::Unknown),
+            dts_estimated: (self.origins & ORIGIN_DTS_ESTIMATED != 0).then_some(self.dts),
+            reference: self.origins & ORIGIN_REFERENCE != 0,
+            depends_on: if integrity.is_start_lost() {
+                None
+            } else {
+                dependence_of(self.detail)
+            },
         }
     }
 
@@ -556,6 +745,7 @@ impl Record {
             picture: self.picture,
             rap: self.rap_kind(),
             leading: self.leading,
+            start_lost: self.integrity().is_start_lost(),
         }
     }
 }
@@ -592,6 +782,8 @@ pub struct VideoIndex {
     segments: Vec<Segment>,
     /// Octets d'ES des entrées publiées.
     es_bytes: u64,
+    /// Entrées publiées dont le début est perdu.
+    start_lost: u32,
     /// Positions, croissantes, des access units écartées de l'index (trop grandes, non situées) ; au
     /// plus [`MAX_SKIPPED`] : tout ce qui suit la dernière est alors tenu pour incomplet.
     skipped: Vec<u64>,
@@ -605,6 +797,7 @@ impl VideoIndex {
             frames: FrameIndex::new(u32::from(pid), RECORD_BYTES),
             segments: Vec::new(),
             es_bytes: 0,
+            start_lost: 0,
             skipped: Vec::new(),
         }
     }
@@ -636,6 +829,12 @@ impl VideoIndex {
     #[must_use]
     pub fn es_bytes(&self) -> u64 {
         self.es_bytes
+    }
+
+    /// Entrées publiées dont le début est perdu, comptées comme [`VideoIndex::es_bytes`].
+    #[must_use]
+    pub fn start_lost(&self) -> u32 {
+        self.start_lost
     }
 
     #[must_use]
@@ -1679,7 +1878,8 @@ pub struct IndexOptions {
     /// Limites qui touchent un segment reconstitué (offsets triés ; HLS.RECON.06) : un
     /// `ts-cc-gap` levé au 1er paquet de chaque PID qui suit l'une d'elles, ou un
     /// `ts-pts-discontinuity` au 1er RAP daté de chaque piste qui la suit, porte
-    /// `reconstructed` (et une erreur y deviendrait un avertissement). Seuls les messages la
+    /// `reconstructed` (et une erreur y deviendrait un avertissement), comme l'image perdue ou au
+    /// début perdu à cette limite. Seuls les messages la
     /// lisent : ni les époques ni les segments de piste (une limite reconstituée n'est pas une
     /// discontinuité déclarée). Limite connue : une piste sans RAP daté dans le segment qui suit
     /// la limite garde la marque jusqu'à son prochain RAP daté, si bien qu'un saut de PTS à la
@@ -1723,24 +1923,174 @@ pub enum IndexError {
 
 /// AU résolue : positions dans le fichier, horodatages bruts et métadonnées.
 #[derive(Debug, Clone, Copy)]
-struct ResolvedAu {
-    es_start: u64,
-    es_end: u64,
-    start: EsPos,
-    end: EsPos,
-    packet_index: u64,
+pub(crate) struct ResolvedAu {
+    pub(crate) es_start: u64,
+    pub(crate) es_end: u64,
+    pub(crate) start: EsPos,
+    pub(crate) end: EsPos,
+    pub(crate) packet_index: u64,
     /// Numéro du paquet qui porte le dernier octet.
-    last_packet: u64,
-    pes_packet: u64,
-    pts: Option<u64>,
-    dts: Option<u64>,
-    stamps: StampFlags,
+    pub(crate) last_packet: u64,
+    pub(crate) pes_packet: u64,
+    pub(crate) pts: Option<u64>,
+    pub(crate) dts: Option<u64>,
+    pub(crate) stamps: StampFlags,
     /// Voir [`AuInfo::random_access`].
-    random_access: Option<bool>,
+    pub(crate) random_access: Option<bool>,
     /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu sur le PID après son
     /// 1er trou.
-    loss: Option<u64>,
-    meta: AuMeta,
+    pub(crate) loss: Option<u64>,
+    /// Aucun début de tranche lu, à cause d'une perte.
+    pub(crate) start_lost: Option<LostWhy>,
+    /// Paquets perdus dans l'AU, au moins ; `None` : inconnu.
+    pub(crate) lost_packets: Option<u8>,
+    /// Dernière perte dans l'AU ou à sa fin, paquets embrouillés exceptés.
+    pub(crate) hole: Option<Hole>,
+    /// Des paquets embrouillés dans l'AU ou à sa fin : il peut y avoir des images qu'on n'a pas lues.
+    pub(crate) unreadable: bool,
+    /// Champ dont l'autre est perdu : il fait l'image à lui seul.
+    pub(crate) alone: bool,
+    /// Champ `alone` dont l'autre est coupé par le début de la vidéo, et pourquoi : rien n'est perdu entre eux.
+    pub(crate) first_cut: Option<LostWhy>,
+    pub(crate) meta: AuMeta,
+}
+
+impl ResolvedAu {
+    /// Arrête l'AU à sa dernière perte : ce qui la suit est à une autre image.
+    pub(crate) fn cut(&mut self) {
+        let Some(h) = self.hole else {
+            return;
+        };
+        self.es_end = h.at.max(self.es_start);
+        (self.end, self.last_packet) = (h.end, h.last_packet);
+        if !h.start_read {
+            // La tranche lue était celle de l'autre image.
+            self.start_lost = self.start_lost.or(Some(LostWhy::SliceStart));
+        }
+    }
+
+    /// 2e champ dont le 1er est perdu : il fait l'image à lui seul, abîmée.
+    pub(crate) fn lose_first_field(&mut self) {
+        self.keep_alone();
+        self.loss = self.loss.or(Some(self.packet_index));
+    }
+
+    /// 2e champ dont le 1er n'est pas lu. Un 2e champ P suit aussi bien un I qu'un P.
+    pub(crate) fn keep_alone(&mut self) {
+        self.alone = true;
+        if self.meta.picture == PictureType::P {
+            self.meta.picture = PictureType::Unknown;
+        }
+    }
+
+    /// Début perdu : ni type, ni point d'accès, ni champ, au lieu des défauts du découpeur ; l'image
+    /// peut servir de référence. Sinon, l'AU telle quelle.
+    fn without_guesses(mut self) -> Self {
+        if self.start_lost.is_some() {
+            self.meta = AuMeta {
+                picture: PictureType::Unknown,
+                reference: true,
+                params: self.meta.params,
+                captions: self.meta.captions,
+                ends: self.meta.ends,
+                ..AuMeta::default()
+            };
+        }
+        self
+    }
+
+    /// Intégrité de l'entrée dont l'AU est la 1re ; `damaged` : des octets manquent à l'entrée.
+    fn integrity(&self, damaged: bool) -> Integrity {
+        let start = |why, packets| {
+            Integrity::StartLost(LostStart {
+                why,
+                count: LostCount::One,
+                packets,
+            })
+        };
+        // Ce qui manque au 2e champ lui-même ne se cache pas sous la raison du 1er.
+        let own = self.loss.is_some() || self.hole.is_some() || self.unreadable;
+        match (self.start_lost, self.first_cut.filter(|_| !own)) {
+            (Some(why), _) => start(why, self.lost_packets),
+            (None, Some(why)) => start(why, None),
+            (None, None) => received(damaged),
+        }
+    }
+}
+
+/// Entrée de l'image perdue `lost` : PTS du flux et son origine, DTS déduit.
+fn lost_record(
+    lost: &LostPicture,
+    (key, pts_source): (i64, StampSource),
+    dts: Option<i64>,
+) -> Record {
+    let (integrity, lost_packets, detail) = Integrity::StartLost(LostStart {
+        why: lost.why,
+        count: lost.count,
+        packets: lost.packets,
+    })
+    .to_parts();
+    Record {
+        start_packet: lost.start.packet_offset,
+        end_packet: lost.end.packet_offset,
+        pts: key,
+        pts_raw: key,
+        dts: dts.unwrap_or(0),
+        pes_packet: lost.offset,
+        packet_index: lost.packet_index,
+        size: u32::try_from(lost.es_end - lost.es_start).unwrap_or(u32::MAX),
+        pres_idx: 0,
+        pres_span: 0,
+        packet_span: u32::try_from(lost.last_packet.saturating_sub(lost.packet_index))
+            .unwrap_or(u32::MAX),
+        start_skip: lost.start.skip,
+        end_skip: lost.end.skip,
+        flags: FLAG_ESTIMATED | FLAG_DAMAGED,
+        params: ParamSet::EMPTY,
+        nal_type: 0,
+        fields: lost.fields,
+        picture: PictureType::Unknown,
+        rap: RapTag::None,
+        leading: Leading::None,
+        stamps: StampFlags::NONE,
+        display_fields: 0,
+        integrity,
+        lost_packets,
+        origins: origins_of(pts_source, dts.is_some(), true),
+        detail,
+    }
+}
+
+/// Entrée sans instant des octets `part`, reçus avant le premier début de PES.
+fn head_entry((why, count): (LostWhy, LostCount), part: &Head, fields: u8) -> LostPicture {
+    let start = EsPos {
+        packet_offset: part.offset,
+        skip: 0,
+    };
+    // Trop grande pour être relue : une position vide.
+    let read = part.bytes <= MAX_AU_BYTES as u64;
+    LostPicture {
+        why,
+        count,
+        packets: None,
+        pts: None,
+        dts: None,
+        fields,
+        es_start: 0,
+        es_end: if read { part.bytes } else { 0 },
+        start,
+        end: if read { part.end } else { start },
+        packet_index: part.packet,
+        last_packet: if read { part.last_packet } else { part.packet },
+        offset: part.offset,
+        first_of: None,
+        soft: false,
+    }
+}
+
+/// Durée affichée de deux champs ([`AuInfo::display_fields`]) ; 0 : inconnue.
+fn both_shown(a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 { 0 } else { a + b }
 }
 
 /// Point de reprise en attente de son image R.
@@ -1924,7 +2274,13 @@ enum Kind {
 struct EntryBuilder {
     pid: u16,
     codec: Codec,
-    held: Option<ResolvedAu>,
+    /// AU qui attendent la suite pour former une entrée : le 1er champ d'une paire possible, ou une AU
+    /// au début perdu et ce qui la suit, jusqu'à savoir si elle est un champ (`MAX_HELD`).
+    held: VecDeque<ResolvedAu>,
+    /// Parité du 1er champ de la dernière paire.
+    first_field: Option<Field>,
+    /// Écart de PTS des champs de la dernière paire dont les deux en ont un.
+    field_gap: Option<u64>,
     pts_unwrap: TsUnwrapper,
     /// DTS de l'entrée précédente (réel, ou estimé sur la grille des durées d'image).
     last_dts: Option<i64>,
@@ -1935,6 +2291,10 @@ struct EntryBuilder {
     /// 1re entrée de la tête du segment estimée faute de PTS, tant qu'aucun instant réel n'est
     /// lu dans le segment : recalée sur le 1er (`reanchor`).
     head: Option<u32>,
+    /// Des images en nombre inconnu manquent depuis `dts_prev` : l'écart suivant n'est pas appris.
+    uncounted: bool,
+    /// PTS (33 bits) de la dernière entrée datée du segment, et sa valeur déroulée.
+    anchor: Option<(u64, i64)>,
     /// Ce que le segment a montré de ses DTS (écarts de DTS dignes de foi ou non).
     seg_dts: DtsTrust,
     /// Derniers PTS réels lus du segment courant (au plus `PTS_DIFFS`).
@@ -1990,6 +2350,8 @@ struct EntryBuilder {
     check_cuts: bool,
     /// Dernier PTS de l'index publié (R20 : les suivants le dépassent).
     last_pts: Option<i64>,
+    /// Le même, sans les clés des PTS inconnus : le segment suivant se place d'après lui.
+    last_dated: Option<i64>,
     /// Segment en cours de publication et son décalage (PTS de l'index − PTS du flux).
     offset: Option<(u32, i64)>,
     /// Événements de syntaxe en attente de leur entrée (voir [`SyntaxEvents`]).
@@ -1998,6 +2360,10 @@ struct EntryBuilder {
     skipped: Vec<u64>,
     /// Offset du dernier paquet de la dernière access unit reçue ou écartée.
     last_end_offset: u64,
+    /// Images perdues ou abîmées, et segments absents, dont dépendent les suivantes.
+    taint: Taint,
+    /// Offsets où reprend le flux après un segment absent, tant qu'aucune image publiée ne les a atteints.
+    absent: VecDeque<u64>,
 }
 
 impl EntryBuilder {
@@ -2006,12 +2372,16 @@ impl EntryBuilder {
         EntryBuilder {
             pid,
             codec,
-            held: None,
+            held: VecDeque::new(),
+            first_field: None,
+            field_gap: None,
             pts_unwrap: TsUnwrapper::new(33),
             last_dts: None,
             dts_prev: None,
             dts_steps: VecDeque::with_capacity(PTS_DIFFS),
             head: None,
+            uncounted: false,
+            anchor: None,
             seg_dts: DtsTrust::default(),
             seg_pts: VecDeque::with_capacity(PTS_DIFFS),
             known_step: None,
@@ -2039,10 +2409,13 @@ impl EntryBuilder {
             #[cfg(test)]
             check_cuts: false,
             last_pts,
+            last_dated: last_pts,
             offset: None,
             events: SyntaxEvents::new(codec, u32::from(pid), Some(pid)),
             skipped: Vec::new(),
             last_end_offset: 0,
+            taint: Taint::default(),
+            absent: VecDeque::new(),
         }
     }
 
@@ -2062,29 +2435,49 @@ impl EntryBuilder {
 
     fn push(&mut self, au: ResolvedAu, sink: &mut dyn MessageSink) {
         self.last_end_offset = au.end.packet_offset;
-        if let Some(first) = self.held.take() {
-            if self.pairs(&first, &au) {
-                self.add(first, Some(au), sink);
+        self.held.push_back(au);
+        self.settle(false, sink);
+    }
+
+    /// Fin du flux : ce qui attendait une suite devient une ou plusieurs entrées.
+    fn flush(&mut self, sink: &mut dyn MessageSink) {
+        self.settle(true, sink);
+    }
+
+    /// Ajoute les entrées que les AU retenues suffisent à former ; `end` : aucune autre ne vient.
+    fn settle(&mut self, end: bool, sink: &mut dyn MessageSink) {
+        while let Some(paired) = self.next_is_pair(end) {
+            let Some(mut first) = self.held.pop_front() else {
                 return;
+            };
+            let second = if paired { self.held.pop_front() } else { None };
+            if let Some(s) = &second {
+                self.join(&mut first, s);
             }
-            self.add(first, None, sink);
-        }
-        if au.meta.field == Field::Frame {
-            self.add(au, None, sink);
-        } else {
-            self.held = Some(au);
+            self.add(first, second, sink);
         }
     }
 
-    /// Fin du flux : un champ seul devient une entrée.
-    fn flush(&mut self, sink: &mut dyn MessageSink) {
-        if let Some(first) = self.held.take() {
-            self.add(first, None, sink);
+    /// La 1re AU retenue forme une image avec la suivante ; `None` : à dire plus tard (ou aucune AU).
+    fn next_is_pair(&self, end: bool) -> Option<bool> {
+        let a = self.held.front()?;
+        let frame = a.alone || (a.start_lost.is_none() && a.meta.field == Field::Frame);
+        let Some(b) = self.held.get(1).filter(|_| !frame) else {
+            return (frame || end).then_some(false);
+        };
+        if a.es_end != b.es_start || b.alone {
+            return Some(false);
+        }
+        match (a.start_lost, b.start_lost) {
+            (None, None) => Some(self.complementary(a, b)),
+            (None, Some(_)) => Some(true),
+            (Some(_), None) => self.lost_field_before(a, b, end),
+            (Some(_), Some(_)) => self.both_fields_lost(a, b, end),
         }
     }
 
     /// `b` est le champ complémentaire de `a`, qu'il suit immédiatement.
-    fn pairs(&self, a: &ResolvedAu, b: &ResolvedAu) -> bool {
+    fn complementary(&self, a: &ResolvedAu, b: &ResolvedAu) -> bool {
         let opposite = matches!(
             (a.meta.field, b.meta.field),
             (Field::Top, Field::Bottom) | (Field::Bottom, Field::Top)
@@ -2092,6 +2485,102 @@ impl EntryBuilder {
         let same_frame = self.codec != Codec::H264
             || (a.meta.frame_num.is_some() && a.meta.frame_num == b.meta.frame_num);
         opposite && same_frame && a.es_end == b.es_start
+    }
+
+    /// `a`, au début perdu, est le 1er champ de l'image dont `b`, lue, est le 2e : la parité des 1ers
+    /// champs le dit. Avant la 1re paire, l'AU d'après le dit : soit `b` fait une paire avec elle (`a`
+    /// est une autre image, entière), soit `b` a déjà la sienne.
+    fn lost_field_before(&self, a: &ResolvedAu, b: &ResolvedAu, end: bool) -> Option<bool> {
+        if b.meta.field == Field::Frame {
+            return Some(false);
+        }
+        if let Some(first) = self.first_field {
+            return Some(b.meta.field != first);
+        }
+        let Some(c) = self.held.get(2) else {
+            return end.then_some(true);
+        };
+        if c.start_lost.is_none() {
+            if !self.complementary(b, c) {
+                return Some(true);
+            }
+            // Après un champ de référence, `frame_num` ne reste le même que pour le 2e champ de son
+            // image : aucun PTS ne peut dire le contraire.
+            if self.codec == Codec::H264 && b.meta.reference {
+                return Some(false);
+            }
+        }
+        Some(match (pts_gap(a, b), pts_gap(b, c)) {
+            // Deux champs d'une image sont à une demi-durée d'image, le plus petit écart possible.
+            (Some(ab), Some(bc)) => is_field_gap(ab, bc),
+            // PTS sur les 1ers champs seulement.
+            _ if b.pts.is_none() => true,
+            _ if c.pts.is_none() => false,
+            // `a` n'est pas datée : seul `frame_num` (H.264) dit que `b` et `c` vont ensemble.
+            _ => self.codec != Codec::H264 || c.start_lost.is_some(),
+        })
+    }
+
+    /// `a` et `b`, toutes deux au début perdu, sont les deux champs d'une image : leur écart de PTS est
+    /// celui de deux champs. Avant la 1re paire, la 1re AU lue ensuite dit si la vidéo est codée par
+    /// champs, et la suivante cet écart.
+    fn both_fields_lost(&self, a: &ResolvedAu, b: &ResolvedAu, end: bool) -> Option<bool> {
+        let ab = pts_gap(a, b);
+        if let Some(field) = self.field_gap {
+            return Some(ab.is_none_or(|ab| is_field_gap(ab, field)));
+        }
+        if self.first_field.is_some() {
+            return Some(ab.is_none());
+        }
+        let Some(i) = (2..self.held.len()).find(|&i| self.held[i].start_lost.is_none()) else {
+            return (end || self.held.len() > MAX_HELD).then_some(false);
+        };
+        let read = &self.held[i];
+        if read.meta.field == Field::Frame {
+            return Some(false);
+        }
+        let near = match self.held.get(i + 1) {
+            Some(next) => next,
+            None if end => &self.held[i - 1],
+            None => return None,
+        };
+        Some(match (ab, pts_gap(read, near)) {
+            (Some(ab), Some(field)) => is_field_gap(ab, field),
+            _ => ab.is_none(),
+        })
+    }
+
+    /// `second` complète l'image de `first` : ce que la paire apprend, et ce qu'un 1er champ au début
+    /// perdu tient du 2e.
+    fn join(&mut self, first: &mut ResolvedAu, second: &ResolvedAu) {
+        self.field_gap = pts_gap(first, second).or(self.field_gap);
+        match (first.start_lost, second.start_lost) {
+            (None, _) => self.first_field = Some(first.meta.field),
+            (Some(_), Some(_)) => {
+                first.lost_packets = at_least(first.lost_packets, second.lost_packets);
+            }
+            (Some(_), None) => {
+                self.first_field = Some(match second.meta.field {
+                    Field::Top => Field::Bottom,
+                    _ => Field::Top,
+                });
+                first.start_lost = None;
+                // Un point d'accès commence par son 1er champ : celui-ci n'en est plus un. Un 2e champ
+                // P suit aussi bien un I qu'un P.
+                let picture = match second.meta.picture {
+                    PictureType::P => PictureType::Unknown,
+                    known => known,
+                };
+                first.meta = AuMeta {
+                    picture,
+                    rap: RapClass::None,
+                    params: first.meta.params,
+                    captions: first.meta.captions,
+                    ends: first.meta.ends,
+                    ..second.meta
+                };
+            }
+        }
     }
 
     /// Durée d'image lue dans le segment courant, `None` sans au moins deux PTS ou DTS réels : la
@@ -2226,8 +2715,8 @@ impl EntryBuilder {
     }
 
     /// Lit les instants d'une entrée réelle : écart de DTS par image, PTS du segment, écart
-    /// PTS − DTS de son genre.
-    fn learn(&mut self, pts: i64, dts: i64, decode_idx: u32, kind: Kind) {
+    /// PTS − DTS de son genre (`None` : genre inconnu).
+    fn learn(&mut self, pts: i64, dts: i64, decode_idx: u32, kind: Option<Kind>) {
         // Sans aucun DTS explicite, des images B disent un flux réordonné sans DTS (non
         // conforme) : `DTS = PTS` n'y est pas un instant de décodage, et l'écart par image
         // pourrait passer sous une durée d'image.
@@ -2235,6 +2724,7 @@ impl EntryBuilder {
         if let Some((d0, i0)) = self.dts_prev
             && decode_idx > i0
             && trusted
+            && !self.uncounted
         {
             let step = (dts - d0) / i64::from(decode_idx - i0);
             if step > 0 {
@@ -2245,17 +2735,23 @@ impl EntryBuilder {
             }
         }
         self.dts_prev = Some((dts, decode_idx));
+        self.uncounted = false;
         if self.seg_pts.len() == PTS_DIFFS {
             self.seg_pts.pop_front();
         }
         self.seg_pts.push_back(pts);
-        self.delays[kind as usize] = Some(pts - dts);
+        if let Some(kind) = kind {
+            self.delays[kind as usize] = Some(pts - dts);
+        }
         self.last_dts = Some(dts);
     }
 
     /// Discontinuité déclarée atteinte par le paquet d'offset `offset` : le 1er RAP commencé à
     /// partir de ce paquet ouvre un segment de PTS, sans `ts-pts-discontinuity`.
-    fn declare(&mut self, offset: u64) {
+    fn declare(&mut self, offset: u64, absent: bool) {
+        if absent {
+            self.absent.push_back(offset);
+        }
         self.discontinuity.get_or_insert(offset);
         self.declared = true;
     }
@@ -2311,6 +2807,7 @@ impl EntryBuilder {
         // écarts PTS − DTS (structure des GOP) et la durée d'image restent.
         self.last_dts = None;
         self.head = None;
+        self.uncounted = false;
         self.dts_prev = None;
         self.dts_steps.clear();
         self.seg_dts = DtsTrust::default();
@@ -2375,7 +2872,9 @@ impl EntryBuilder {
         let (pts, dts) = if let (Some((p, d)), Some(pts)) = (raw, unwrapped) {
             self.seg_dts.explicit |= d.is_some();
             let dts = pts - d.map_or(0, |d| wrap_diff(p, d));
-            self.learn(pts, dts, decode_idx, kind);
+            let known = first.meta.picture != PictureType::Unknown;
+            self.learn(pts, dts, decode_idx, known.then_some(kind));
+            self.anchor = Some((p, pts));
             (pts, Some(dts))
         } else {
             sink.push(
@@ -2399,6 +2898,10 @@ impl EntryBuilder {
 
     /// Point d'accès et image de tête d'une entrée de PTS `pts`.
     fn classify(&mut self, meta: &AuMeta, pts: i64) -> (RapTag, Leading) {
+        // Début perdu, ou champ P seul lu : ni son type ni son rôle ne sont sus.
+        if meta.picture == PictureType::Unknown {
+            return (RapTag::None, Leading::None);
+        }
         // Correspondance partagée avec l'index d'ES brut (`ma_es::rap_kind`) ; le `pres_span` d'un
         // `Recovery` est gardé à part (`Record::pres_span`).
         let rap = RapTag::of(ma_es::rap_kind(meta.rap, 0));
@@ -2449,8 +2952,164 @@ impl EntryBuilder {
         Some(rc)
     }
 
+    /// Message d'une entrée au début perdu ; `soft` : à une limite reconstituée.
+    fn start_lost(&self, rec: &Record, soft: bool, decode_idx: u32) -> Message {
+        let m = Message::new(
+            &PICTURE_START_LOST,
+            Severity::Warning,
+            Family::Video,
+            SUB_FAMILY,
+        )
+        .param("pid", Param::Pid(self.pid))
+        .param("bytes", Param::UInt(u64::from(rec.size)))
+        .param("packets", Param::UInt(u64::from(rec.lost_packets)))
+        .at(rec.start_packet)
+        .pid(self.pid)
+        .frame(decode_idx);
+        if soft { m.at_soft_boundary() } else { m }
+    }
+
+    /// Message d'une perte d'images entières, porté par sa 1re entrée ; `n` : entrées comptées.
+    fn missing(&self, lost: &LostPicture, n: u32, decode_idx: u32) -> Message {
+        let message = |def| {
+            Message::new(def, Severity::Warning, Family::Video, SUB_FAMILY)
+                .param("pid", Param::Pid(self.pid))
+        };
+        let m = match lost.count {
+            LostCount::One => message(&PICTURE_MISSING).param("count", Param::UInt(u64::from(n))),
+            LostCount::About(n) => {
+                message(&PICTURE_MISSING_ABOUT).param("count", Param::UInt(u64::from(n)))
+            }
+            LostCount::Unknown(doubt) => message(&PICTURE_MISSING_UNKNOWN).param(
+                "why",
+                Param::Text(
+                    match doubt {
+                        CountDoubt::ClockBreak => "clock_break",
+                        CountDoubt::VariableRate => "variable_rate",
+                        CountDoubt::UnequalDurations => "unequal_durations",
+                        CountDoubt::SeveralLosses => "several_losses",
+                    }
+                    .into(),
+                ),
+            ),
+        };
+        let m = m.at(lost.offset).pid(self.pid).frame(decode_idx);
+        if lost.soft { m.at_soft_boundary() } else { m }
+    }
+
+    /// Ajoute l'image perdue `lost`. Ses instants, déduits, n'apprennent rien des autres images : ils ne
+    /// touchent ni au déroulement, ni aux durées, ni aux écarts PTS − DTS.
+    fn lost(&mut self, lost: &LostPicture, sink: &mut dyn MessageSink) {
+        self.settle(true, sink);
+        let decode_idx = self.added();
+        // Par différence avec une image lue du même segment, jamais par `pts_unwrap`.
+        let near = |raw: Option<u64>| {
+            let (known, at) = self.anchor?;
+            Some(at.saturating_add(wrap_diff(raw?, known)))
+        };
+        let (pts, dts) = (near(lost.pts), near(lost.dts));
+        // PTS inconnu : clé interne, juste après le plus grand PTS lu avant la perte (R20).
+        let key = pts.unwrap_or_else(|| self.seg_max.map_or(0, |m| m.saturating_add(1)));
+        let pts_source = if pts.is_some() {
+            self.recent.insert(key);
+            StampSource::Estimated
+        } else {
+            StampSource::Unknown
+        };
+        if dts.is_some() {
+            self.last_dts = dts;
+        }
+        self.uncounted |= lost.count != LostCount::One;
+        let rec = lost_record(lost, (key, pts_source), dts);
+        self.events.attach(
+            lost.es_end,
+            decode_idx,
+            Some(Cause::loss(lost.packet_index)),
+        );
+        if let Some(n) = lost.first_of {
+            sink.push(self.missing(lost, n, decode_idx));
+        }
+        // Un point de reprise la compte comme image de référence.
+        let recovery = self.recoveries(&AuMeta::default(), decode_idx, true);
+        self.append(rec, recovery, decode_idx);
+    }
+
+    /// Fin d'une image dont le début précède la vidéo : 1re entrée, qui n'apprend rien aux autres.
+    fn head(&mut self, h: &HeadPicture, sink: &mut dyn MessageSink) {
+        let decode_idx = self.added();
+        let head = h.cut.head;
+        let why = match h.cut.why {
+            LostWhy::BeforePmt => "before_pmt",
+            LostWhy::PesStart => "pes_start",
+            _ => "capture_start",
+        };
+        sink.push(
+            Message::new(
+                &CAPTURE_STARTS_MID_PICTURE,
+                Severity::Info,
+                Family::Video,
+                SUB_FAMILY,
+            )
+            .param("pid", Param::Pid(self.pid))
+            .param("bytes", Param::UInt(head.bytes))
+            .param("packets", Param::UInt(u64::from(head.packets)))
+            .param("why", Param::Text(why.into()))
+            .at(head.offset)
+            .pid(self.pid)
+            .frame(decode_idx),
+        );
+        if h.mate && h.cut.loss.is_none() {
+            return;
+        }
+        // Le déroulement part du PTS suivant : le DTS, par différence, peut être négatif.
+        let dts = h
+            .next
+            .and_then(|(pts, back)| Some(i64::try_from(pts).ok()? - back));
+        let why = (h.cut.why, LostCount::One);
+        let first = head_entry(why, &head, h.fields);
+        let rec = lost_record(&first, (UNPLACED, StampSource::Unknown), dts);
+        self.append(rec, None, decode_idx);
+        if let Some(loss) = h.cut.loss {
+            self.after_head(h, &loss, sink);
+        }
+    }
+
+    /// Perte entre la tête et le premier PES : sans image datée devant elle, rien ne dit combien d'images y
+    /// sont. Une entrée, avec les octets reçus après elle.
+    fn after_head(&mut self, h: &HeadPicture, loss: &HeadLoss, sink: &mut dyn MessageSink) {
+        let decode_idx = self.added();
+        let nothing = Head {
+            bytes: 0,
+            packets: 0,
+            offset: loss.offset,
+            packet: loss.packet,
+            end: EsPos {
+                packet_offset: loss.offset,
+                skip: 0,
+            },
+            last_packet: loss.packet,
+        };
+        let why = match loss.tail {
+            Some(_) => LostWhy::PesStart,
+            None => LostWhy::Nothing,
+        };
+        let count = LostCount::Unknown(CountDoubt::VariableRate);
+        let missing = LostPicture {
+            packets: loss.packets,
+            offset: loss.offset,
+            first_of: Some(1),
+            soft: h.soft,
+            ..head_entry((why, count), &loss.tail.unwrap_or(nothing), h.fields)
+        };
+        sink.push(self.missing(&missing, 1, decode_idx));
+        self.uncounted = true;
+        let rec = lost_record(&missing, (UNPLACED, StampSource::Unknown), None);
+        self.append(rec, None, decode_idx);
+    }
+
     /// Ajoute une entrée (une AU, ou une paire de champs).
     fn add(&mut self, first: ResolvedAu, second: Option<ResolvedAu>, sink: &mut dyn MessageSink) {
+        let first = first.without_guesses();
         let decode_idx = self.base + u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
         let last = second.unwrap_or(first);
         let (pts, dts) = self.timestamps(&first, second.as_ref(), decode_idx, sink);
@@ -2461,7 +3120,7 @@ impl EntryBuilder {
         let mut params = meta.params;
         // Un trou entre les deux champs est à la fin du 1er : `first.loss` le compte.
         let loss = first.loss.or(second.and_then(|s| s.loss));
-        let damaged = loss.is_some();
+        let damaged = loss.is_some() || first.first_cut.is_some();
         let mut captions = meta.captions;
         let mut ends = meta.ends;
         let mut stamps = first.stamps;
@@ -2485,10 +3144,7 @@ impl EntryBuilder {
                     stamps = stamps.with(flag);
                 }
             }
-            display_fields = match (display_fields, s.meta.display_fields) {
-                (0, _) | (_, 0) => 0,
-                (a, b) => a + b,
-            };
+            display_fields = both_shown(display_fields, s.meta.display_fields);
         }
         // Les événements de syntaxe situés avant la fin de l'entrée en prennent l'image ; une
         // entrée endommagée leur donne la perte pour cause.
@@ -2500,6 +3156,11 @@ impl EntryBuilder {
             FLAG_DTS
         } | if damaged { FLAG_DAMAGED } else { 0 }
             | unit_flags(captions, first.random_access, ends);
+        let pts_source = match dts {
+            None => StampSource::Estimated,
+            Some(_) => StampSource::Read,
+        };
+        let (integrity, lost_packets, detail) = first.integrity(damaged).to_parts();
         let rec = Record {
             start_packet: first.start.packet_offset,
             end_packet: last.end.packet_offset,
@@ -2524,7 +3185,22 @@ impl EntryBuilder {
             leading,
             stamps,
             display_fields,
+            integrity,
+            lost_packets,
+            origins: origins_of(pts_source, false, reference),
+            detail,
         };
+        if first.start_lost.is_some() {
+            let soft = |au: &ResolvedAu| au.hole.is_some_and(|h| h.soft);
+            let soft = soft(&first) || second.as_ref().is_some_and(soft);
+            sink.push(self.start_lost(&rec, soft, decode_idx));
+        }
+        self.append(rec, recovery, decode_idx);
+    }
+
+    /// Met l'entrée `decode_idx` en attente de publication, et décide des coupes qu'elle permet.
+    fn append(&mut self, rec: Record, recovery: Option<Recovery>, decode_idx: u32) {
+        let rap = rec.rap;
         self.pending_bytes += u64::from(rec.size);
         self.pending.push(PendingEntry {
             rec,
@@ -2706,6 +3382,18 @@ impl EntryBuilder {
 
     /// Décide la coupe `k` (au-delà de `decided()`) de `pending`.
     fn mark(&mut self, k: usize) {
+        // Tête, et perte qui la suit : juste avant la plus petite image de leur segment, dans l'ordre.
+        let unplaced = |e: &&PendingEntry| e.rec.pts_raw == UNPLACED;
+        let n = self.pending.iter().take_while(unplaced).count();
+        let (heads, rest) = self.pending.split_at_mut(n);
+        if let Some(seg) = heads.first().map(|e| e.seg) {
+            let same = rest.iter().filter(|e| e.seg == seg);
+            let mut key = same.map(|e| e.rec.pts_raw).min().unwrap_or(0);
+            for head in heads.iter_mut().rev() {
+                key = key.saturating_sub(1);
+                (head.rec.pts_raw, head.rec.pts) = (key, key);
+            }
+        }
         let range = &self.pending[self.decided()..k];
         let Some(seg) = range.last().map(|e| e.seg) else {
             return;
@@ -2828,9 +3516,10 @@ impl EntryBuilder {
                     // 1re image d'un segment : une durée d'image (lue avant le segment, jamais
                     // à la publication) après le dernier PTS publié.
                     let step = self.step_before(e.seg);
-                    let off = self
-                        .last_pts
-                        .map_or(0, |m| m.saturating_add(step).saturating_sub(e.rec.pts_raw));
+                    // Une image au PTS inconnu n'y ajoute rien.
+                    let at = self.last_dated.map(|m| m.saturating_add(step));
+                    let at = at.max(self.last_pts.map(|m| m.saturating_add(1)));
+                    let off = at.map_or(0, |at| at.saturating_sub(e.rec.pts_raw));
                     self.offset = Some((e.seg, off));
                     off
                 }
@@ -2839,6 +3528,9 @@ impl EntryBuilder {
             let pts = self.last_pts.map_or(pts, |m| pts.max(m.saturating_add(1)));
             e.rec.pts = pts;
             self.last_pts = Some(pts);
+            if pts_source_of(e.rec.origins) != Some(StampSource::Unknown) {
+                self.last_dated = Some(pts);
+            }
         }
     }
 
@@ -2874,6 +3566,35 @@ impl EntryBuilder {
             }
         }
         out
+    }
+
+    /// Écrit dans `rec` ce dont elle dépend et qui manque ou est abîmé ([`AuInfo::depends_on`]).
+    fn depend(&mut self, rec: &mut Record, decode_idx: u32) {
+        // HEVC : une image dite non référence peut servir aux sous-couches supérieures.
+        let used = rec.origins & ORIGIN_REFERENCE != 0 || self.codec == Codec::Hevc;
+        let harm = match rec.integrity() {
+            Integrity::StartLost(_) => Harm::StartLost,
+            Integrity::Damaged if used => Harm::Damaged,
+            Integrity::Damaged | Integrity::Whole => Harm::None,
+        };
+        while self
+            .absent
+            .pop_front_if(|at| *at <= rec.start_packet)
+            .is_some()
+        {
+            self.taint.absent(decode_idx);
+        }
+        let cause = self.taint.follow(&Picture {
+            decode_idx,
+            pres_idx: rec.pres_idx,
+            rap: rec.rap_kind(),
+            leading: rec.leading,
+            harm,
+        });
+        // Le détail d'un début perdu est son compte.
+        if harm != Harm::StartLost {
+            rec.detail = dependence_code(cause);
+        }
     }
 
     /// Publie les `k` premières entrées en attente : rang de présentation par (segment, PTS du
@@ -2915,6 +3636,10 @@ impl EntryBuilder {
                     until.saturating_sub(pres)
                 };
             }
+        }
+        // Rangs et fenêtres de reprise sont fixés : les dépendances se lisent en ordre de décodage.
+        for (e, decode_idx) in batch.iter_mut().zip(base..) {
+            self.depend(&mut e.rec, decode_idx);
         }
         let bytes = batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
         // Toute entrée publiée a été décidée (coupe de `cuts`) : ses octets y sont comptés.
@@ -2974,9 +3699,75 @@ struct PesRec {
     /// Présence des horodatages, `OWN_PES` compris (vaut pour la 1re AU du PES).
     stamps: StampFlags,
     packet_offset: u64,
+    packet_index: u64,
     random_access: bool,
-    /// Une AU commence déjà dans ce PES.
+    /// Une AU commence déjà dans ce PES, ou une entrée au début perdu en a été tirée.
     taken: bool,
+    /// 1re perte entre l'en-tête du PES et le PES suivant (paquets embrouillés exceptés).
+    loss: Option<PesLoss>,
+}
+
+impl PesRec {
+    /// Des octets y manquent, aucune AU n'y commence, et son PTS annonce une image.
+    fn hides_a_picture(&self) -> bool {
+        self.loss.is_some() && !self.taken && self.pts.is_some()
+    }
+
+    /// Où commence cette image : au 1er octet du PES, ou à la perte si des octets la précèdent (ils
+    /// finissent l'image d'avant).
+    fn hidden_start(&self) -> u64 {
+        self.loss.map_or(self.es_start, |l| l.at.max(self.es_start))
+    }
+}
+
+/// Perte dans un PES.
+#[derive(Debug, Clone, Copy)]
+struct PesLoss {
+    /// Offset d'ES.
+    at: u64,
+    /// 1er paquet reçu sur le PID après elle.
+    packet: u64,
+    /// Paquets perdus dans tout le PES, au moins.
+    packets: Option<u8>,
+    /// Dernière perte du PES : offset d'ES, 1er paquet reçu après elle et son offset.
+    last: (u64, u64, u64),
+}
+
+/// Trou : des octets perdus, ou illisibles.
+#[derive(Debug, Clone, Copy)]
+struct Gap {
+    /// Offset d'ES.
+    at: u64,
+    /// 1er paquet reçu sur le PID après lui (`Cause::loss`).
+    packet: u64,
+    /// Offset de ce paquet.
+    offset: u64,
+    /// PES où il commence.
+    pes: u64,
+    /// Voir [`crate::pes::EsChunk::lost_packets`] et `scrambled`.
+    packets: Option<u8>,
+    scrambled: bool,
+    /// Des paquets embrouillés en sont, avec ou sans perte.
+    unreadable: bool,
+}
+
+/// Somme de deux nombres de paquets perdus, « au moins » ; `None` : inconnu.
+fn at_least(a: Option<u8>, b: Option<u8>) -> Option<u8> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Écart entre les PTS lus de deux AU.
+fn pts_gap(a: &ResolvedAu, b: &ResolvedAu) -> Option<u64> {
+    Some(wrap_diff(a.pts?, b.pts?).unsigned_abs())
+}
+
+/// `gap` est l'écart de deux champs d'une image, `field` étant un tel écart ou plus : moins d'une
+/// fois et demie (l'arrondi à 90 kHz varie d'une unité), quand deux images sont au moins à deux fois.
+fn is_field_gap(gap: u64, field: u64) -> bool {
+    gap.saturating_mul(2) < field.saturating_mul(3)
 }
 
 /// Horodatages du PES `s`, tels que les a sa 1re AU.
@@ -2997,14 +3788,17 @@ struct Track {
     pid: u16,
     codec: Codec,
     asm: PesAssembler,
+    /// Raison d'une tête (octets reçus avant le premier début de PES) ; `None` : ils sont ignorés, car la
+    /// capture ne commence pas là (PID qui revient, vidéo apparue après une jonction déclarée).
+    head: Option<LostWhy>,
     framer: Box<dyn AuFramer>,
     es_total: u64,
     pes_seq: u64,
     chunks: VecDeque<ChunkRec>,
     pes: VecDeque<PesRec>,
-    /// Trous : offset d'ES où des octets ont été perdus, numéro du 1er paquet reçu sur le PID
-    /// après le trou (`Cause::loss`).
-    gaps: VecDeque<(u64, u64)>,
+    /// PES de `pes` qui cachent une image, `MAX_GAPS` au plus.
+    hiding: usize,
+    gaps: VecDeque<Gap>,
     out: Vec<AuBoundary>,
     /// Événements du découpeur, vidés après chaque `push` (tampon réutilisé).
     events: Vec<EsEvent>,
@@ -3012,6 +3806,10 @@ struct Track {
     last_carrier: u64,
     /// Fin de la dernière AU émise.
     last_end: u64,
+    /// Entre les AU résolues et les entrées : les images perdues s'y décident.
+    gate: Gate,
+    /// Ce que la porte rend (tampon réutilisé).
+    passed: Vec<Item>,
     builder: EntryBuilder,
 }
 
@@ -3021,16 +3819,20 @@ impl Track {
             pid,
             codec,
             asm: PesAssembler::new(pid),
+            head: None,
             framer: ma_es::framer_with(codec, FramerOptions { syntax }),
             es_total: 0,
             pes_seq: 0,
             chunks: VecDeque::new(),
             pes: VecDeque::new(),
+            hiding: 0,
             gaps: VecDeque::new(),
             out: Vec::new(),
             events: Vec::new(),
             last_carrier: 0,
             last_end: 0,
+            gate: Gate::new(0),
+            passed: Vec::new(),
             builder: EntryBuilder::new(pid, codec, base, last_pts),
         }
     }
@@ -3039,13 +3841,25 @@ impl Track {
         let Some(c) = self.asm.push(pkt, sink) else {
             return;
         };
-        // R12 : pas de `framer.gap()` ; les octets continuent, l'AU qui chevauche le trou est
-        // marquée `damaged`. Des trous successifs sans octet entre eux n'en font qu'un.
-        // Paquet de la cause : le 1er reçu sur le PID après la perte (`EsChunk::loss_packet`),
-        // qui peut ne porter aucun octet d'ES.
-        if c.gap_before && self.gaps.back().map(|g| g.0) != Some(self.es_total) {
-            self.gaps
-                .push_back((self.es_total, c.loss_packet.unwrap_or(pkt.index)));
+        if c.pes_start.is_some()
+            && let Some((head, tail)) = self.asm.head()
+            && let Some(why) = self.head
+        {
+            let real = c.gap_before && !c.scrambled;
+            self.gate.cut_head(CutHead {
+                why,
+                head,
+                unreadable: c.unreadable,
+                loss: real.then(|| HeadLoss {
+                    offset: c.loss_offset.unwrap_or(pkt.offset),
+                    packet: c.loss_packet.unwrap_or(pkt.index),
+                    packets: c.lost_packets,
+                    tail,
+                }),
+            });
+        }
+        if c.gap_before {
+            self.gap(&c, pkt.index);
         }
         if let Some(s) = c.pes_start {
             let rec = PesRec {
@@ -3055,12 +3869,18 @@ impl Track {
                 dts: s.dts,
                 stamps: stamps_of(&s),
                 packet_offset: s.packet_offset,
+                packet_index: s.packet_index,
                 random_access: s.random_access,
                 taken: false,
+                loss: None,
             };
+            if s.pts.is_some() {
+                self.framer.pes_start();
+            }
             match self.pes.back_mut() {
-                // PES précédent sans aucun octet d'ES : remplacé (même numéro).
-                Some(last) if last.es_start == self.es_total => {
+                // PES précédent sans aucun octet d'ES : remplacé (même numéro), sauf si une perte
+                // y cache une image.
+                Some(last) if last.es_start == self.es_total && !last.hides_a_picture() => {
                     *last = PesRec { id: last.id, ..rec }
                 }
                 _ => {
@@ -3100,10 +3920,92 @@ impl Track {
             // que l'ES brut (`add_aus`, `bound`, puis `drain_syntax`).
             self.take_events();
             self.drain(sink);
+            // Les événements des AU retenues partiraient sans leur image : la porte rend d'abord ce
+            // qu'elle a.
+            if !self.gate.is_empty() && self.builder.events.over() {
+                self.gate.flush(false, &mut self.passed);
+                self.deliver(sink);
+            }
             let added = self.builder.added();
             self.builder.events.bound(added);
         }
         self.prune();
+    }
+
+    /// AU suivante du flux : par la porte, puis dans l'index.
+    fn add(&mut self, au: ResolvedAu, sink: &mut dyn MessageSink) {
+        self.gate.push(au, &mut self.passed);
+        self.deliver(sink);
+    }
+
+    /// Signal ou AU écartée, à sa place parmi les AU que la porte retient.
+    fn pass(&mut self, item: Item, sink: &mut dyn MessageSink) {
+        self.gate.pass(item, &mut self.passed);
+        self.deliver(sink);
+    }
+
+    /// Verse dans l'index ce que la porte a rendu.
+    fn deliver(&mut self, sink: &mut dyn MessageSink) {
+        for item in self.passed.drain(..) {
+            match item {
+                Item::Au(au) => self.builder.push(au, sink),
+                Item::Lost(lost) => self.builder.lost(&lost, sink),
+                Item::Head(head) => self.builder.head(&head, sink),
+                Item::Skip(at) => self.builder.skip(at),
+                Item::Discontinuity(at) => {
+                    self.builder.discontinuity.get_or_insert(at);
+                }
+                Item::Declared(at, absent) => self.builder.declare(at, absent),
+                Item::Soft(at) => self.builder.soft(at),
+            }
+        }
+    }
+
+    /// Trou devant le chunk `c`, rendu par le paquet `index`.
+    ///
+    /// R12 : les octets continuent, l'AU qui chevauche le trou est marquée `damaged`. Des trous
+    /// successifs sans octet entre eux n'en font qu'un. Paquet de la cause : le 1er reçu sur le PID
+    /// après la perte (`EsChunk::loss_packet`), qui peut ne porter aucun octet d'ES.
+    fn gap(&mut self, c: &EsChunk<'_>, index: u64) {
+        let gap = Gap {
+            at: self.es_total,
+            packet: c.loss_packet.unwrap_or(index),
+            offset: c.loss_offset.unwrap_or(c.pos.packet_offset),
+            pes: self.pes_seq,
+            packets: c.lost_packets,
+            scrambled: c.scrambled,
+            unreadable: c.unreadable,
+        };
+        match self.gaps.back_mut() {
+            Some(g) if g.at == gap.at => {
+                g.packets = at_least(g.packets, gap.packets);
+                g.scrambled &= gap.scrambled;
+                g.unreadable |= gap.unreadable;
+            }
+            _ => self.gaps.push_back(gap),
+        }
+        if gap.scrambled {
+            return;
+        }
+        self.framer.lose();
+        // Entrée hostile : au-delà de `MAX_GAPS` images cachées à la fois, les suivantes ne sont pas
+        // gardées ; la fin d'une seule AU les rendrait toutes d'un coup.
+        if let Some(p) = self.pes.back_mut() {
+            if !p.hides_a_picture() && !p.taken && p.pts.is_some() {
+                if self.hiding == MAX_GAPS {
+                    return;
+                }
+                self.hiding += 1;
+            }
+            let loss = p.loss.get_or_insert(PesLoss {
+                at: gap.at,
+                packet: gap.packet,
+                packets: None,
+                last: (gap.at, gap.packet, gap.offset),
+            });
+            loss.last = (gap.at, gap.packet, gap.offset);
+            loss.packets = at_least(loss.packets, gap.packets);
+        }
     }
 
     /// Tailles internes : chunks, PES, trous, entrées en attente, points de reprise.
@@ -3122,6 +4024,16 @@ impl Track {
         self.framer.finish(&mut self.out);
         self.take_events();
         self.drain(sink);
+        // Aucune AU n'a pu les révéler : flux sans une seule image lue.
+        let alone: Vec<PesRec> = self
+            .pes
+            .iter()
+            .copied()
+            .filter(PesRec::hides_a_picture)
+            .collect();
+        self.hidden(&alone, self.es_total, sink);
+        self.gate.flush(true, &mut self.passed);
+        self.deliver(sink);
         self.builder.flush(sink);
         let added = self.builder.added();
         self.builder.events.finish(added);
@@ -3183,13 +4095,114 @@ impl Track {
         }
         let out = std::mem::take(&mut self.out);
         for b in &out {
-            if let Some(au) = self.resolve(b, sink) {
-                self.builder.push(au, sink);
+            if self.hiding > 0 {
+                self.reveal(b, sink);
+            } else if let Some(au) = self.resolve(b, None, sink) {
+                self.add(au, sink);
             }
             self.last_end = self.last_end.max(b.end);
         }
         self.out = out;
         self.out.clear();
+    }
+
+    /// Ajoute l'AU `b`, et les images dont seul le PES dit l'existence (« Début perdu » du module) :
+    /// avant elle s'il n'y a pas encore d'AU, sinon à la fin de ses octets, qui leur reviennent.
+    fn reveal(&mut self, b: &AuBoundary, sink: &mut dyn MessageSink) {
+        let mark = (b.start + 2).min(b.end.saturating_sub(1));
+        let Some(owner) = self.chunk_at(mark).map(|c| c.pes) else {
+            if let Some(au) = self.resolve(b, None, sink) {
+                self.add(au, sink);
+            }
+            return;
+        };
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for i in 0..self.pes.len() {
+            // Un PES est jugé quand aucune AU ne peut plus y commencer : la suivante, qui commence à
+            // `b.end` au plus tôt, est au PES d'après (même octet repère que `locate`).
+            let next = self.pes.get(i + 1).map_or(self.es_total, |p| p.es_start);
+            let over = next <= b.end + 2;
+            let p = &mut self.pes[i];
+            if p.id == owner || !over || !p.hides_a_picture() {
+                continue;
+            }
+            p.taken = true;
+            self.hiding -= 1;
+            if p.id < owner {
+                before.push(*p);
+            } else {
+                after.push(*p);
+            }
+        }
+        self.hidden(&before, b.start, sink);
+        let kept = AuBoundary {
+            end: after
+                .first()
+                .map_or(b.end, |p| p.hidden_start().clamp(b.start, b.end)),
+            ..*b
+        };
+        if let Some(au) = self.resolve(&kept, after.first(), sink) {
+            self.add(au, sink);
+        }
+        self.hidden(&after, b.end, sink);
+    }
+
+    /// Ajoute une entrée au début perdu par PES de `list` ; les octets de la dernière finissent à
+    /// `end`.
+    fn hidden(&mut self, list: &[PesRec], end: u64, sink: &mut dyn MessageSink) {
+        for (i, p) in list.iter().enumerate() {
+            let to = list.get(i + 1).map_or(end, |n| n.hidden_start().min(end));
+            let from = p.hidden_start().min(to);
+            let au = self.hidden_au(p, from, to);
+            self.add(au, sink);
+        }
+    }
+
+    /// Image annoncée par le PES `p`, dont `from..to` est ce qui est reçu. Sans octet, ou trop
+    /// grande : une position vide au paquet qui ouvre le PES.
+    fn hidden_au(&self, p: &PesRec, from: u64, to: u64) -> ResolvedAu {
+        let at = EsPos {
+            packet_offset: p.packet_offset,
+            skip: 0,
+        };
+        let bytes = (from < to && to - from <= MAX_AU_BYTES as u64)
+            .then(|| {
+                let (first, last) = (self.chunk_at(from)?, self.chunk_at(to - 1)?);
+                let span = (first.at(from)?, last.at(to)?);
+                let end = last.carrier.packet.unwrap_or(last.packet_index);
+                Some((span, (first.packet_index, end)))
+            })
+            .flatten();
+        let ((start, end), (packet_index, last_packet)) =
+            bytes.unwrap_or(((at, at), (p.packet_index, p.packet_index)));
+        ResolvedAu {
+            es_start: if bytes.is_some() { from } else { to },
+            es_end: to,
+            start,
+            end,
+            packet_index,
+            last_packet,
+            pes_packet: p.packet_offset,
+            pts: p.pts,
+            dts: p.dts,
+            stamps: p.stamps,
+            random_access: Some(p.random_access),
+            loss: p.loss.map(|l| l.packet),
+            start_lost: Some(LostWhy::SliceStart),
+            lost_packets: p.loss.and_then(|l| l.packets),
+            hole: p.loss.map(|l| {
+                let (at, packet, offset) = l.last;
+                let bounds = (from, to, start, p.packet_index);
+                self.hole((at.clamp(from, to), packet, offset), bounds, false)
+            }),
+            unreadable: self
+                .gaps
+                .iter()
+                .any(|g| g.unreadable && g.at >= from && g.at <= to),
+            alone: false,
+            first_cut: None,
+            meta: AuMeta::default(),
+        }
     }
 
     fn chunk_at(&self, off: u64) -> Option<&ChunkRec> {
@@ -3199,12 +4212,17 @@ impl Track {
 
     /// Positions, PTS et dégâts d'une frontière d'AU ; `None`, avec un message, si l'AU dépasse
     /// `MAX_AU_BYTES` (`ts-au-too-large`) ou si sa position ou son PES n'est plus connu
-    /// (`ts-au-unresolved` : frontière vide, chunks ou PES déjà oubliés).
-    fn resolve(&mut self, b: &AuBoundary, sink: &mut dyn MessageSink) -> Option<ResolvedAu> {
+    /// (`ts-au-unresolved` : frontière vide, chunks ou PES déjà oubliés). `next` : voir `locate`.
+    fn resolve(
+        &mut self,
+        b: &AuBoundary,
+        next: Option<&PesRec>,
+        sink: &mut dyn MessageSink,
+    ) -> Option<ResolvedAu> {
         let size = b.end.saturating_sub(b.start);
         let def = if size > MAX_AU_BYTES as u64 {
             &AU_TOO_LARGE
-        } else if let Some(au) = self.locate(b) {
+        } else if let Some(au) = self.locate(b, next) {
             return Some(au);
         } else {
             &AU_UNRESOLVED
@@ -3221,12 +4239,13 @@ impl Track {
         }
         sink.push(m);
         // Position oubliée : la fin de l'entrée d'avant, entre elle et la suivante.
-        self.builder.skip(at);
+        self.pass(Item::Skip(at), sink);
         None
     }
 
     /// Positions, PTS et dégâts d'une AU de taille admise ; `None` si elle ne peut être située.
-    fn locate(&mut self, b: &AuBoundary) -> Option<ResolvedAu> {
+    /// `next` : PES dont l'image, au début perdu, suit l'AU.
+    fn locate(&mut self, b: &AuBoundary, next: Option<&PesRec>) -> Option<ResolvedAu> {
         if b.end <= b.start {
             return None;
         }
@@ -3235,12 +4254,21 @@ impl Track {
         let start = first.at(b.start)?;
         let end = last.at(b.end)?;
         // Trou après le 1er octet et au plus à la fin : la fin de l'AU (dernier paquet d'un
-        // PES perdu, PES sauté) compte ; un trou juste avant son début, non.
-        let loss = self
-            .gaps
-            .iter()
-            .find(|&&(g, _)| g > b.start && g <= b.end)
-            .map(|&(_, p)| p);
+        // PES perdu, PES sauté) compte ; un trou juste avant son début, non, ni celui qui suit
+        // l'en-tête de `next`, quand l'AU finit avec le PES d'avant.
+        let own = |g: &Gap| next.is_none_or(|n| b.end != n.es_start || g.pes < n.id);
+        let (mut loss, mut real, mut lost_packets) = (None, None, None);
+        let mut unreadable = false;
+        for g in &self.gaps {
+            if g.at > b.start && (g.at < b.end || (g.at == b.end && own(g))) {
+                loss = loss.or(Some(g.packet));
+                unreadable |= g.unreadable;
+                if !g.scrambled {
+                    real = Some((g.at, g.packet, g.offset));
+                    lost_packets = at_least(lost_packets, g.packets);
+                }
+            }
+        }
         // Le PES de l'AU est celui qui porte l'octet `b.start + 2` (le `01` d'un code de début de
         // 3 octets, le dernier `00` avant le `01` d'un code de 4 octets) : le `zero_byte` d'un
         // code de 4 octets (H.264, HEVC) peut être le dernier octet du PES précédent. En MPEG-2, l'AU commence à
@@ -3258,13 +4286,19 @@ impl Track {
             StampFlags::NONE
         };
         if !pes.taken {
+            self.hiding -= usize::from(pes.hides_a_picture());
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
-            if !self.gaps.iter().any(|&(g, _)| g > from && g <= to) {
+            if !self.gaps.iter().any(|g| g.at > from && g.at <= to) {
                 timing = (pes.pts, pes.dts, Some(pes.random_access));
                 stamps = pes.stamps;
             }
         }
+        let pes_packet = pes.packet_offset;
+        let hole = real.map(|loss| {
+            let bounds = (b.start, b.end, start, first.packet_index);
+            self.hole(loss, bounds, b.start_read && b.read_at < loss.0)
+        });
         Some(ResolvedAu {
             es_start: b.start,
             es_end: b.end,
@@ -3272,14 +4306,45 @@ impl Track {
             end,
             packet_index: first.packet_index,
             last_packet: last.carrier.packet.unwrap_or(last.packet_index),
-            pes_packet: pes.packet_offset,
+            pes_packet,
             pts: timing.0,
             dts: timing.1,
             stamps,
             random_access: timing.2,
             loss,
+            start_lost: (real.is_some() && !b.start_read).then_some(LostWhy::SliceStart),
+            lost_packets,
+            hole,
+            unreadable,
+            alone: false,
+            first_cut: None,
             meta: b.meta,
         })
+    }
+
+    /// Perte (offset d'ES, 1er paquet reçu après elle, son offset) dans l'AU `from..to`, qui commence à
+    /// `start` dans le paquet `packet`.
+    fn hole(
+        &self,
+        (at, after, offset): (u64, u64, u64),
+        (from, to, start, packet): (u64, u64, EsPos, u64),
+        start_read: bool,
+    ) -> Hole {
+        let kept = (at > from).then(|| self.chunk_at(at - 1)).flatten();
+        let (end, last_packet) = kept
+            .and_then(|c| Some((c.at(at)?, c.carrier.packet.unwrap_or(c.packet_index))))
+            .unwrap_or((start, packet));
+        let tail = (at < to).then(|| self.chunk_at(at)).flatten();
+        Hole {
+            soft: false,
+            at,
+            packet: after,
+            offset,
+            end,
+            last_packet,
+            tail: tail.and_then(|c| Some((c.at(at)?, c.packet_index))),
+            start_read,
+        }
     }
 
     /// Oublie les chunks, PES et trous qu'aucune AU à venir ne peut référencer.
@@ -3294,11 +4359,12 @@ impl Track {
             self.chunks.pop_front();
         }
         let keep_pes = self.chunks.front().map_or(self.pes_seq, |c| c.pes);
-        while self
-            .pes
-            .front()
-            .is_some_and(|p| p.id < keep_pes || self.pes.len() > MAX_CHUNKS + 1)
-        {
+        while let Some(p) = self.pes.front() {
+            let hides = p.hides_a_picture();
+            if (p.id >= keep_pes || hides) && self.pes.len() <= MAX_CHUNKS + 1 {
+                break;
+            }
+            self.hiding -= usize::from(hides);
             self.pes.pop_front();
         }
         let floor = self
@@ -3309,7 +4375,7 @@ impl Track {
         while self
             .gaps
             .front()
-            .is_some_and(|&(g, _)| g < floor || self.gaps.len() > MAX_GAPS)
+            .is_some_and(|g| g.at < floor || self.gaps.len() > MAX_GAPS)
         {
             self.gaps.pop_front();
         }
@@ -3337,6 +4403,95 @@ struct PcrTrack {
 /// Lot publié en mémoire, à envoyer à l'écrivain hors du verrou : (PID, 1re entrée, lignes).
 type Outgoing = (u16, u32, Vec<u8>);
 
+/// Ce qui est reçu avant que les PMT disent quels PID sont des vidéos : des comptes par PID, sans rien
+/// garder des paquets.
+struct BeforePmt {
+    /// Par PID : débuts de PES et paquets à charge utile, ni embrouillés ni en erreur.
+    seen: Vec<(u32, u32)>,
+    /// Une PMT annoncée par la PAT manque, ou la PAT.
+    counting: bool,
+    /// Le compte n'a jamais cessé depuis le 1er paquet.
+    whole: bool,
+    /// Programmes dont une PMT a été reçue.
+    programs: BTreeSet<u16>,
+    /// Vidéos que la dernière PMT déclare, pas encore dites.
+    declared: Vec<u16>,
+}
+
+impl BeforePmt {
+    fn new() -> Self {
+        BeforePmt {
+            seen: vec![(0, 0); PID_COUNT],
+            counting: true,
+            whole: true,
+            programs: BTreeSet::new(),
+            declared: Vec::new(),
+        }
+    }
+
+    /// Paquet d'un PID qui n'est pas une vidéo indexée ; `last_cc` : compteur du paquet d'avant.
+    fn see(&mut self, p: &ScannedPacket<'_>, last_cc: u8) {
+        let h = &p.packet.header;
+        if h.tei || h.scrambling != 0 || p.packet.payload.is_empty() || h.cc == last_cc {
+            return;
+        }
+        let (starts, packets) = &mut self.seen[usize::from(h.pid)];
+        *packets = packets.saturating_add(1);
+        if h.pusi && p.packet.payload.starts_with(&[0, 0, 1]) {
+            *starts = starts.saturating_add(1);
+        }
+    }
+
+    /// La vidéo `pid` vient d'être déclarée. Raison d'une image coupée en tête : son début a pu être reçu
+    /// sans être lu, sinon il précède le fichier ; `None` après une jonction déclarée (`junctions`), où ce
+    /// n'est pas la capture qui commence.
+    fn declare(&mut self, structure: &TsStructure, pid: u16, junctions: u32) -> Option<LostWhy> {
+        self.declared.push(pid);
+        let mut declaring = structure
+            .programs
+            .iter()
+            .filter(|p| p.streams.iter().any(|s| s.pid == pid));
+        let started = self.seen[usize::from(pid)].0 > 0;
+        let late = started || !self.whole || declaring.all(|p| self.programs.contains(&p.number));
+        let why = if late {
+            LostWhy::BeforePmt
+        } else {
+            LostWhy::CaptureStart
+        };
+        (junctions == 0).then_some(why)
+    }
+
+    /// Dit les images reçues avant la PMT, à l'offset `offset`, qui vient de déclarer leur vidéo.
+    fn report(&mut self, offset: u64, sink: &mut dyn MessageSink) {
+        for pid in self.declared.drain(..) {
+            let (pictures, packets) = self.seen[usize::from(pid)];
+            if pictures == 0 {
+                continue;
+            }
+            sink.push(
+                Message::new(
+                    &PICTURES_BEFORE_PMT,
+                    Severity::Info,
+                    Family::Video,
+                    SUB_FAMILY,
+                )
+                .param("pid", Param::Pid(pid))
+                .param("pictures", Param::UInt(u64::from(pictures)))
+                .param("packets", Param::UInt(u64::from(packets)))
+                .at(offset)
+                .pid(pid),
+            );
+        }
+    }
+
+    /// La structure a changé, et les vidéos qu'elle déclare sont suivies.
+    fn follow(&mut self, structure: &StructureBuilder) {
+        self.programs.extend(structure.with_pmt());
+        self.counting = self.programs.is_empty() || !structure.complete();
+        self.whole &= self.counting;
+    }
+}
+
 struct Indexer<'o> {
     out: &'o TsIndex,
     structure: StructureBuilder,
@@ -3359,6 +4514,9 @@ struct Indexer<'o> {
     serials: Vec<u32>,
     /// Par piste : durée d'image lue avant que la piste soit figée (reprise d'un PID revenu).
     frame_steps: Vec<Option<i64>>,
+    /// Par piste : images perdues ajoutées avant que la piste soit figée (`MAX_LOST_PICTURES`).
+    lost_added: Vec<u32>,
+    before_pmt: BeforePmt,
     /// Messages de syntaxe prêts, à verser dans le puits de l'analyse `Syntax`.
     syntax_msgs: Vec<Message>,
     /// Lignes `param_sets` prêtes, envoyées avant toute image (D3 : avant les lots qui les
@@ -3463,6 +4621,8 @@ impl<'o> Indexer<'o> {
             syntax,
             serials: Vec::new(),
             frame_steps: Vec::new(),
+            lost_added: Vec::new(),
+            before_pmt: BeforePmt::new(),
             syntax_msgs: Vec::new(),
             rows: Vec::new(),
             losses: LossTracker::new(),
@@ -3491,7 +4651,13 @@ impl<'o> Indexer<'o> {
     /// son prochain RAP daté), puis `true` si aucun paquet de `pid` à charge utile n'a été lu
     /// depuis la dernière. Seul un tel paquet (`payload`) consomme la marque : le compteur n'est
     /// pas contrôlé sur les autres.
-    fn soft_first(&mut self, offset: u64, pid: u16, payload: bool) -> bool {
+    fn soft_first(
+        &mut self,
+        offset: u64,
+        pid: u16,
+        payload: bool,
+        sink: &mut dyn MessageSink,
+    ) -> bool {
         if self.pid_soft.is_empty() {
             return false;
         }
@@ -3499,7 +4665,8 @@ impl<'o> Indexer<'o> {
             self.soft_next += 1;
             self.soft_reached = self.soft_reached.wrapping_add(1);
             for track in self.tracks.iter_mut().flatten() {
-                track.builder.soft(offset);
+                track.gate.soft_boundary(offset);
+                track.pass(Item::Soft(offset), sink);
             }
         }
         let seen = &mut self.pid_soft[usize::from(pid)];
@@ -3518,10 +4685,11 @@ impl<'o> Indexer<'o> {
     /// des compteurs de continuité est oublié (`pid_declared` : un PID pas encore revu depuis la
     /// déclaration n'a plus de dernier compteur). Coût indépendant du nombre de PID vus, hors
     /// pistes et PID de PCR.
-    fn declare(&mut self, offset: u64, packet: u64) {
+    fn declare(&mut self, offset: u64, packet: u64, sink: &mut dyn MessageSink) {
         self.declared = self.declared.wrapping_add(1);
         self.losses.restart();
-        if self.disc.lost() {
+        let lost = self.disc.lost();
+        if lost {
             self.declared_lost = self.declared;
             self.losses
                 .note(None, packet.saturating_sub(1), packet, offset);
@@ -3534,7 +4702,11 @@ impl<'o> Indexer<'o> {
             }
         }
         for track in self.tracks.iter_mut().flatten() {
-            track.builder.declare(offset);
+            track.gate.clock_break(offset, lost);
+            if lost {
+                track.gate.stream_loss(offset, packet);
+            }
+            track.pass(Item::Declared(offset, lost), sink);
         }
         self.units.declare();
         self.clock.declare(offset);
@@ -3546,6 +4718,7 @@ impl<'o> Indexer<'o> {
     /// sinon sauté.
     fn held_slot(&mut self, slot: &HeldSlot, sink: &mut dyn MessageSink) -> Result<(), StoreError> {
         let Some(p) = slot.packet() else {
+            self.losses.unreadable(slot.index);
             return Ok(());
         };
         let h = &p.packet.header;
@@ -3554,6 +4727,7 @@ impl<'o> Indexer<'o> {
         let last = Some(self.last_cc[pid])
             .filter(|&c| c != NO_CC && self.pid_declared[pid] == self.declared);
         if !continues(last, *h) {
+            self.losses.unreadable(slot.index);
             return Ok(());
         }
         self.packet(&p, sink)
@@ -3647,10 +4821,10 @@ impl<'o> Indexer<'o> {
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
         if self.disc.hit(p.offset) {
-            self.declare(p.offset, p.index);
+            self.declare(p.offset, p.index, sink);
         }
         let h = p.packet.header;
-        if self.soft_first(p.offset, h.pid, h.afc & 1 != 0) {
+        if self.soft_first(p.offset, h.pid, h.afc & 1 != 0, sink) {
             // 1er paquet du PID après une limite reconstituée : son trou de compteur est marqué.
             let mut soft = SoftSink {
                 inner: sink,
@@ -3717,12 +4891,19 @@ impl<'o> Indexer<'o> {
         p: &ScannedPacket<'_>,
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
-        self.last_cc[usize::from(p.packet.header.pid)] = p.packet.header.cc;
+        let last_cc = std::mem::replace(
+            &mut self.last_cc[usize::from(p.packet.header.pid)],
+            p.packet.header.cc,
+        );
+        if self.before_pmt.counting && self.slot[usize::from(p.packet.header.pid)] == 0 {
+            self.before_pmt.see(p, last_cc);
+        }
         self.losses.see(p);
         self.structure.push(p, sink);
         if self.structure.generation() != self.generation {
             self.generation = self.structure.generation();
             self.follow_structure(p.offset, sink)?;
+            self.before_pmt.follow(&self.structure);
         }
         let pid = usize::from(p.packet.header.pid);
         if let Some(af) = p.packet.adaptation
@@ -3753,7 +4934,8 @@ impl<'o> Indexer<'o> {
                         .and_then(|i| self.tracks.get_mut(i))
                         .and_then(Option::as_mut)
                     {
-                        track.builder.discontinuity.get_or_insert(p.offset);
+                        track.gate.clock_break(p.offset, false);
+                        track.pass(Item::Discontinuity(p.offset), sink);
                     }
                 }
             }
@@ -3787,6 +4969,7 @@ impl<'o> Indexer<'o> {
                 .get_mut(i)
                 .and_then(Option::as_mut)
                 .and_then(|t| {
+                    t.gate.damaged_from = self.losses.damaged_from();
                     t.push(p, sink);
                     t.take_syntax(msgs, rows);
                     t.builder.forced(sink)
@@ -3842,6 +5025,7 @@ impl<'o> Indexer<'o> {
                         let base = v.published();
                         let mut t = Track::new(pid, codec, base, v.last_pts(), self.syntax);
                         t.builder.events.set_serial_base(self.serials[i]);
+                        t.gate = Gate::new(self.lost_added[i]);
                         let seg = v.segments.last().map_or(0, |s| s.seg + 1);
                         t.builder.resume(seg, self.frame_steps[i]);
                         // PID pas revu depuis une discontinuité déclarée : son retour y est
@@ -3856,10 +5040,12 @@ impl<'o> Indexer<'o> {
                     Some(_) => {}
                     None => {
                         sh.videos.push(VideoIndex::new(pid, codec));
-                        self.tracks
-                            .push(Some(Track::new(pid, codec, 0, None, self.syntax)));
+                        let mut t = Track::new(pid, codec, 0, None, self.syntax);
+                        t.head = self.before_pmt.declare(&structure, pid, self.declared);
+                        self.tracks.push(Some(t));
                         self.serials.push(0);
                         self.frame_steps.push(None);
+                        self.lost_added.push(0);
                         self.slot[p] = u16::try_from(self.tracks.len()).unwrap_or(0);
                     }
                 }
@@ -3904,6 +5090,7 @@ impl<'o> Indexer<'o> {
             sh.structure = structure.clone();
             sh.generations.structure += 1;
         }
+        self.before_pmt.report(offset, sink);
         for (pid, base) in resumed {
             sink.push(
                 Message::new(
@@ -3941,6 +5128,7 @@ impl<'o> Indexer<'o> {
                 t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
                 self.serials[i] = t.builder.events.next_serial();
                 self.frame_steps[i] = t.builder.known();
+                self.lost_added[i] = t.gate.added();
                 if let Some(b) = t.builder.publish(true) {
                     frozen.push((i, b));
                 }
@@ -4020,6 +5208,8 @@ impl<'o> Indexer<'o> {
             let first = v.published();
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
             v.es_bytes += b.records.iter().map(|r| u64::from(r.size)).sum::<u64>();
+            let lost = b.records.iter().filter(|r| r.integrity().is_start_lost());
+            v.start_lost += u32::try_from(lost.count()).unwrap_or(u32::MAX);
             // PID revenu : sa première access unit peut être écartée sans position connue ; elle suit
             // tout ce qui est publié.
             let ends = v.segments.last().map(|s| s.last_offset);
@@ -4117,6 +5307,7 @@ impl<'o> Indexer<'o> {
 
     fn finish(&mut self, sink: &mut dyn MessageSink) {
         for t in self.tracks.iter_mut().flatten() {
+            t.gate.damaged_from = self.losses.damaged_from();
             t.finish(sink);
             t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
         }
@@ -4531,6 +5722,8 @@ fn index_pass(
     let mut done = start;
     let observed = obs.wants_events();
     let mut held = BadSyncRun::new(format.size() as u64);
+    // 1er créneau de la suite en cours.
+    let mut run = None;
     #[cfg(feature = "test-hooks")]
     let mut first_check = true;
     loop {
@@ -4573,23 +5766,40 @@ fn index_pass(
                 checks.slot();
                 match &ev {
                     ScanEvent::Packet(p) => {
-                        for slot in held.end_before(p.offset) {
+                        let first = run.take();
+                        let slots = held.end_before(p.offset);
+                        if let Some(first) = first.filter(|_| slots.is_empty()) {
+                            ix.losses.unreadable(first);
+                        }
+                        for slot in slots {
                             ix.held_slot(slot, sink)?;
                         }
                         held.clear();
                         done = p.offset + format.tail() as u64;
                         ix.packet(p, sink)?;
                     }
-                    ScanEvent::BadSync { offset, index, raw } => held.push(HeldSlot {
-                        offset: *offset,
-                        index: *index,
-                        raw: **raw,
-                    }),
-                    ScanEvent::BadAdaptation { .. } => held.clear(),
+                    ScanEvent::BadSync { offset, index, raw } => {
+                        run.get_or_insert(*index);
+                        held.push(HeldSlot {
+                            offset: *offset,
+                            index: *index,
+                            raw: **raw,
+                        });
+                    }
+                    ScanEvent::BadAdaptation { index, .. } => {
+                        ix.losses.unreadable(run.take().unwrap_or(*index));
+                        held.clear();
+                    }
                     ScanEvent::Resync { resumed, index, .. } => {
+                        if let Some(first) = run.take() {
+                            ix.losses.unreadable(first);
+                        }
                         held.clear();
                         ix.losses
                             .note(None, index.saturating_sub(1), *index, *resumed);
+                        for track in ix.tracks.iter_mut().flatten() {
+                            track.gate.stream_loss(*resumed, *index);
+                        }
                     }
                 }
                 if observed {
@@ -4889,7 +6099,7 @@ mod tests {
     use crate::read_es;
     use crate::testutil::{AfSpec, packet, pat, pes_bytes, pes_packets, pmt, psi_packets};
     use ma_bits::BitWriter;
-    use ma_core::{ParamKind, Pcr, PictureType, RapKind, VecSink};
+    use ma_core::{LostCount, LostStart, LostWhy, ParamKind, Pcr, PictureType, RapKind, VecSink};
     use ma_io::testing::MemSource;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
@@ -5154,11 +6364,112 @@ mod tests {
     #[test]
     fn au_info_is_compact() {
         // Rendu à la demande, jamais gardé par image : seule l'entrée stockée compte.
-        assert!(size_of::<AuInfo>() <= 104, "{}", size_of::<AuInfo>());
+        assert!(size_of::<AuInfo>() <= 144, "{}", size_of::<AuInfo>());
         // Entrée stockée (AuInfo + FrameEntry compactés) : sous 96 octets.
         assert!(size_of::<Record>() <= 96, "{}", size_of::<Record>());
-        // Entrée en attente de publication (07 §6.5 : 80 octets avant M8f).
-        assert_eq!(size_of::<Record>(), 88);
+        // Entrée en attente de publication (07 §6.5 : 80 octets avant M8f, 88 avant M8f-bis).
+        assert_eq!(size_of::<Record>(), 96);
+    }
+
+    /// `Debug` d'une image sans début perdu : le texte dérivé d'avant les champs d'intégrité.
+    #[test]
+    fn debug_is_unchanged_for_a_whole_picture() {
+        fn before(au: &AuInfo) -> String {
+            #[derive(Debug)]
+            #[expect(dead_code, reason = "lus par `Debug` seulement")]
+            struct AuInfo {
+                start: EsPos,
+                end: EsPos,
+                size: u32,
+                pts: i64,
+                pts_raw: i64,
+                dts: Option<i64>,
+                pts_estimated: bool,
+                damaged: bool,
+                params: ParamSet,
+                pes_packet: u64,
+                packet_index: u64,
+                nal_type: u8,
+                fields: u8,
+                captions: bool,
+                random_access: Option<bool>,
+                ends: AuEnds,
+                stamps: StampFlags,
+                display_fields: u8,
+                packet_span: u32,
+            }
+            format!(
+                "{:?}",
+                AuInfo {
+                    start: au.start,
+                    end: au.end,
+                    size: au.size,
+                    pts: au.pts,
+                    pts_raw: au.pts_raw,
+                    dts: au.dts,
+                    pts_estimated: au.pts_estimated,
+                    damaged: au.damaged,
+                    params: au.params,
+                    pes_packet: au.pes_packet,
+                    packet_index: au.packet_index,
+                    nal_type: au.nal_type,
+                    fields: au.fields,
+                    captions: au.captions,
+                    random_access: au.random_access,
+                    ends: au.ends,
+                    stamps: au.stamps,
+                    display_fields: au.display_fields,
+                    packet_span: au.packet_span,
+                }
+            )
+        }
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        ts.pes(PID, 3600, &au(1, 3), 5);
+        ts.pes(PID, 7200, &au(1, 3), 5);
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        let (_, whole) = all(&idx, PID)[0];
+        assert_eq!(whole.integrity, Integrity::Whole);
+        let plain = [
+            whole,
+            AuInfo {
+                damaged: true,
+                integrity: Integrity::Damaged,
+                reference: !whole.reference,
+                ..whole
+            },
+            AuInfo {
+                dts: None,
+                pts_estimated: true,
+                pts_source: StampSource::Estimated,
+                ..whole
+            },
+        ];
+        for au in &plain {
+            assert_eq!(format!("{au:?}"), before(au));
+        }
+        let lost = AuInfo {
+            integrity: Integrity::StartLost(LostStart {
+                why: LostWhy::Nothing,
+                count: LostCount::One,
+                packets: None,
+            }),
+            pts_source: StampSource::Unknown,
+            dts_estimated: Some(5),
+            depends_on: Some(DependsOn::Picture(2)),
+            ..whole
+        };
+        let text = format!("{lost:?}");
+        for part in [
+            "integrity: StartLost(",
+            "pts_source: Unknown",
+            "dts_estimated: 5",
+            "depends_on: Picture(2)",
+        ] {
+            assert!(text.contains(part), "{part} : {text}");
+        }
     }
 
     /// En-tête PES réparti sur deux paquets : l'AU est ancrée au 1er, son dernier octet est dans le
@@ -5382,7 +6693,60 @@ mod tests {
             stamps: StampFlags::NONE,
             random_access: None,
             loss: None,
+            start_lost: None,
+            lost_packets: None,
+            hole: None,
+            unreadable: false,
+            alone: false,
+            first_cut: None,
             meta,
+        }
+    }
+
+    /// Champs H.264 de vidéos tout IDR : le 2e champ d'une image et le 1er de la suivante ont le même
+    /// `frame_num` et des parités opposées. Un IDR ouvre toujours une image : coupée dans son 1er champ,
+    /// la vidéo n'a pas d'entrée de plus.
+    #[ma_trace::covers("LOST.PIC.02")]
+    #[test]
+    fn an_idr_field_always_opens_a_picture() {
+        use crate::lost::{CutHead, Gate, Item};
+        use ma_es::Field;
+        let head = crate::pes::Head {
+            bytes: 100,
+            packets: 1,
+            offset: 0,
+            packet: 0,
+            end: EsPos {
+                packet_offset: 0,
+                skip: 100,
+            },
+            last_packet: 0,
+        };
+        // Rang du 1er champ lu : 1, le 2e champ de l'image coupée ; 2, le 1er de la suivante.
+        for from in [1u64, 2] {
+            let mut gate = Gate::new(0);
+            gate.cut_head(CutHead {
+                why: LostWhy::CaptureStart,
+                head,
+                unreadable: false,
+                loss: None,
+            });
+            let mut out = Vec::new();
+            for i in from..from + 20 {
+                let first = i % 2 == 0;
+                let rap = if first { RapClass::Idr } else { RapClass::None };
+                let meta = AuMeta {
+                    frame_num: Some(0),
+                    field: if first { Field::Top } else { Field::Bottom },
+                    ..meta(rap, true, PictureType::I)
+                };
+                gate.push(rau(i, Some(1800 * i), meta), &mut out);
+            }
+            gate.flush(true, &mut out);
+            let Some(Item::Head(h)) = out.first() else {
+                panic!("tête attendue");
+            };
+            assert_eq!((h.mate, h.fields), (from == 1, 2), "{from}");
         }
     }
 
@@ -6029,12 +7393,12 @@ mod tests {
         assert!(seg_bytes >= 2 * size_of::<Segment>(), "{seg_bytes}");
     }
 
-    #[test]
-    fn record_bytes_roundtrip_and_reject_garbage() {
+    /// Entrée dont chaque champ a sa valeur, abîmée et dépendante de l'image 7.
+    fn base_record() -> Record {
         let mut params = ParamSet::EMPTY;
         params.insert(ParamSet::SPS);
         params.insert(ParamSet::GOP_HEADER);
-        let base = Record {
+        Record {
             start_packet: 0x0102_0304_0506_0708,
             end_packet: u64::MAX,
             pts: -5,
@@ -6057,7 +7421,258 @@ mod tests {
             leading: Leading::Decodable,
             stamps: StampFlags::DTS.with(StampFlags::FORBIDDEN),
             display_fields: 6,
+            integrity: 1,
+            lost_packets: 0,
+            origins: ORIGIN_REFERENCE,
+            detail: 8,
+        }
+    }
+
+    #[test]
+    fn record_keeps_a_lost_start() {
+        let base = base_record();
+        let lost = Integrity::StartLost(LostStart {
+            why: LostWhy::PesStart,
+            count: LostCount::About(300),
+            packets: Some(15),
+        });
+        let (integrity, lost_packets, detail) = lost.to_parts();
+        for (source, estimated) in [
+            (StampSource::Read, false),
+            (StampSource::Estimated, true),
+            (StampSource::Unknown, false),
+        ] {
+            let r = Record {
+                flags: FLAG_DAMAGED
+                    | if source == StampSource::Read {
+                        0
+                    } else {
+                        FLAG_ESTIMATED
+                    },
+                picture: PictureType::Unknown,
+                integrity,
+                lost_packets,
+                origins: origins_of(source, estimated, false),
+                detail,
+                ..base
+            };
+            let mut row = Vec::new();
+            r.to_bytes(&mut row);
+            assert_eq!(Record::from_bytes(&row), Some(r));
+            let (au, e) = (r.au(), r.entry(4));
+            assert_eq!((au.integrity, au.pts_source), (lost, source));
+            assert_eq!(au.dts, None);
+            assert_eq!(au.dts_estimated, estimated.then_some(i64::MAX));
+            assert_eq!((au.reference, au.depends_on), (false, None));
+            assert!(au.damaged && e.start_lost);
+            assert_eq!(e.picture, PictureType::Unknown);
+        }
+    }
+
+    /// Type inconnu d'une image seulement abîmée (1er champ perdu, 2e champ P lu) : gardé.
+    #[test]
+    fn damaged_picture_of_unknown_type_roundtrips() {
+        let r = Record {
+            picture: PictureType::Unknown,
+            fields: 2,
+            ..base_record()
         };
+        let mut row = Vec::new();
+        r.to_bytes(&mut row);
+        assert_eq!(Record::from_bytes(&row), Some(r));
+        let (au, e) = (r.au(), r.entry(4));
+        assert_eq!(au.integrity, Integrity::Damaged);
+        assert_eq!((e.picture, e.start_lost), (PictureType::Unknown, false));
+    }
+
+    /// AU au début perdu n° `i`.
+    fn lost_au(i: u64, pts: Option<u64>) -> ResolvedAu {
+        ResolvedAu {
+            loss: Some(i),
+            start_lost: Some(LostWhy::SliceStart),
+            lost_packets: Some(1),
+            ..rau(i, pts, AuMeta::default())
+        }
+    }
+
+    /// Entrées (champs, type, début perdu) d'une suite d'AU.
+    fn paired(codec: Codec, aus: Vec<ResolvedAu>) -> Vec<(u8, PictureType, bool)> {
+        let mut b = EntryBuilder::new(0x100, codec, 0, None);
+        let mut sink = VecSink::default();
+        for au in aus {
+            b.push(au, &mut sink);
+        }
+        b.flush(&mut sink);
+        b.pending
+            .iter()
+            .map(|e| (e.rec.fields, e.rec.picture, e.rec.entry(0).start_lost))
+            .collect()
+    }
+
+    /// H.264 : deux champs de même `frame_num` dont le 1er est de référence sont une image, même si
+    /// l'image perdue devant eux n'est qu'à un champ d'écart. Le point d'accès reste le leur.
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn a_reference_pair_is_not_taken_by_the_lost_start_before_it() {
+        let field = |i, pts, field, rap, picture| {
+            rau(
+                i,
+                Some(pts),
+                AuMeta {
+                    field,
+                    frame_num: Some(0),
+                    ..meta(rap, true, picture)
+                },
+            )
+        };
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        for au in [
+            lost_au(0, Some(10_000)),
+            field(1, 11_501, Field::Top, RapClass::Idr, PictureType::I),
+            field(2, 13_003, Field::Bottom, RapClass::None, PictureType::P),
+        ] {
+            b.push(au, &mut sink);
+        }
+        b.flush(&mut sink);
+        let got: Vec<_> = b
+            .pending
+            .iter()
+            .map(|e| {
+                (
+                    e.rec.fields,
+                    e.rec.picture,
+                    e.rec.rap,
+                    e.rec.entry(0).start_lost,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, PictureType::Unknown, RapTag::None, true),
+                (2, PictureType::I, RapTag::Idr, false),
+            ]
+        );
+    }
+
+    /// Début de vidéo, structure encore inconnue : l'image perdue est un champ, ou une image entière,
+    /// selon ce qui la suit.
+    #[ma_trace::covers("LOST.PIC.01")]
+    #[test]
+    fn lost_start_before_the_first_pair() {
+        use PictureType::{B, I, P, Unknown};
+        let field = |i, pts, picture, field, num| {
+            rau(
+                i,
+                pts,
+                AuMeta {
+                    field,
+                    frame_num: num,
+                    ..meta(RapClass::None, picture != B, picture)
+                },
+            )
+        };
+        let top = |i, t, picture, n| field(i, t, picture, Field::Top, Some(n));
+        let bottom = |i, t, picture, n| field(i, t, picture, Field::Bottom, Some(n));
+        let frame = |i, t| rau(i, Some(t), meta(RapClass::None, true, P));
+        for codec in [Codec::H264, Codec::Mpeg2] {
+            // Image entière perdue, puis des paires : elle est seule. Champs à 1501 ou 1502 (59,94 Hz).
+            let got = paired(
+                codec,
+                vec![
+                    lost_au(0, Some(10_000)),
+                    top(1, Some(13_003), P, 1),
+                    bottom(2, Some(14_504), P, 1),
+                    top(3, Some(16_006), P, 2),
+                    bottom(4, Some(17_507), P, 2),
+                ],
+            );
+            assert_eq!(
+                got,
+                [(1, Unknown, true), (2, P, false), (2, P, false)],
+                "{codec:?}"
+            );
+            // Champ perdu : B le dit, P non ; PTS sur les 1ers champs seulement, ou arrondis.
+            for (kind, shown) in [(B, B), (I, I), (P, Unknown)] {
+                for (second, next) in [(Some(11_502), Some(13_003)), (None, Some(13_003))] {
+                    let got = paired(
+                        codec,
+                        vec![
+                            lost_au(0, Some(10_000)),
+                            bottom(1, second, kind, 1),
+                            top(2, next, P, 2),
+                            bottom(3, second.map(|_| 14_504), P, 2),
+                        ],
+                    );
+                    assert_eq!(got, [(2, shown, false), (2, P, false)], "{codec:?}");
+                }
+            }
+            // Champ perdu, un seul champ lu, fin du flux.
+            let got = paired(
+                codec,
+                vec![lost_au(0, Some(10_000)), bottom(1, Some(11_501), B, 1)],
+            );
+            assert_eq!(got, [(2, B, false)], "{codec:?}");
+            // Images entières : jamais appariées, même quand la durée d'image n'est pas connue.
+            let mut aus: Vec<_> = (0..12)
+                .map(|i| lost_au(i, Some(10_000 + 3600 * i)))
+                .collect();
+            aus.push(frame(12, 60_000));
+            let got = paired(codec, aus);
+            assert_eq!(got.len(), 13, "{codec:?}");
+            assert_eq!(got.last(), Some(&(1, P, false)), "{codec:?}");
+            // Flux qui passe des images entières aux champs sur une perte.
+            let got = paired(
+                codec,
+                vec![
+                    frame(0, 10_000),
+                    frame(1, 13_600),
+                    lost_au(2, Some(17_200)),
+                    bottom(3, Some(19_000), P, 3),
+                    top(4, Some(20_800), P, 4),
+                    bottom(5, Some(22_600), P, 4),
+                ],
+            );
+            assert_eq!(
+                got,
+                [
+                    (1, P, false),
+                    (1, P, false),
+                    (2, Unknown, false),
+                    (2, P, false)
+                ],
+                "{codec:?}"
+            );
+        }
+    }
+
+    /// Codes connus, mais que les drapeaux contredisent.
+    #[test]
+    fn record_rejects_contradictions() {
+        let base = base_record();
+        for (flags, integrity, origins) in [
+            (base.flags, 0, base.origins),
+            (FLAG_DTS, base.integrity, base.origins),
+            (base.flags, base.integrity, 1),
+            (base.flags | FLAG_ESTIMATED, base.integrity, 0),
+            (base.flags, base.integrity, ORIGIN_DTS_ESTIMATED),
+        ] {
+            let bad = Record {
+                flags,
+                integrity,
+                origins,
+                ..base
+            };
+            let mut row = Vec::new();
+            bad.to_bytes(&mut row);
+            assert_eq!(Record::from_bytes(&row), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn record_bytes_roundtrip_and_reject_garbage() {
+        let base = base_record();
         let raps = [
             RapTag::None,
             RapTag::Idr,
@@ -6070,12 +7685,17 @@ mod tests {
             RapTag::Intra,
             RapTag::IntraClosed,
         ];
-        let pictures = [PictureType::I, PictureType::P, PictureType::B];
+        let pictures = [
+            PictureType::I,
+            PictureType::P,
+            PictureType::B,
+            PictureType::Unknown,
+        ];
         let leadings = [Leading::None, Leading::Skippable, Leading::Decodable];
         for (i, rap) in raps.into_iter().enumerate() {
             let r = Record {
                 rap,
-                picture: pictures[i % 3],
+                picture: pictures[i % 4],
                 leading: leadings[i % 3],
                 ..base
             };
@@ -6088,6 +7708,15 @@ mod tests {
         assert!(!au.captions && au.damaged && !au.pts_estimated);
         assert_eq!((au.stamps, au.display_fields), (base.stamps, 6));
         assert_eq!(au.packet_span, u32::MAX - 1);
+        assert_eq!(
+            (au.integrity, au.pts_source, au.dts_estimated),
+            (Integrity::Damaged, StampSource::Read, None)
+        );
+        assert_eq!(
+            (au.reference, au.depends_on),
+            (true, Some(DependsOn::Picture(7)))
+        );
+        assert!(!base.entry(0).start_lost);
         assert_eq!(
             (au.random_access, au.ends),
             (Some(false), AuEnds::default())
@@ -6102,6 +7731,8 @@ mod tests {
             for rai in [None, Some(on(2))] {
                 let r = Record {
                     flags: FLAG_DTS | unit_flags(on(3), rai, ends),
+                    integrity: 0,
+                    detail: 0,
                     ..base
                 };
                 let mut row = Vec::new();
@@ -6115,9 +7746,10 @@ mod tests {
         let mut row = Vec::new();
         base.to_bytes(&mut row);
         assert_eq!(Record::from_bytes(&row[..RECORD_BYTES - 1]), None);
-        // Ligne d'un schéma antérieur (79 octets).
-        assert_eq!(Record::from_bytes(&row[..79]), None);
-        for at in [RECORD_BYTES - 5, RECORD_BYTES - 4, RECORD_BYTES - 3] {
+        // Ligne d'un schéma antérieur (85 octets).
+        assert_eq!(Record::from_bytes(&row[..85]), None);
+        // Type, RAP, image de tête, intégrité, origines, paquets perdus : codes inconnus.
+        for at in [80, 81, 82, 85, 86, 87] {
             let mut bad = row.clone();
             bad[at] = 0xEE;
             assert_eq!(Record::from_bytes(&bad), None, "octet {at}");
@@ -6401,6 +8033,7 @@ mod tests {
                     PictureType::I => 1,
                     PictureType::P => 2,
                     PictureType::B => 3,
+                    PictureType::Unknown => unreachable!("flux synthétique entier"),
                 };
                 ts.pes(pid, start + 3600 * (10 * gop + rank), &au(pct, 3), 184);
             }
@@ -7158,14 +8791,18 @@ mod tests {
             start: 5,
             end: 5,
             meta,
+            start_read: true,
+            read_at: 0,
         };
-        assert!(t.resolve(&empty, &mut sink).is_none());
+        assert!(t.resolve(&empty, None, &mut sink).is_none());
         let unseen = AuBoundary {
             start: 0,
             end: 100,
             meta,
+            start_read: true,
+            read_at: 0,
         };
-        assert!(t.resolve(&unseen, &mut sink).is_none());
+        assert!(t.resolve(&unseen, None, &mut sink).is_none());
         // Octets connus, PES oublié.
         let packets = pes_packets(0x100, 0, &pes_bytes(Some(0), None, &au(1, 3)), 184);
         feed_track(&mut t, &packets, &mut sink);
@@ -7174,8 +8811,10 @@ mod tests {
             start: 0,
             end: 10,
             meta,
+            start_read: true,
+            read_at: 0,
         };
-        assert!(t.resolve(&known, &mut sink).is_none());
+        assert!(t.resolve(&known, None, &mut sink).is_none());
         let n = sink
             .messages
             .iter()
@@ -7189,14 +8828,49 @@ mod tests {
     fn empty_pes_and_gaps_are_bounded() {
         let mut t = Track::new(0x100, Codec::Mpeg2, 0, None, SyntaxLevel::Full);
         let mut sink = VecSink::default();
-        // 10 000 PES sans octet d'ES, compteur qui saute de 2 à chaque paquet (un trou chacun).
+        // 10 000 PES sans octet d'ES, compteur qui saute de 2 à chaque paquet (un trou chacun) : chacun
+        // annonce une image perdue, gardée dans la limite de `MAX_GAPS` ; plus le PES en cours.
         let packets: Vec<[u8; 188]> = (0..10_000u64)
             .flat_map(|i| pes_packets(0x100, (2 * i) as u8, &pes_bytes(Some(i), None, &[]), 184))
             .collect();
         feed_track(&mut t, &packets, &mut sink);
         let [chunks, pes, gaps, _, _] = t.sizes();
-        assert_eq!((chunks, pes, gaps), (0, 1, 1));
+        assert_eq!((chunks, pes, gaps), (0, MAX_GAPS + 1, 1));
         assert!(sink.messages.iter().filter(|m| m.id == "ts-cc-gap").count() > 9000);
+    }
+
+    /// Un octet d'ES par PES, dans une seule longue unité, un trou devant chacun : la fin de l'unité ne
+    /// rend pas une image par PES.
+    #[test]
+    fn hidden_pictures_are_bounded() {
+        let mut t = Track::new(0x100, Codec::Mpeg2, 0, None, SyntaxLevel::Full);
+        let mut sink = VecSink::default();
+        let one = |i: u64, es: &[u8]| {
+            pes_packets(0x100, (2 * i) as u8, &pes_bytes(Some(i), None, es), 184)
+        };
+        let n = 3 * MAX_GAPS as u64;
+        let mut packets = one(0, &au(1, 3));
+        packets.extend((1..n).flat_map(|i| one(i, &[0x55])));
+        feed_track(&mut t, &packets, &mut sink);
+        let hiding = t.pes.iter().filter(|p| p.hides_a_picture()).count();
+        assert_eq!((hiding, t.hiding), (MAX_GAPS, MAX_GAPS));
+        assert!(t.builder.added() <= 1);
+        // L'image suivante finit l'unité : tout ce qui était caché sort d'un coup. Les PES dont la
+        // place n'a pas été gardée manquent aux DTS : la porte les compte, dans sa propre limite.
+        for raw in one(n, &au(2, 3)).iter().chain(&one(n + 1, &au(2, 3))) {
+            let sp = ScannedPacket {
+                offset: n * 188,
+                index: n,
+                packet: crate::packet::parse_packet(raw).unwrap(),
+            };
+            t.push(&sp, &mut sink);
+        }
+        t.gate.flush(false, &mut t.passed);
+        t.deliver(&mut sink);
+        let added = t.builder.added() as usize;
+        assert!((MAX_GAPS..=n as usize + 2).contains(&added), "{added}");
+        assert!(t.gate.added() as usize <= added - MAX_GAPS);
+        assert_eq!(t.hiding, 0);
     }
 
     #[test]
@@ -7632,6 +9306,7 @@ mod tests {
                 picture: PictureType::I,
                 rap: RapKind::Idr,
                 leading: Leading::None,
+                start_lost: false,
             };
             // Donnée pour validée (`committed = 1`) sans jamais avoir été envoyée.
             v.frames.push(&[e], &[0], &[0; RECORD_BYTES], 1).unwrap();
@@ -8424,10 +10099,10 @@ mod tests {
                 slot[0] = 0;
             }
         });
-        // Sautée entière : l'image 20 perd son début (absente de l'index), elle seule.
-        assert_eq!(n, 39, "{damaged} abîmées");
-        let lost = clean[20].0;
-        assert!(got.iter().all(|g| g.0 != lost));
+        // Sautée entière : l'image 20 perd son début, elle seule ; ses octets reçus lui restent.
+        assert_eq!(n, 40, "{damaged} abîmées");
+        let lost = got.iter().find(|g| g.0 == clean[20].0).unwrap();
+        assert!(lost.1 && lost.2.len() < clean[20].2.len());
         // Les images non touchées se relisent comme dans le flux sain.
         let mut same = 0;
         for (pts, hurt, bytes) in &got {
@@ -8437,8 +10112,8 @@ mod tests {
                 same += 1;
             }
         }
-        // Une seule image marquée abîmée ; les 38 autres se relisent à l'identique.
-        assert_eq!((same, damaged), (38, 1));
+        // Elle et celle d'avant la perte sont marquées ; les 38 autres se relisent à l'identique.
+        assert_eq!((same, damaged), (38, 2));
     }
 
     /// Créneau `transport_error_indicator` ou à `adaptation_field_control` réservé (0) au milieu
@@ -8475,17 +10150,17 @@ mod tests {
     #[test]
     fn bad_sync_slot_with_an_incoherent_header_is_skipped() {
         let (_, starts) = sync_stream();
-        // Compteur de continuité faux : sauté (l'image qu'il commence est perdue).
+        // Compteur de continuité faux : sauté (l'image qu'il commence est perdue, et comptée).
         let at = starts[20];
         let (n, _) = sync_pictures(|p| {
             p[at][0] = 0;
             p[at][3] = (p[at][3] & 0xF0) | (p[at][3].wrapping_add(5) & 0x0F);
         });
-        assert_eq!(n, 39);
-        // PID jamais vu : le 1er paquet vidéo, sauté (la 1re image est perdue).
+        assert_eq!(n, 40);
+        // PID jamais vu : le 1er paquet vidéo, sauté (la 1re image n'a plus que sa fin).
         let first = starts[0];
-        let (n, _) = sync_pictures(|p| p[first][0] = 0);
-        assert!(n < 40, "{n}");
+        let (n, damaged) = sync_pictures(|p| p[first][0] = 0);
+        assert_eq!((n, damaged), (40, 1));
     }
 
     /// Relecture sans historique du PID (`read_es` d'une plage qui commence au créneau faux) :

@@ -3626,7 +3626,7 @@ mod tests {
     }
 
     #[test]
-    fn measured_requirements_are_the_seventeen() {
+    fn measured_requirements_are_the_eighteen() {
         let reqs = measured_reqs(&crate::repo_root()).unwrap();
         assert_eq!(
             reqs.iter()
@@ -3655,6 +3655,8 @@ mod tests {
                 "PERF.CONF.01",
                 // M8f, Tâche 17 : `session_bench --timing` et `@timing`.
                 "PERF.TIMING.01",
+                // M8f-bis, Tâche 12 : `index_bench`.
+                "PERF.LOST.01",
             ]
             .into_iter()
             .collect()

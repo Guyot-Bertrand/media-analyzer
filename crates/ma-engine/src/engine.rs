@@ -65,14 +65,14 @@ use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
     Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
-    BitrateStats, DecodeModeName, Event, ExportFormat, ExportReport, ExportView, ExportedView,
-    FormatChoice, FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket,
-    FramesWindow, GotoFrame, IndexInfo, JobId, JobKind, JobResult, JobStep, Jobs, Lifecycle,
-    Locale, MsgRef, NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts,
-    ReportExport, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField,
-    SeqStats, Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
-    SyntaxFrame, Thumbnails, TimingJob, TrDashboard, TrHistogram, TrIndicatorCode,
-    UnsupportedReason, ViewExport,
+    BitrateStats, DecodeModeName, DiagnosticExport, Event, ExportDiagnostic, ExportFormat,
+    ExportReport, ExportView, ExportedView, FormatChoice, FrameData, FrameDescriptor, FramePixels,
+    FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame, IndexInfo, JobId, JobKind,
+    JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef, NavMode, NavTargets, NotReadyReason,
+    PcrInfo, Priority, Reply, ReportCounts, ReportExport, ReportFilter, ReportFrom, ReportGroups,
+    ReportOfFrame, ReportPage, RequestField, SeqStats, Session as ApiSession, SessionId,
+    SessionState, Settings, StartedAnalyses, Structure, SyntaxFrame, Thumbnails, TimingJob,
+    TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason, ViewExport,
 };
 use crate::api::{AnalysisRef, RunState, VideoSequences, VideoSheet};
 use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
@@ -161,6 +161,16 @@ pub struct EngineOptions {
     /// `ma_net::download::user_downloads_dir` de `HOME` et `XDG_CONFIG_HOME`, lus au démarrage
     /// (comme `config_dir`) ; `Some(d)` : `d` tel quel (tests).
     pub downloads_dir: Option<PathBuf>,
+    /// Versions écrites dans l'export de diagnostic.
+    pub versions: Versions,
+}
+
+/// Versions données par le binaire (le moteur ne dépend pas de `ma-ffmpeg`) ; vides : inconnues, et
+/// dites telles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub app: String,
+    pub ffmpeg: String,
 }
 
 /// Échec du démarrage.
@@ -341,6 +351,7 @@ pub(crate) struct Core {
     downloads: Arc<Downloads>,
     /// Dossier Téléchargements de l'utilisateur, résolu au démarrage (`None` : indéterminé).
     user_downloads: Option<PathBuf>,
+    versions: Versions,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
@@ -782,6 +793,7 @@ impl Core {
                     core.decide(&session);
                 }
             }),
+            log: Arc::clone(&session.decode_log),
             #[cfg(feature = "bench")]
             nav_cache_frames: self.nav_cache_frames,
         }
@@ -1534,6 +1546,7 @@ impl Engine {
             resolver,
             test,
             downloads_dir,
+            versions,
         } = opts;
         let user_downloads = downloads_dir.or_else(|| {
             let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
@@ -1602,6 +1615,7 @@ impl Engine {
             is_remote: test.is_remote,
             downloads: Arc::default(),
             user_downloads,
+            versions,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
             #[cfg(feature = "bench")]
@@ -3881,6 +3895,58 @@ impl Engine {
         job.map(|job| Answer {
             session,
             value: ExportView { job },
+        })
+    }
+
+    /// Exporte dans `req.path` de quoi étudier un défaut (versions, structure, en-têtes de paquets, index,
+    /// messages, journal, décodage), en texte à noms fabriqués, en tâche de fond comme
+    /// [`Engine::export_report`] (voir `export/diagnostic.rs`). Aucun décodage n'est lancé.
+    ///
+    /// Une session en cours d'ouverture, sans format ou en échec s'exporte aussi, tant qu'elle n'est ni
+    /// fermée ni remplacée.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `InvalidRequest { field: "path" }` (chemin qui n'est pas absolu).
+    /// La tâche, elle, finit `Failed` avec une erreur d'écriture (`Io`) ; une donnée illisible est dite
+    /// dans le fichier.
+    pub fn export_diagnostic(
+        &self,
+        session: SessionId,
+        req: DiagnosticExport,
+    ) -> Result<Answer<ExportDiagnostic>, ApiError> {
+        let job = Self::export_path(&req.path)
+            .and_then(|()| self.open_session(session))
+            .map(|s| {
+                let settings = self.core.settings.get();
+                let job = export::diagnostic::DiagnosticJob {
+                    locale: req.lang.unwrap_or_else(|| settings.ui.language.locale()),
+                    export: req,
+                    versions: self.core.versions.clone(),
+                    hw_decode: settings.video.hw_decode,
+                    journal: self.core.journal.messages(),
+                    // Une session d'URL garde l'URL pour chemin.
+                    local: (!s.path.starts_with("http:") && !s.path.starts_with("https:"))
+                        .then(|| s.path.clone()),
+                    resolver: Arc::clone(&self.core.resolver),
+                    session: s,
+                };
+                let spec = JobSpec {
+                    session,
+                    kind: JobKind::Export,
+                    priority: Priority::Background,
+                    file_pass: false,
+                    replaces: None,
+                    waits_for_index: false,
+                };
+                let hook = self.core.export_point.clone();
+                self.core.sched.submit(spec, move |ctx| {
+                    export::diagnostic::run(ctx, &job, hook.as_ref())
+                })
+            });
+        self.still_open(session)?;
+        job.map(|job| Answer {
+            session,
+            value: ExportDiagnostic { job },
         })
     }
 

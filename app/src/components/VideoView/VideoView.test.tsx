@@ -434,6 +434,97 @@ describe("video view", () => {
     });
   }
 
+  test("video_view_shows_the_detail", async () => {
+    covers("LOST.UI.01");
+    let hold = false;
+    const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));
+    engine.transport
+      .on("nav_targets", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }))
+      .on("frames_window", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: {
+          video: r.video,
+          mode: "all",
+          published: 25,
+          items: [
+            syntheticFrameItem(r.pres_idx ?? 0, {
+              picture: "UNKNOWN",
+              damaged: true,
+              decodable: false,
+              size: 412,
+              pts: null,
+              pts_estimated: true,
+              pts_unknown: true,
+              lost: { why: "pes_start", count: { type: "one" }, packets_min: 3 },
+            }),
+          ],
+        },
+      }))
+      .on("report_of_frame", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: { video: r.video, decode_idx: r.decode_idx, more: false, rows: [syntheticReportRow(42, { severity: "error" })] },
+      }));
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+    hold = true;
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
+    act(() => engine.release({ type: "not_decodable", reason: "start_lost" }));
+    const title = await screen.findByText("Début perdu");
+    const alert = title.closest<HTMLElement>('[role="alert"]');
+    if (alert === null) throw new Error("état sans alerte");
+    const body = (alert.querySelector(".empty-state-body")?.textContent ?? "").replace(/[\u00a0\u202f]/g, " ");
+    expect(body.split("\n").slice(1)).toEqual(["412 octets reçus", "Position : 19 364 o · Paquet n° 103", "Au moins 3 paquets perdus", "PTS inconnu"]);
+    expect(body).toContain("Le premier paquet de cette image manque");
+    // Mêmes actions que pour une image non décodable.
+    expect(within(alert).getByRole("button", { name: "Aller à l’image I suivante" })).toBeInTheDocument();
+    expect(await within(alert).findByRole("button", { name: "Voir dans le rapport" })).toBeInTheDocument();
+  });
+
+  test("a start before the PMT is titled not read, not lost", async () => {
+    covers("LOST.UI.01");
+    const engine = videoEngine(() => "hold");
+    engine.transport.on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: {
+        video: r.video,
+        mode: "all",
+        published: 25,
+        items: [
+          syntheticFrameItem(r.pres_idx ?? 0, {
+            picture: "UNKNOWN",
+            damaged: true,
+            decodable: false,
+            lost: { why: "before_pmt", count: { type: "one" } },
+          }),
+        ],
+      },
+    }));
+    renderVideo(engine, new FakeRenderer());
+    await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(0));
+    act(() => engine.release({ type: "not_decodable", reason: "start_lost" }));
+    expect(await screen.findByText("Début non lu")).toBeInTheDocument();
+    expect(screen.queryByText("Début perdu")).toBeNull();
+  });
+
+  test("a decoded picture of unknown type shows a question mark", async () => {
+    covers("LOST.UI.01");
+    const engine = videoEngine((r) => frameFor(r), {
+      frameData: (d) => {
+        const f = { ...syntheticGridFrameData(d), tiles: null, grids: [] };
+        return { ...f, entry: { ...f.entry, picture: "UNKNOWN" } };
+      },
+    });
+    renderVideo(engine, new FakeRenderer());
+    const badge = await within(await screen.findByTestId("video-info")).findByText("?");
+    expect(badge.getAttribute("data-tip")).toContain("Type d'image inconnu");
+    expect(screen.queryByText("UNKNOWN")).toBeNull();
+  });
+
   test("a failed read of the frame messages is said with retry, never shown as no message", async () => {
     let hold = false;
     let fail = true;

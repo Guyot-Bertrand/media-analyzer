@@ -1,7 +1,7 @@
 //! Épisodes : un défaut qui se répète sur des images voisines ne donne qu'un constat, avec son début,
 //! sa fin, sa pire valeur et son compte.
 
-use crate::{AxisTime, Codec, MsgDef, Severity, TICKS_PER_SECOND};
+use crate::{AxisTime, Codec, LostWhy, MsgDef, Severity, TICKS_PER_SECOND};
 
 /// Épisodes gardés au plus par règle. Au-delà, seul leur nombre est tenu ([`Episodes::totals`]).
 pub const MAX_EPISODES: usize = 1_000;
@@ -313,9 +313,25 @@ causes! {
     /// VBV sans `vbv_delay` (0xFFFF), au début du fichier (pris en route ou non) ou après une perte : son contenu
     /// est inconnu, et ne suffit peut-être pas à l'image.
     UnknownFill => "unknown-fill",
+    /// Le début de l'image est perdu ([`crate::Integrity::StartLost`]).
+    StartLost => "start-lost",
+    /// L'image commence avant le début de la capture.
+    CaptureStart => "capture-start",
+    /// Le début de l'image est avant la PMT qui déclare la vidéo : pas lu, qu'il ait été reçu ou non.
+    BeforePmt => "before-pmt",
 }
 
 impl UnjudgedWhy {
+    /// Cause d'une image au début perdu.
+    #[must_use]
+    pub const fn of_lost(why: LostWhy) -> UnjudgedWhy {
+        match why {
+            LostWhy::CaptureStart => UnjudgedWhy::CaptureStart,
+            LostWhy::BeforePmt => UnjudgedWhy::BeforePmt,
+            LostWhy::SliceStart | LostWhy::PesStart | LostWhy::Nothing => UnjudgedWhy::StartLost,
+        }
+    }
+
     /// La règle est sans objet pour ces images : ce n'est pas une lacune, mais elle n'est pas « conforme »
     /// pour autant.
     #[must_use]
@@ -323,7 +339,7 @@ impl UnjudgedWhy {
         matches!(self, UnjudgedWhy::LowDelay | UnjudgedWhy::TrickMode)
     }
 
-    /// Bord normal d'une capture : avant le premier PCR, le premier point d'accès ou la première mise en
+    /// Bord normal d'une capture : image coupée par son début, images d'avant le premier PCR, le premier point d'accès ou la première mise en
     /// buffer du HRD, après le dernier PCR, ou première et dernière images du flux dans le VBV. Seul, il n'empêche pas
     /// « conforme » si la règle a jugé d'autres images ; il est dit quand même.
     #[must_use]
@@ -335,6 +351,7 @@ impl UnjudgedWhy {
                 | UnjudgedWhy::AfterLastPcr
                 | UnjudgedWhy::BeforeBuffering
                 | UnjudgedWhy::StreamEdge
+                | UnjudgedWhy::CaptureStart
         )
     }
 }
@@ -347,6 +364,29 @@ mod tests {
     fn every_cause_is_listed_at_its_rank() {
         for (n, why) in UnjudgedWhy::ALL.iter().enumerate() {
             assert_eq!(*why as usize, n, "{}", why.code());
+        }
+    }
+
+    /// Seule l'image coupée par le début de la capture est un bord normal ; aucune perte n'est sans objet.
+    #[test]
+    fn only_the_capture_start_is_an_edge() {
+        for why in [
+            LostWhy::SliceStart,
+            LostWhy::PesStart,
+            LostWhy::Nothing,
+            LostWhy::CaptureStart,
+            LostWhy::BeforePmt,
+        ] {
+            let cause = UnjudgedWhy::of_lost(why);
+            let edge = why == LostWhy::CaptureStart;
+            assert_eq!((cause.is_edge(), cause.is_exempt()), (edge, false));
+            let code = match why {
+                LostWhy::CaptureStart => "capture-start",
+                // Pas lu, sans que rien dise une perte.
+                LostWhy::BeforePmt => "before-pmt",
+                _ => "start-lost",
+            };
+            assert_eq!(cause.code(), code);
         }
     }
 

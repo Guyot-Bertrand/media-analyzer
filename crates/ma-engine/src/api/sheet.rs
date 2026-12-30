@@ -291,6 +291,12 @@ pub enum UnjudgedReason {
     Encrypted,
     /// Profil que les règles ne connaissent pas (message `vid-profile-unjudged`).
     ProfileUnjudged,
+    /// Des images de la séquence ont perdu leur début : ni lues, ni jugées.
+    StartLost,
+    /// La première image est coupée par le début de la capture. Bord normal : n'empêche pas « conforme ».
+    CaptureStart,
+    /// Le début de la première image est avant la PMT qui déclare la vidéo : pas lu, qu'il ait été reçu ou non.
+    BeforePmt,
     /// Règle coupée dans les réglages au moment du contrôle.
     Disabled,
     /// Raison que cette version du contrat ne nomme pas.

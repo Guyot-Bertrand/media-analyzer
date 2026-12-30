@@ -210,7 +210,8 @@ describe("sheet of a video", () => {
     // Aller à une image d'une autre séquence change la fiche.
     act(() => store.getState().setCurrent(70));
     await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 3 / 3images 50 – 99 (ordre de décodage)"));
-    expect(t.calls.filter((c) => c.method === "video_sheet").at(-1)?.request).toEqual({ session: 1, video: SHEET_VIDEO, sequence: 2 });
+    // Le numéro s'écrit au rendu, la demande part dans l'effet qui le suit.
+    await waitFor(() => expect(t.calls.filter((c) => c.method === "video_sheet").at(-1)?.request).toEqual({ session: 1, video: SHEET_VIDEO, sequence: 2 }));
     expect(screen.getByRole("button", { name: "Séquence suivante" })).toHaveAttribute("aria-disabled", "true");
   });
 
@@ -785,6 +786,22 @@ describe("final review of the milestone", () => {
     covers("SHEET.VERDICT.01");
     await show(engine(() => ({ ...sheetLostPackets(), errors: 0, warnings: 0 })));
     expect(summary()).toContain("10 règles non jugées (perte dans le flux)");
+  });
+
+  test("the picture cut by the start of the capture is said, and is not a missed check; a lost start is one", async () => {
+    covers("LOST.ANA.01");
+    const of = (why: UnjudgedReason) => (): Sheet => ({ ...sheetHdr10(), errors: 0, warnings: 0, unjudged: [{ rule: null, why, partial: false }] });
+    const view = await show(engine(of("capture_start")));
+    expect(summary()).toContain("1 image non jugée, sans effet sur le verdict : première image, coupée par le début de la capture");
+    expect(summary()).not.toContain("en entier");
+    view.unmount();
+    const lost = await show(engine(of("start_lost")));
+    expect(summary()).toContain("vidéo non jugée en entier (début d'image perdu)");
+    lost.unmount();
+    // Pas lu : jamais dit perdu, ni reçu.
+    await show(engine(of("before_pmt")));
+    expect(summary()).toContain("vidéo non jugée en entier (début d'image avant la PMT)");
+    expect(summary()).not.toContain("perdu");
   });
 
   test("rules turned off by the user are not a missed check", async () => {

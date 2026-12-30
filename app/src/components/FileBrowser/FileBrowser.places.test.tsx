@@ -89,7 +89,7 @@ describe("file browser, places and typing", () => {
     };
     renderWithApp(<FileBrowser initialPath="/big/" onOpen={() => undefined} onClose={() => undefined} />, { host });
     await flush();
-    expect(screen.getByTestId("open-truncated")).toHaveTextContent("Dossier tronqué aux 10 000 premières entrées");
+    expect(screen.getByTestId("open-truncated")).toHaveTextContent("Liste incomplète : dossier de plus de 10 000 entrées, ou lu en partie seulement");
     expect(names()).toEqual(["a.ts"]);
   });
 

@@ -371,6 +371,38 @@ fn missing_segment_keeps_row() {
     m.close();
 }
 
+/// Segments TS : la jonction du segment absent n'ajoute ni image perdue ni message, sa ligne dit déjà ce
+/// qui manque ; absent dès l'ouverture, ou perdu à la lecture.
+#[covers("DASH.SEG.06", "DASH.VAR.02", "SEG.MISSING.01", "LOST.PIC.03")]
+#[test]
+fn missing_ts_segment_adds_no_picture() {
+    let whole = corpus("dash_ts");
+    let m = whole.indexed(0);
+    let (all, uri) = (per_segment(&*m), rows(&*m)[2].uri.clone());
+    m.close();
+    for on_get in [false, true] {
+        let env = corpus("dash_ts");
+        let fault = if on_get {
+            Fault::OnGet(Box::new(Fault::NotFound))
+        } else {
+            Fault::NotFound
+        };
+        let path = uri[uri.find("/v0/").unwrap_or(0)..].to_owned();
+        env.server.fault(&path, fault);
+        let m = env.indexed(0);
+        assert!(missing(&rows(&*m)[2]).is_some(), "{path}");
+        let mut left = all.clone();
+        left[2] = 0;
+        assert_eq!(per_segment(&*m), left, "{on_get}");
+        assert_eq!(frames(&*m) as usize, left.iter().sum::<usize>(), "{on_get}");
+        let msgs = messages(&*m);
+        assert_eq!(count(&msgs, "ott-segment-lost"), 1);
+        let pictures = msgs.iter().filter(|x| x.id.starts_with("ts-picture"));
+        assert_eq!(pictures.count(), 0, "{:?}", ids(&msgs));
+        m.close();
+    }
+}
+
 #[covers("DASH.VAR.01", "SEG.CONT.01")]
 #[test]
 fn tfdt_jump_cites_segment() {

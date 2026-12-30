@@ -6,9 +6,10 @@
 use ma_core::IndicatorState;
 use ma_core::{
     AlignRule, AlignStatus, Alignment as CoreAlignment, AuReadError, AudioCodec, BlockRun, Chroma,
-    Codec, FrameEntry, Interp, Label, Leading, Message, Param, ParamKind, PicInfo, PicStructure,
-    PictureType, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape,
-    TileGrid, TimeKind, Timecode, TrackKind, TrackUnits, Unit, UnitKind,
+    Codec, CountDoubt, FrameEntry, Integrity, Interp, Label, Leading, LostCount, LostWhy, Message,
+    Param, ParamKind, PicInfo, PicStructure, PictureType, PtsOrder, RapKind, Ratio, Scan, SeqInfo,
+    SliceArea, SliceGrid, SliceShape, TileGrid, TimeKind, Timecode, TrackKind, TrackUnits, Unit,
+    UnitKind,
 };
 use ma_decode::{
     ColorMatrix, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, FrameError, NotDecodable,
@@ -25,15 +26,15 @@ use ma_tr101290::{AnalyzeError, TransportFailure};
 
 use crate::api::{
     AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, ArrivalSource,
-    AudioCodecName, BlockRunView, ChromaName, CodecName, ColorMatrixName, DecodeModeName,
-    DecodeNotice, FormatChoice, FrameEntryView, FrameIndex, FrameRef, IndicatorRow,
-    IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef, NetErrorName, NetFailure,
-    NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView,
-    PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName,
-    PtsOrderName, RapName, RatioView, RequestField, RootInfo, RunState, ScanName, SeqInfoView,
-    SeqStats, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName, SummaryRow,
-    TileGridView, TimeKindName, TimecodeView, TrIndicatorCode, TrackKindName, TrackUnitsView,
-    UnitKindName, UnitView, UnsupportedReason,
+    AudioCodecName, BlockRunView, ChromaName, CodecName, ColorMatrixName, CountDoubtName,
+    DecodeModeName, DecodeNotice, FormatChoice, FrameEntryView, FrameIndex, FrameRef, IndicatorRow,
+    IndicatorStateName, InterpView, IoKind, LeadingName, LostCountView, LostPicture, LostWhyName,
+    MsgRef, NetErrorName, NetFailure, NotDecodableReason, NotReadyReason, OccurrenceRef,
+    ParamSetName, ParamValue, PcrInfoRowView, PicInfoView, PicStructureName, PictureKind,
+    PidBpsView, PidRateView, PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField,
+    RootInfo, RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView,
+    SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName, TimecodeView,
+    TrIndicatorCode, TrackKindName, TrackUnitsView, UnitKindName, UnitView, UnsupportedReason,
 };
 use crate::messages;
 
@@ -132,6 +133,7 @@ pub(crate) fn picture(p: PictureType) -> PictureKind {
         PictureType::I => PictureKind::I,
         PictureType::P => PictureKind::P,
         PictureType::B => PictureKind::B,
+        PictureType::Unknown => PictureKind::Unknown,
     }
 }
 
@@ -267,6 +269,10 @@ pub(crate) fn syntax_error(e: &SyntaxError, video: u32, decode_idx: u32) -> ApiE
         SyntaxError::NotCommitted => ApiError::NotReady {
             reason: NotReadyReason::NotCommitted,
         },
+        SyntaxError::StartLost => ApiError::NotDecodable {
+            reason: NotDecodableReason::StartLost,
+            missing: None,
+        },
         SyntaxError::Cancelled => ApiError::Cancelled,
         SyntaxError::Read(e) => au_read_error(e),
         SyntaxError::Store(e) => store_error(e),
@@ -342,11 +348,13 @@ pub(crate) fn interp(i: Interp) -> InterpView {
     }
 }
 
-pub(crate) fn frame_entry(e: FrameEntry) -> FrameEntryView {
+/// `undated` : `e.pts` n'est qu'une clé interne, qui ne sort pas.
+pub(crate) fn frame_entry(e: FrameEntry, undated: bool) -> FrameEntryView {
     FrameEntryView {
         decode_idx: e.decode_idx,
         pres_idx: e.pres_idx,
-        time: e.pts,
+        time: if undated { 0 } else { e.pts },
+        pts_unknown: undated,
         picture: picture(e.picture),
         rap: rap(e.rap),
         leading: leading(e.leading),
@@ -495,6 +503,7 @@ pub(crate) fn seq_stats(video: u32, s: ma_open::SeqStats) -> SeqStats {
         published: s.frames,
         duration: s.duration,
         mean_bps: s.mean_bps,
+        start_lost: s.start_lost,
     }
 }
 
@@ -610,16 +619,51 @@ fn track_units(t: &TrackUnits) -> TrackUnitsView {
     }
 }
 
+pub(crate) fn lost_why(why: LostWhy) -> LostWhyName {
+    match why {
+        LostWhy::SliceStart => LostWhyName::SliceStart,
+        LostWhy::PesStart => LostWhyName::PesStart,
+        LostWhy::Nothing => LostWhyName::Nothing,
+        LostWhy::CaptureStart => LostWhyName::CaptureStart,
+        LostWhy::BeforePmt => LostWhyName::BeforePmt,
+    }
+}
+
+/// Ce qu'on sait d'une image dont le début est perdu ; `None` : il ne l'est pas.
+pub(crate) fn lost_picture(i: Integrity) -> Option<LostPicture> {
+    let Integrity::StartLost(lost) = i else {
+        return None;
+    };
+    Some(LostPicture {
+        why: lost_why(lost.why),
+        count: match lost.count {
+            LostCount::One => LostCountView::One,
+            LostCount::About(pictures) => LostCountView::About { pictures },
+            LostCount::Unknown(doubt) => LostCountView::Unknown {
+                why: match doubt {
+                    CountDoubt::ClockBreak => CountDoubtName::ClockBreak,
+                    CountDoubt::VariableRate => CountDoubtName::VariableRate,
+                    CountDoubt::UnequalDurations => CountDoubtName::UnequalDurations,
+                    CountDoubt::SeveralLosses => CountDoubtName::SeveralLosses,
+                },
+            },
+        },
+        packets_min: lost.packets,
+    })
+}
+
 /// Alignement de l'image `pres_idx` de la piste `video` (le PID de la vidéo n'est pas repris :
-/// la piste du moteur le désigne).
-pub(crate) fn alignment(a: &CoreAlignment, video: u32) -> Alignment {
+/// la piste du moteur le désigne). `undated` : `a.time` n'est qu'une clé interne, qui ne sort pas.
+pub(crate) fn alignment(a: &CoreAlignment, video: u32, undated: bool) -> Alignment {
     Alignment {
         video,
         pres_idx: a.pres_idx,
         order: pts_order(a.order),
-        time: a.time,
-        duration: a.duration,
+        time: if undated { 0 } else { a.time },
+        duration: if undated { 0 } else { a.duration },
+        pts_unknown: undated,
         captions: a.captions,
+        start_lost: a.start_lost.map(lost_why),
         tracks: a.tracks.iter().map(track_units).collect(),
     }
 }
@@ -650,12 +694,13 @@ pub(crate) fn pixel_layout(l: PixelLayout) -> PixelLayoutName {
     }
 }
 
-fn not_decodable(r: NotDecodable) -> NotDecodableReason {
+pub(crate) fn not_decodable(r: NotDecodable) -> NotDecodableReason {
     match r {
         NotDecodable::BeforeFirstRap => NotDecodableReason::BeforeFirstRap,
         NotDecodable::LeadingOfFirstRap => NotDecodableReason::LeadingOfFirstRap,
         NotDecodable::BrokenLink => NotDecodableReason::BrokenLink,
         NotDecodable::OutOfRange => NotDecodableReason::OutOfRange,
+        NotDecodable::StartLost => NotDecodableReason::StartLost,
     }
 }
 
@@ -677,6 +722,7 @@ pub(crate) fn frame_error(e: &FrameError, video: u32) -> ApiError {
         },
         FrameError::NotDecodable { reason, .. } => ApiError::NotDecodable {
             reason: not_decodable(*reason),
+            missing: None,
         },
         FrameError::Decoder(_) => decode(MsgRef::plain(messages::DECODE_FAILED)),
         FrameError::DuplicatePts { .. } | FrameError::DuplicateKey { .. } => {
@@ -995,6 +1041,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lost_picture_keeps_its_reason_and_count() {
+        use ma_core::LostStart;
+        let unknown = |why| LostCountView::Unknown { why };
+        for (count, expected) in [
+            (LostCount::One, LostCountView::One),
+            (
+                LostCount::About(275),
+                LostCountView::About { pictures: 275 },
+            ),
+            (
+                LostCount::Unknown(CountDoubt::ClockBreak),
+                unknown(CountDoubtName::ClockBreak),
+            ),
+            (
+                LostCount::Unknown(CountDoubt::VariableRate),
+                unknown(CountDoubtName::VariableRate),
+            ),
+            (
+                LostCount::Unknown(CountDoubt::UnequalDurations),
+                unknown(CountDoubtName::UnequalDurations),
+            ),
+            (
+                LostCount::Unknown(CountDoubt::SeveralLosses),
+                unknown(CountDoubtName::SeveralLosses),
+            ),
+        ] {
+            let lost = LostStart {
+                why: LostWhy::PesStart,
+                packets: Some(3),
+                count,
+            };
+            assert_eq!(
+                lost_picture(Integrity::StartLost(lost)),
+                Some(LostPicture {
+                    why: LostWhyName::PesStart,
+                    count: expected,
+                    packets_min: Some(3),
+                })
+            );
+        }
+        assert_eq!(lost_picture(Integrity::Whole), None);
+        assert_eq!(lost_picture(Integrity::Damaged), None);
+    }
+
+    #[test]
     fn open_errors_are_typed() {
         let os = |k| OpenError::Io(IoError::Os(std::io::Error::from(k)));
         let cases = [
@@ -1159,6 +1250,7 @@ mod tests {
                 },
                 ApiError::NotDecodable {
                     reason: NotDecodableReason::LeadingOfFirstRap,
+                    missing: None,
                 },
             ),
             (
@@ -1168,6 +1260,7 @@ mod tests {
                 },
                 ApiError::NotDecodable {
                     reason: NotDecodableReason::BrokenLink,
+                    missing: None,
                 },
             ),
             (
@@ -1458,6 +1551,7 @@ mod tests {
             time: 3_600,
             duration: 3_600,
             captions: true,
+            start_lost: Some(LostWhy::PesStart),
             tracks: vec![
                 track(
                     TrackKind::Audio(Some(AudioCodec::Eac3)),
@@ -1474,7 +1568,7 @@ mod tests {
                 track(TrackKind::Data, AlignStatus::Complete),
             ],
         };
-        let v = alignment(&a, 0x100);
+        let v = alignment(&a, 0x100, false);
         assert_eq!(
             (v.video, v.pres_idx, v.order),
             (0x100, 7, PtsOrderName::Presentation)
@@ -1498,6 +1592,7 @@ mod tests {
             v.tracks[2].status,
             AlignStatusName::NearDiscontinuity { unaligned: 3 }
         );
+        assert_eq!(v.start_lost, Some(LostWhyName::PesStart));
         assert_eq!(v.tracks[1].status, AlignStatusName::Partial);
         assert!(v.tracks.iter().all(|t| t.unit == UnitKindName::Section));
         let u = v.tracks[0].units[0];

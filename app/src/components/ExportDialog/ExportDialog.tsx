@@ -7,6 +7,9 @@
 // (`logs.export_format`, `logs.work_dir`, à défaut le dossier du fichier ouvert). L'export est une
 // tâche du moteur : sa progression et son issue viennent de ses événements ; « Annuler » l'arrête
 // (`cancel_job`), et le moteur ne touche alors pas au fichier.
+// Diagnostic (DIAG.EXPORT.01, `export_diagnostic`) : texte seulement, donc sans choix de format ; le
+// dialogue dit ce que le fichier contient, ce qu'il ne contient pas et que rien n'est envoyé. Le nom
+// proposé est fixe, jamais celui du fichier ouvert (`diagnosticName.ts`).
 import type { ExportedView, ExportFormat, JobId, ReportFilter, SessionId } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -22,6 +25,7 @@ import { useAnalyses } from "../../hooks/useAnalyses";
 import { timeText, waitText } from "../TimingView/format";
 import { useTimingView } from "../TimingView/useTiming";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { localFolder, proposeDiagnostic, type DiagnosticName } from "./diagnosticName";
 import "./ExportDialog.css";
 
 const EXTENSION: Record<ExportFormat, string> = { csv: "csv", text: "txt" };
@@ -46,11 +50,13 @@ export function withExtension(path: string, format: ExportFormat): string {
 /**
  * Ce que le dialogue exporte : le rapport sous un filtre (avec le nombre de messages), ou le contenu
  * d'une vue, figé au choix de l'export. `presIdx` : rang de présentation de l'image d'une vue
- * d'image (`syntax_tree`, `frame_data`), nommé dans le dialogue.
+ * d'image (`syntax_tree`, `frame_data`), nommé dans le dialogue. Diagnostic : `presIdx` de la vidéo
+ * `video` est l'image choisie, figée à l'ouverture du dialogue ; sans elle, le début du fichier.
  */
 export type ExportSource =
   | { kind: "report"; filter: ReportFilter; count: number }
   | { kind: "view"; view: ExportedView; presIdx?: number }
+  | { kind: "diagnostic"; presIdx?: number; video?: number }
   | FrameWait;
 
 /**
@@ -73,6 +79,32 @@ const VIEW_NAME_IDS: Record<ExportedView["type"], string> = {
   bitrates: "export-dlg-name-bitrates",
   timing: "export-dlg-name-timing",
 };
+
+const TITLE_IDS: Record<ExportSource["kind"], string> = {
+  report: "export-dlg-title",
+  view: "export-dlg-view-title",
+  frame: "export-dlg-view-title",
+  diagnostic: "export-dlg-diag-title",
+};
+
+const DONE_IDS: Record<ExportSource["kind"], string> = {
+  report: "export-dlg-done",
+  view: "export-dlg-view-done",
+  frame: "export-dlg-view-done",
+  diagnostic: "export-dlg-diag-done",
+};
+
+/** Textes d'un diagnostic selon ce que le moteur peut décrire de la source. */
+const DIAG_IDS = {
+  ts: { frame: "export-dlg-diag-frame-ts", start: "export-dlg-diag-start-ts", content: "export-dlg-diag-content-ts" },
+  index: { frame: "export-dlg-diag-frame-index", start: "export-dlg-diag-start-index", content: "export-dlg-diag-content-index" },
+  unopened: { frame: "export-dlg-diag-unopened", start: "export-dlg-diag-unopened", content: "export-dlg-diag-content-unopened" },
+} as const;
+
+const NAME_NOTES = {
+  home: { led: "info", id: "export-dlg-diag-name-home" },
+  unchecked: { led: "warn", id: "export-dlg-diag-name-unchecked" },
+} as const;
 
 type Phase =
   | { kind: "idle" }
@@ -121,6 +153,7 @@ export function ExportDialog({
   session,
   source,
   running = false,
+  folder = null,
   onClose,
 }: {
   session: SessionId;
@@ -131,6 +164,8 @@ export function ExportDialog({
    * d'une vue remplie par l'analyse du transport (Transport, Débits), que ce qui est déjà mesuré.
    */
   running?: boolean;
+  /** Diagnostic : dossier du fichier ouvert, même en échec (`null` : inconnu, ou une URL). */
+  folder?: string | null;
   onClose: () => void;
 }): JSX.Element {
   useModal();
@@ -151,12 +186,23 @@ export function ExportDialog({
   const empty = count === 0;
   // Vue d'image sans rang de décodage (en lecture ou illisible) : rien à lancer.
   const frameWait = source.kind === "frame" ? source : null;
-  const blocked = empty || frameWait !== null;
   const file = useApp((s) => s.session?.file ?? null);
   const currentSession = useApp((s) => s.sessionId);
   const current = currentSession === session;
   const [format, setFormat] = useState<ExportFormat>(() => logs?.export_format ?? "csv");
+  const diagnostic = source.kind === "diagnostic";
+  /** Dossier du diagnostic : celui des réglages, à défaut celui du fichier ouvert (figé à l'ouverture). */
+  const [diagFolder] = useState(() => {
+    const work = logs?.work_dir?.trim() ?? "";
+    return work === "" ? folder : localFolder(`${work.replace(/\/+$/, "")}/`) ?? folder;
+  });
+  /** Diagnostic : le premier nom libre se cherche encore (rien n'est lancé sans lui, ou sans saisie). */
+  const [naming, setNaming] = useState(diagnostic);
+  const typed = useRef(false);
+  const [proposed, setProposed] = useState<DiagnosticName | null>(null);
+  const blocked = empty || frameWait !== null || naming;
   const [path, setPath] = useState(() => {
+    if (diagnostic) return `${diagFolder ?? "/"}diagnostic.txt`;
     const work = logs?.work_dir?.trim() ?? "";
     const dir = work !== "" ? `${work.replace(/\/+$/, "")}/` : file === null ? "/" : dirOf(file.path);
     const stem = file === null ? "media" : stemOf(file.name);
@@ -168,6 +214,11 @@ export function ExportDialog({
   const completion = useRef(0);
   /** Annulation demandée pendant le lancement : la tâche est annulée dès que le moteur la nomme. */
   const cancelAsked = useRef(false);
+  const lastJob = useRef<JobId | null>(null);
+  /** Annulation demandée : le dialogue peut se fermer, même si la tâche tarde à s'arrêter (partage muet). */
+  const [cancelling, setCancelling] = useState(false);
+  /** Annulation refusée ou restée sans réponse : elle peut être redemandée. */
+  const [cancelFailure, setCancelFailure] = useState<Failure | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [invalid, setInvalid] = useState<string | null>(null);
   // Sélecteur sans état local (revue finale V-I1) : un sélecteur qui lirait `phase` pourrait manquer
@@ -182,6 +233,22 @@ export function ExportDialog({
     startButton.current?.focus();
     return () => restoreFocus(before);
   }, []);
+
+  useEffect(() => {
+    if (!diagnostic) return;
+    let gone = false;
+    void proposeDiagnostic(host, diagFolder).then((free) => {
+      if (gone) return;
+      if (!typed.current) {
+        setPath(free.path);
+        setProposed(free);
+      }
+      setNaming(false);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [diagnostic, host, diagFolder]);
 
   const complete = (prefix: string): void => {
     const asked = ++completion.current;
@@ -240,6 +307,16 @@ export function ExportDialog({
     if (idleElsewhere) onClose();
   }, [idleElsewhere, onClose]);
 
+  /** Annule la tâche `job` ; un refus rend « Annuler » et se dit. */
+  const cancelJob = (job: JobId): void => {
+    client.call("cancel_job", { session, job }).catch((e: unknown) => {
+      // Tâche finie entre-temps, et une autre lancée : ce refus n'est pas le sien.
+      if (lastJob.current !== job) return;
+      setCancelling(false);
+      setCancelFailure(asFailure(e));
+    });
+  };
+
   const start = (): void => {
     // Rien à exporter (ou rang de l'image pas encore lu) : ce refus prime sur un chemin invalide.
     if (blocked) return;
@@ -254,37 +331,73 @@ export function ExportDialog({
     }
     setInvalid(null);
     cancelAsked.current = false;
+    lastJob.current = null;
+    setCancelling(false);
+    setCancelFailure(null);
     setPhase({ kind: "starting" });
     if (source.kind === "frame") return;
     const asked =
       source.kind === "report"
         ? client.answer("export_report", { session, export: { path: p, format, filter: source.filter, lang } })
-        : client.answer("export_view", { session, export: { path: p, format, view: source.view, lang } });
+        : source.kind === "view"
+          ? client.answer("export_view", { session, export: { path: p, format, view: source.view, lang } })
+          : client.answer("export_diagnostic", {
+              session,
+              export: {
+                path: p,
+                ...(source.video === undefined || source.presIdx === undefined ? {} : { picture: { video: source.video, pres_idx: source.presIdx } }),
+                lang,
+              },
+            });
     asked.then(
       ({ job: j }) => {
+        lastJob.current = j;
         setPhase({ kind: "running", job: j, path: p });
         // Annulé pendant le lancement : la tâche est annulée dès qu'elle est connue (hors de la
         // mise à jour d'état, qui peut être rejouée).
-        if (cancelAsked.current) client.call("cancel_job", { session, job: j }).catch(() => undefined);
+        if (cancelAsked.current) cancelJob(j);
       },
       (e: unknown) => setPhase({ kind: "refused", error: asFailure(e) }),
     );
   };
   const cancel = (): void => {
+    setCancelling(true);
+    setCancelFailure(null);
     if (phase.kind === "starting") cancelAsked.current = true;
     if (phase.kind !== "running") return;
-    client.call("cancel_job", { session, job: phase.job }).catch(() => undefined);
+    cancelJob(phase.job);
   };
 
-  /** Échap : annule l'export en cours, sinon ferme ; la tabulation reste dans le dialogue. */
+  const stopping = busy && cancelling;
+  /** Raison d'une annulation qui n'est pas passée, tant que l'export dure. */
+  const notCancelled = busy ? cancelFailure : null;
+  // « Exporter » se désactive au lancement, « Annuler » disparaît une fois actionné ou l'export fini :
+  // le focus perdu va au dialogue (à aucun bouton, une 2e Entrée annulerait), sinon Échap n'annulerait
+  // et ne fermerait plus rien, et Tab sortirait du dialogue.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active === null || active === document.body || active.matches(":disabled")) dialog.current?.focus();
+  }, [busy, stopping]);
+
+  /** Échap : annule l'export en cours, sinon (ou annulation déjà demandée, même en vain) ferme ; la tabulation reste dans le dialogue. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (busy) cancel();
+      if (busy && !stopping && notCancelled === null) cancel();
       else onClose();
       return;
     }
     trapTab(e, dialog.current);
+  };
+
+  // Ce que le moteur peut décrire : les paquets d'un TS seulement ; ni piste ni index sans source ouverte.
+  const root = current ? (file?.root.type ?? null) : null;
+  const diagIds = DIAG_IDS[root === null ? "unopened" : root === "transport_stream" ? "ts" : "index"];
+  /** Portée d'un diagnostic, selon l'image choisie (`undefined` : aucune) et la source. */
+  const diagnosticScope = (pres: number | undefined): string => {
+    if (pres !== undefined) return t(diagIds.frame, { pres: formatInt(pres, lang) });
+    // Autre source (manifeste seul) : rien ne dit qu'elle a des images.
+    return t(root === "other" ? "export-dlg-diag-none" : diagIds.start);
   };
 
   /** Ce que la vue exporte, dit dans le dialogue (l'image d'une vue d'image par ses deux rangs). */
@@ -320,8 +433,10 @@ export function ExportDialog({
   const percent = job?.progress === null || job?.progress === undefined ? null : Math.round(job.progress * 100);
   let message: string | null = null;
   if (state === "done" && phase.kind === "running") {
-    message = t(source.kind === "report" ? "export-dlg-done" : "export-dlg-view-done", { path: phase.path });
+    message = t(DONE_IDS[source.kind], { path: phase.path });
   }
+  else if (stopping) message = t("export-dlg-cancelling");
+  else if (notCancelled !== null) message = t("export-dlg-cancel-failed", { reason: failureText(notCancelled).message });
   else if (state === "cancelled") message = t("export-dlg-cancelled");
   else if (frameProblem !== null && phase.kind === "idle") {
     const pres = formatInt(frameWait?.presIdx ?? 0, lang);
@@ -339,18 +454,21 @@ export function ExportDialog({
         aria-modal="true"
         aria-labelledby={`${id}-title`}
         className="export-dialog"
+        tabIndex={-1}
         data-testid="export-dialog"
         data-state={state}
         onKeyDown={onKeyDown}
       >
         <span id={`${id}-title`} className="export-title">
-          {t(source.kind === "report" ? "export-dlg-title" : "export-dlg-view-title")}
+          {t(TITLE_IDS[source.kind])}
         </span>
         <span className="export-scope" data-testid="export-scope">
           {frameWait !== null
             ? t(frameWait.type === "syntax_tree" ? "export-dlg-view-syntax-wait" : "export-dlg-view-frame-wait", {
                 pres: formatInt(frameWait.presIdx, lang),
               })
+            : source.kind === "diagnostic"
+            ? diagnosticScope(source.presIdx)
             : count === null
             ? viewScope(source.kind === "view" ? source : null)
             : count === 0
@@ -364,6 +482,13 @@ export function ExportDialog({
           </span>
         )}
         {source.kind === "view" && source.view.type === "timing" && format === "csv" && <TimingNote session={session} video={source.view.video} />}
+        {diagnostic && (
+          <ul className="export-diagnostic" data-testid="export-diagnostic">
+            <li>{t(diagIds.content)}</li>
+            <li>{t("export-dlg-diag-absent")}</li>
+            <li>{t("export-dlg-diag-sent")}</li>
+          </ul>
+        )}
         <label className="export-label" htmlFor={`${id}-path`}>
           {t("export-dlg-path")}
         </label>
@@ -380,6 +505,8 @@ export function ExportDialog({
             onChange={(e) => {
               const v = e.currentTarget.value;
               setPath(v);
+              typed.current = true;
+              setNaming(false);
               setInvalid(null);
               complete(v);
             }}
@@ -391,6 +518,12 @@ export function ExportDialog({
             }}
           />
         </Tooltip>
+        {proposed !== null && proposed.note !== null && path === proposed.path && (
+          <span className="export-partial" role="status" data-testid="export-name-note">
+            <Led state={NAME_NOTES[proposed.note].led} size={12} label={t(LED_LABEL_IDS[NAME_NOTES[proposed.note].led])} />
+            {t(NAME_NOTES[proposed.note].id)}
+          </span>
+        )}
         <datalist id={`${id}-paths`}>
           {suggestions.map((s) => (
             <option key={s} value={s} />
@@ -401,27 +534,29 @@ export function ExportDialog({
             {invalid}
           </span>
         )}
-        <div role="radiogroup" aria-label={t("export-dlg-format")} className="export-formats">
-          {(["csv", "text"] as const).map((f) => (
-            <label key={f} className="export-format">
-              <Tooltip content={t(`export-dlg-format-${f}-tip`)}>
-                <input
-                  type="radio"
-                  name={`${id}-format`}
-                  value={f}
-                  data-testid={`export-format-${f}`}
-                  checked={format === f}
-                  disabled={busy}
-                  onChange={() => {
-                    setFormat(f);
-                    setPath((p) => withExtension(p, f));
-                  }}
-                />
-              </Tooltip>
-              {t(`export-dlg-format-${f}`)}
-            </label>
-          ))}
-        </div>
+        {!diagnostic && (
+          <div role="radiogroup" aria-label={t("export-dlg-format")} className="export-formats">
+            {(["csv", "text"] as const).map((f) => (
+              <label key={f} className="export-format">
+                <Tooltip content={t(`export-dlg-format-${f}-tip`)}>
+                  <input
+                    type="radio"
+                    name={`${id}-format`}
+                    value={f}
+                    data-testid={`export-format-${f}`}
+                    checked={format === f}
+                    disabled={busy}
+                    onChange={() => {
+                      setFormat(f);
+                      setPath((p) => withExtension(p, f));
+                    }}
+                  />
+                </Tooltip>
+                {t(`export-dlg-format-${f}`)}
+              </label>
+            ))}
+          </div>
+        )}
         {state === "running" && (
           <div className="export-progress" data-testid="export-progress">
             <progress max={1} value={job?.progress ?? undefined} aria-label={t("export-dlg-running")} />
@@ -429,20 +564,22 @@ export function ExportDialog({
           </div>
         )}
         {message !== null && (
-          <div className="export-message" role={state === "failed" ? "alert" : "status"} data-testid="export-message">
+          <div className="export-message" role={state === "failed" || notCancelled !== null ? "alert" : "status"} data-testid="export-message">
             {failure !== null && <Led state={failureLed(failure)} size={14} label={t(LED_LABEL_IDS[failureLed(failure)])} />}
+            {notCancelled !== null && <Led state={failureLed(notCancelled)} size={14} label={t(LED_LABEL_IDS[failureLed(notCancelled)])} />}
             {state === "done" && <Led state="ok" size={14} label={t(LED_LABEL_IDS.ok)} />}
             <span>{message}</span>
           </div>
         )}
         <div className="export-actions">
-          {busy ? (
+          {busy && !stopping && (
             <Tooltip content={t("export-dlg-cancel-tip")}>
               <button type="button" className="button button-secondary" data-testid="export-cancel" onClick={cancel}>
                 {t("action-cancel")}
               </button>
             </Tooltip>
-          ) : (
+          )}
+          {(!busy || stopping || notCancelled !== null) && (
             <Tooltip content={t("export-dlg-close-tip")}>
               <button type="button" className="button button-secondary" data-testid="export-close" onClick={onClose}>
                 {t("action-close")}
@@ -450,7 +587,7 @@ export function ExportDialog({
             </Tooltip>
           )}
           <Tooltip
-            content={t(empty ? "export-dlg-nothing" : frameWait !== null ? "export-dlg-frame-wait-tip" : "export-dlg-start-tip")}
+            content={t(empty ? "export-dlg-nothing" : frameWait !== null ? "export-dlg-frame-wait-tip" : naming ? "export-dlg-diag-naming-tip" : "export-dlg-start-tip")}
           >
             <button
               ref={startButton}

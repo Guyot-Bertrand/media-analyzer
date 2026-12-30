@@ -43,6 +43,7 @@ import {
 import { EmptyState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { messageToReveal, revealInReport } from "../ReportTable/reveal";
+import { isLost, lostDetail, lostLabel, typeLetter } from "../ThumbnailBar/lost";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { locate, useGridLayouts } from "./grid";
 import "./VideoView.css";
@@ -551,10 +552,13 @@ export function VideoView({
   } else if (drawFailed) {
     state = <EmptyState led="err" title={t("video-draw-failed")} live="alert" />;
   } else if (undecodable && failure !== null && presIdx !== null) {
-    const { message } = failureText(failure.error);
+    // Début perdu : le libellé et le détail de sa vignette, dès que l'image est lue.
+    const lost = badItem !== null && isLost(badItem) ? badItem : null;
+    const title = lost === null ? t("video-bad-title", { n: n(presIdx) }) : lostLabel(t, lost.lost);
+    const body = lost === null ? failureText(failure.error).message : lostDetail(t, lost).join("\n");
     const canGo = nextTarget?.type === "frame";
     state = (
-      <EmptyState led="warn" title={t("video-bad-title", { n: n(presIdx) })} body={message} live="alert">
+      <EmptyState led="warn" title={title} body={body} live="alert">
         <Tooltip content={t(canGo || nextTarget === null ? "video-bad-next-tip" : "video-bad-next-none-tip")}>
           <button
             type="button"
@@ -755,9 +759,9 @@ export function VideoView({
           {state === null && desc !== null && (
             <div className="video-info mono" data-testid="video-info" data-dec={desc.decode_idx} data-pres={desc.pres_idx}>
               {frameData !== null && (
-                <Tooltip content={t("video-type-tip")}>
+                <Tooltip content={t(frameData.entry.picture === "UNKNOWN" ? "type-unknown-tip" : "video-type-tip")}>
                   <span className={`video-type video-type-${frameData.entry.picture.toLowerCase()}`} tabIndex={0} translate="no">
-                    {frameData.entry.picture}
+                    {typeLetter(frameData.entry.picture)}
                   </span>
                 </Tooltip>
               )}

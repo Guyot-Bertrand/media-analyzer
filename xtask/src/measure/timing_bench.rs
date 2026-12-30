@@ -1,10 +1,11 @@
-//! Banc de PERF.TIMING.01 (M8f, Tâche 17). Passe des buffers et TR 101 290 du TS long : banc du moteur
-//! ([`run`]) ; redessin d'une fenêtre : banc de la fenêtre (`mpts_long:timing-window`). L'indexation se compare
-//! à celle d'avant M8f (commit 4ccc8386) : [`REFERENCE`] donne le chemin de son `index_bench` ; sans lui, le critère
-//! manque, et l'exigence n'est pas tenue. Pour le construire :
+//! Banc de PERF.TIMING.01 (M8f, Tâche 17) et de PERF.LOST.01 (M8f-bis, Tâche 12). Passe des buffers et TR 101 290
+//! du TS long : banc du moteur ([`run`]) ; redessin d'une fenêtre : banc de la fenêtre (`mpts_long:timing-window`).
+//! L'indexation se compare à celle d'une version de référence : [`REFERENCE`] donne le chemin de son `index_bench` ;
+//! sans lui, le critère manque, et l'exigence n'est pas tenue. C'est la version d'avant l'étape mesurée : 7b1e0ce9
+//! pour M8f-bis, 4ccc8386 pour M8f. Pour la construire :
 //!
 //! ```text
-//! git worktree add --detach <dossier> 4ccc8386
+//! git worktree add --detach <dossier> 7b1e0ce9
 //! (cd <dossier> && cargo build --release -p ma-ts --example index_bench --target-dir <cible>)
 //! MA_MEASURE_INDEX_REF=<cible>/release/examples/index_bench cargo xtask measure
 //! ```
@@ -16,12 +17,26 @@ const PASSES: &str = "engine:timing:mpts_long";
 const INDEX: &str = "engine:index:mpts_long";
 /// Tours alternés de l'indexation : l'écart cherché est de 2 %.
 const INDEX_ROUNDS: usize = 14;
-/// `index_bench` d'avant M8f.
+/// `index_bench` de la version de référence.
 const REFERENCE: &str = "MA_MEASURE_INDEX_REF";
 const WINDOW: &str = "mpts_long:timing-window";
 
 /// Critères de `req` lus dans le banc du moteur (vide : aucun).
 pub(super) fn engine_values(req: &str) -> Vec<Value> {
+    let index = || {
+        Value::new(
+            INDEX,
+            "ratio",
+            "mpts_long : indexation, durée contre celle de la version de référence",
+            "",
+            Some(1.02),
+        )
+        .count("runs", INDEX_ROUNDS as u64)
+        .engine()
+    };
+    if req == "PERF.LOST.01" {
+        return vec![index()];
+    }
     if req != "PERF.TIMING.01" {
         return Vec::new();
     }
@@ -31,15 +46,7 @@ pub(super) fn engine_values(req: &str) -> Vec<Value> {
         Value::new(PASSES, "ratio", name, "", Some(2.0))
             .count("runs", ENGINE_RUNS as u64)
             .engine(),
-        Value::new(
-            INDEX,
-            "ratio",
-            "mpts_long : indexation, durée contre celle d'avant M8f",
-            "",
-            Some(1.02),
-        )
-        .count("runs", INDEX_ROUNDS as u64)
-        .engine(),
+        index(),
     ]
 }
 
@@ -48,7 +55,7 @@ pub(super) fn values(req: &str) -> Vec<Value> {
     /// Tout le fichier était analysé : rien d'autre ne tourne, et les graphes sont complets.
     const DONE: &[Gate] = &[Gate::AtLeast("complete", 1.0)];
     let mut out = engine_values(req);
-    if !out.is_empty() {
+    if req == "PERF.TIMING.01" {
         out.extend([
             Value::new(
                 WINDOW,
@@ -109,7 +116,7 @@ fn index_rounds(
 ) -> anyhow::Result<Option<serde_json::Value>> {
     let Some(reference) = std::env::var_os(REFERENCE).map(std::path::PathBuf::from) else {
         println!(
-            "{REFERENCE} absent : indexation non comparée, critère de PERF.TIMING.01 manquant"
+            "{REFERENCE} absent : indexation non comparée, critère de PERF.TIMING.01 et de PERF.LOST.01 manquant"
         );
         return Ok(None);
     };
@@ -222,6 +229,10 @@ mod tests {
             let joined = join_series(None, Some(all)).unwrap();
             let r = window_results(Some(&joined), None, "PERF.TIMING.01").swap_remove(1);
             assert_eq!(r.threshold, Some(1.02));
+            // Seul critère de PERF.LOST.01.
+            let lost = window_results(Some(&joined), None, "PERF.LOST.01");
+            let lost: Vec<_> = lost.iter().map(|l| (l.value, l.verdict)).collect();
+            assert_eq!(lost, [(r.value, r.verdict)]);
             (r.value, r.verdict)
         };
         let none = serde_json::json!({ "series": [] });

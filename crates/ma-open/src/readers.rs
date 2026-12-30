@@ -575,7 +575,7 @@ impl MediaFile for TsMedia {
             entry,
             offset: au.pes_packet,
             packet: Some(au.packet_index.saturating_sub(behind)),
-            pts: Some(au.pts_raw),
+            pts: (au.pts_source != ma_core::StampSource::Unknown).then_some(au.pts_raw),
             dts: au.dts,
             pts_estimated: au.pts_estimated,
             size: au.size,
@@ -583,6 +583,11 @@ impl MediaFile for TsMedia {
             params: au.params,
             fields: au.fields,
             captions: au.captions,
+            integrity: au.integrity,
+            pts_source: au.pts_source,
+            dts_estimated: au.dts_estimated,
+            reference: au.reference,
+            depends_on: au.depends_on,
         }))
     }
 
@@ -851,6 +856,7 @@ impl MediaFile for EsMedia {
             time: entry.pts,
             duration: ES_PTS_STEP,
             captions: au.captions,
+            start_lost: None,
             tracks: Vec::new(),
         })
     }
@@ -894,6 +900,11 @@ impl MediaFile for EsMedia {
             params: au.params,
             fields: au.fields,
             captions: au.captions,
+            integrity: ma_core::Integrity::Whole,
+            pts_source: ma_core::StampSource::Read,
+            dts_estimated: None,
+            reference: false,
+            depends_on: None,
         }))
     }
 

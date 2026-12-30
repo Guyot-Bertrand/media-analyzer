@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ma_core::{AxisTime, PictureType, STAMP_TOLERANCE, StampFlags};
+use ma_core::{AxisTime, PictureType, STAMP_TOLERANCE, StampFlags, StampSource};
 use ma_store::{
     CurveBatch, CurveBuilder, CurveId, CurveInfoRow, CurveSegmentRow, CurveStats, RuleResultRow,
     RuleUnjudgedRow, RunId, RunReporter, Store, TimingInfoRow,
@@ -127,7 +127,7 @@ pub(crate) struct Step {
 /// Premier point d'accès, et ce que valent les images d'avant.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Access {
-    /// 0 sans aucun point d'accès.
+    /// Sans aucun point d'accès : la première image dont le début est reçu.
     pub idx: u32,
     pub none: bool,
     pub before: UnjudgedWhy,
@@ -198,7 +198,15 @@ impl<'a> Cutter<'a> {
             && self
                 .prev
                 .is_some_and(|prev| self.dropped(prev.offset, p.offset));
-        let cut = if p.damaged {
+        let cut = if let Some(why) = p.start_lost {
+            if why == UnjudgedWhy::CaptureStart && !self.access.none {
+                // Rien ne manque entre elle et la suivante. Sans point d'accès, sa vraie place peut être
+                // parmi celles qui se jugent : elle est en tête faute de PTS, et y laisse un trou.
+                Cut::Clean(why)
+            } else {
+                Cut::Hole(why)
+            }
+        } else if p.damaged {
             Cut::Hole(UnjudgedWhy::Damaged)
         } else if lost || crossed.iter().any(|s| s.cause == BreakCause::Loss) {
             Cut::Hole(UnjudgedWhy::Loss)
@@ -219,6 +227,8 @@ impl<'a> Cutter<'a> {
             || self.segs.untracked.is_some_and(|o| p.offset >= o);
         let unjudged = if capped {
             Some(UnjudgedWhy::TooManySegments)
+        } else if p.start_lost.is_some() {
+            p.start_lost
         } else if p.damaged {
             Some(UnjudgedWhy::Damaged)
         } else if lost {
@@ -306,7 +316,7 @@ impl Ground {
         };
         let first = pictures.first_access(stopped)?;
         let mut access = Access {
-            idx: first.unwrap_or(0),
+            idx: first.unwrap_or_else(|| pictures.first_received()),
             none: first.is_none() && pictures.count() > 0,
             before: UnjudgedWhy::BeforeAccess,
         };
@@ -403,10 +413,14 @@ impl Ground {
     }
 
     pub(crate) fn axis(&self) -> Axis<'_> {
-        let main = self.references.main;
-        let picture = main.map_or(PICTURE, |(rate, _)| to_ticks(2, field(rate)).max(1));
+        let picture = picture_ticks(self.references.main.map(|m| m.0));
         Axis::new(picture, &self.references)
     }
+}
+
+/// Place d'une image sans instant de décodage sur l'axe, à la cadence de référence `rate` de la vidéo.
+pub(super) fn picture_ticks(rate: Option<Rational>) -> i64 {
+    rate.map_or(PICTURE, |rate| to_ticks(2, field(rate)).max(1))
 }
 
 fn pcrs<'a>(
@@ -492,6 +506,8 @@ impl Surveyor<'_> {
         let mut order = Order::new();
         let mut placed = Vec::new();
         let (mut prev, mut last_dts) = (None::<Pic>, None::<i64>);
+        // Les PTS du début du tronçon sont encore ceux d'une image au début perdu.
+        let mut unset = false;
         for range in blocks(self.pictures.count()) {
             (self.stopped)()?;
             let pics = reader.read(range)?;
@@ -516,13 +532,20 @@ impl Surveyor<'_> {
                 }
                 if step.entered && out.starts.len() < 2 * MAX_SEGMENTS {
                     out.starts.push((p.place, p.pts, p.period, p.common));
-                } else if let Some(start) = out.starts.last_mut() {
+                    unset = p.start_lost.is_some();
+                } else if let Some(start) = out.starts.last_mut().filter(|_| p.start_lost.is_none())
+                {
+                    if std::mem::take(&mut unset) {
+                        (start.1, start.3) = (p.pts, p.common);
+                    }
                     start.3 = start.3.min(p.common);
                 }
-                if p.stamps.is_some() && p.dts.is_some() {
-                    last_dts = p.dts;
+                if p.stamps.is_some()
+                    && let Some(dts) = p.sure_dts()
+                {
+                    last_dts = Some(dts);
                     if out.dts_at_pcr.is_none() && first_pcr.is_some_and(|f| p.place >= f) {
-                        out.dts_at_pcr = p.dts;
+                        out.dts_at_pcr = Some(dts);
                     }
                 }
                 out.shown_as[usize::from(p.as_fields)] |= p.shown > 0;
@@ -765,7 +788,7 @@ fn break_between(prev: &Pic, p: &Pic, last_dts: Option<i64>) -> Option<BreakCaus
     if p.stamps.is_some() {
         // Un DTS qui recule un peu reste un défaut du tronçon.
         let jump = p
-            .dts
+            .sure_dts()
             .zip(last_dts)
             .is_some_and(|(a, b)| a.abs_diff(b) > MAX_JUMP.unsigned_abs());
         return (p.reset || jump).then_some(BreakCause::PtsDiscontinuity);
@@ -859,7 +882,7 @@ impl Clock {
         }
         let floor = self.last.filter(|_| !new).unwrap_or(next);
         // Sans instant de décodage, une image suit la précédente.
-        let at = p.dts.map_or(next, |dts| {
+        let at = p.sure_dts().map_or(next, |dts| {
             let dts = to_ticks(dts, p.time_base);
             let (axis, from) = *self.origin.get_or_insert((next, dts));
             axis.saturating_add(dts.saturating_sub(from)).max(floor)
@@ -956,6 +979,9 @@ pub(crate) struct Dates<'a> {
 impl Dates<'_> {
     /// Marge à montrer, et ce qu'on peut en juger.
     pub(crate) fn margin(&mut self, p: &Pic, seg: usize) -> (Option<i64>, Reading) {
+        if let Some(why) = p.start_lost.filter(|_| self.map.is_some()) {
+            return (None, Reading::Unjudged(why));
+        }
         let (Some(map), Some(End { packet, first_byte })) = (&mut self.map, p.end) else {
             return (None, Reading::NotApplicable);
         };
@@ -1014,7 +1040,9 @@ impl Dates<'_> {
             }
             _ => None,
         };
-        let at = at.filter(|at| at.2 == Certainty::Exact);
+        // Sans PTS lu, une image au début perdu n'a pas d'instant où ramener son arrivée.
+        let dated = p.start_lost.is_none() || p.pts_source == StampSource::Read;
+        let at = at.filter(|at| at.2 == Certainty::Exact && dated);
         let value = value.filter(|_| at.is_some());
         let arrival = at.map(|at| {
             let late = value.unwrap_or_else(|| margin(at.1, p.dts.unwrap_or(p.pts)));

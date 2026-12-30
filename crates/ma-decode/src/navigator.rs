@@ -216,6 +216,10 @@ enum DrainEnd {
 ///   n'oublie que son propre PTS. Un PTS envoyé qui ne dépasse pas le plus grand déjà envoyé dans
 ///   la session (`max_sent` : PTS déjà en attente ou déjà sorti, ou contrat violé) est ambigu.
 ///   L'attente est bornée par [`DECODE_IN_FLIGHT`].
+///
+/// Après une image au début perdu (`unordered`), la présentation suit les règles du décodage : une
+/// image est attribuée si elle est en attente, et une sortie n'oublie que son propre PTS. Les PTS y
+/// restent uniques (R20) : seul un PTS déjà en attente est ambigu.
 #[derive(Debug, Clone)]
 struct Session {
     order: PtsOrder,
@@ -223,6 +227,8 @@ struct Session {
     start: u32,
     /// Prochaine AU à envoyer.
     next: u32,
+    /// Dernière AU envoyée ; `start` avant le premier envoi.
+    last_sent: u32,
     eof_sent: bool,
     /// Fin du décodage de la session : plus aucune image ne sortira.
     drained: Option<DrainEnd>,
@@ -237,6 +243,16 @@ struct Session {
     /// Une AU corrompue a été envoyée au décodeur matériel, sans image sortie ni RAP envoyé
     /// depuis : une erreur `Gpu` d'envoi est alors une AU corrompue (R18).
     after_corrupt: bool,
+    /// Une image au début perdu a été sautée : RAP à envoyer avant que plus aucune image ne puisse en
+    /// dépendre (deux : le suivant a des images de tête). D'ici là, une erreur `Gpu` d'envoi peut être
+    /// celle d'une référence absente, même après des images sorties ([`Session::may_miss`]).
+    missing: u8,
+    /// Dernier RAP envoyé.
+    access: Option<FrameEntry>,
+    /// Une image au début perdu a été sautée dans la session : l'ordre de sortie n'est plus sûr. Un
+    /// décodeur MPEG-2 garde une image de référence jusqu'à la suivante ; si celle-ci est perdue, il
+    /// la rend après les B présentées après elle.
+    unordered: bool,
     /// `pts` des AU envoyées dont l'image n'est pas encore sortie (au-delà de `last_out` en ordre
     /// de présentation).
     in_flight: BTreeSet<i64>,
@@ -254,6 +270,7 @@ impl Session {
             order,
             start,
             next: start,
+            last_sent: start,
             eof_sent: false,
             drained: None,
             last_out: None,
@@ -261,9 +278,30 @@ impl Session {
             max_sent: None,
             corrupt: HashMap::new(),
             after_corrupt: false,
+            missing: 0,
+            access: None,
+            unordered: false,
             in_flight: BTreeSet::new(),
             ambiguous: BTreeSet::new(),
             colors: HashMap::new(),
+        }
+    }
+
+    /// L'image `e` peut manquer d'une référence perdue : aucun RAP n'est envoyé depuis la perte, ou `e`
+    /// est une image de tête ou de la fenêtre de reprise du premier qui la suit.
+    fn may_miss(&self, e: &FrameEntry) -> bool {
+        if e.is_start() {
+            return false;
+        }
+        match (self.missing, &self.access) {
+            (0, _) => false,
+            (1, Some(rap)) => {
+                // Aucune perte depuis ce RAP : elle aurait remis `missing` à 2.
+                e.leads(rap, false)
+                    || matches!(rap.rap, ma_core::RapKind::Recovery { pres_span, .. }
+                        if e.pres_idx < rap.pres_idx.saturating_add(pres_span))
+            }
+            _ => true,
         }
     }
 
@@ -289,8 +327,11 @@ impl Session {
         match self.order {
             PtsOrder::Presentation => {
                 let late = self.last_out.is_some_and(|out| pts <= out);
-                if !self.in_flight.insert(pts) || late {
+                if !self.in_flight.insert(pts) || (late && !self.unordered) {
                     self.ambiguous.insert(pts);
+                }
+                while self.unordered && self.in_flight.len() > DECODE_IN_FLIGHT {
+                    self.in_flight.pop_first();
                 }
             }
             PtsOrder::Decode => {
@@ -320,8 +361,8 @@ impl Session {
             return false;
         }
         match self.order {
-            PtsOrder::Presentation => self.last_out.is_none_or(|out| pts > out),
-            PtsOrder::Decode => self.in_flight.contains(&pts),
+            PtsOrder::Presentation if !self.unordered => self.last_out.is_none_or(|out| pts > out),
+            _ => self.in_flight.contains(&pts),
         }
     }
 
@@ -330,13 +371,13 @@ impl Session {
     fn output(&mut self, pts: i64) {
         self.max_out = self.max_out.max(Some(pts));
         match self.order {
-            PtsOrder::Presentation => {
+            PtsOrder::Presentation if !self.unordered => {
                 self.last_out = Some(pts);
                 let keep = pts.saturating_add(1);
                 self.in_flight = self.in_flight.split_off(&keep);
                 self.ambiguous = self.ambiguous.split_off(&keep);
             }
-            PtsOrder::Decode => {
+            _ => {
                 self.in_flight.remove(&pts);
             }
         }
@@ -380,7 +421,9 @@ impl Session {
         let beyond = self.max_out.is_some_and(|out| out > target.pts);
         let flushed = self.drained == Some(DrainEnd::Flushed);
         let proven = match self.order {
-            PtsOrder::Presentation => beyond || (flushed && self.max_out.is_some()),
+            PtsOrder::Presentation => {
+                (beyond && !self.unordered) || (flushed && self.max_out.is_some())
+            }
             PtsOrder::Decode => flushed && beyond && self.in_flight.contains(&target.pts),
         };
         sent && clean && proven
@@ -390,10 +433,10 @@ impl Session {
     /// au-delà de la dernière sortie ; décodage, pas encore envoyée, ou envoyée et en attente.
     fn may_still_output(&self, target: &FrameEntry) -> bool {
         match self.order {
-            PtsOrder::Presentation => self.last_out.is_none_or(|pts| pts < target.pts),
-            PtsOrder::Decode => {
-                target.decode_idx >= self.next || self.in_flight.contains(&target.pts)
+            PtsOrder::Presentation if !self.unordered => {
+                self.last_out.is_none_or(|pts| pts < target.pts)
             }
+            _ => target.decode_idx >= self.next || self.in_flight.contains(&target.pts),
         }
     }
 
@@ -401,10 +444,8 @@ impl Session {
     /// `pts` croissant au-delà de la cible ; décodage, cible envoyée et plus en attente.
     fn target_passed(&self, target: &FrameEntry, pts: i64) -> bool {
         match self.order {
-            PtsOrder::Presentation => pts > target.pts,
-            PtsOrder::Decode => {
-                target.decode_idx < self.next && !self.in_flight.contains(&target.pts)
-            }
+            PtsOrder::Presentation if !self.unordered => pts > target.pts,
+            _ => target.decode_idx < self.next && !self.in_flight.contains(&target.pts),
         }
     }
 }
@@ -623,7 +664,7 @@ impl Navigator {
             return Err(FrameError::OutOfRange { pres_idx: 0, len });
         }
         let first_rap = (0..len)
-            .find(|&d| self.src.entry(d).is_some_and(|e| e.rap.is_start()))
+            .find(|&d| self.src.entry(d).is_some_and(|e| e.is_start()))
             .ok_or(not_decodable(NotDecodable::BeforeFirstRap))?;
         let decodable = |d: u32| {
             start_for(&*self.src, d).ok()?;
@@ -634,7 +675,7 @@ impl Navigator {
             .ok_or(not_decodable(NotDecodable::LeadingOfFirstRap))?;
         let next_raps = (first.decode_idx + 1..len)
             .filter_map(decodable)
-            .filter(|e| e.rap.is_start());
+            .filter(FrameEntry::is_start);
         Ok(std::iter::once(first)
             .chain(next_raps)
             .take(PROBE_ATTEMPTS)
@@ -727,7 +768,9 @@ impl Navigator {
     /// d'envoi d'une AU qui n'est pas un RAP compte comme une AU corrompue, jusqu'à la prochaine
     /// image sortie, au prochain `reset` ou au premier RAP envoyé (pilote iHD : `EIO` jusqu'au
     /// RAP suivant). Une vraie panne du GPU est ainsi détectée au plus tard au premier envoi de la
-    /// session suivante.
+    /// session suivante. De même après une image au début perdu, jamais envoyée : jusqu'au
+    /// RAP suivant, puis pour ses images de tête et celles de sa fenêtre de reprise, une erreur `Gpu`
+    /// est celle de la référence absente. Les autres images n'en dépendent plus : repli.
     fn fetch(
         &mut self,
         pres_idx: u32,
@@ -934,12 +977,21 @@ impl Navigator {
         s.next < self.src.len() && self.src.codec_at(s.next) == self.codec
     }
 
-    /// Dernière AU envoyée pour atteindre `target` : `reorder_margin + latency` AU au-delà.
+    /// Dernière AU envoyée pour atteindre `target` : `reorder_margin + latency` AU au-delà, sans
+    /// compter les images au début perdu, qui ne sont pas envoyées.
     fn limit_for(&self, target: &FrameEntry) -> u32 {
-        target
-            .decode_idx
-            .saturating_add(self.cfg.reorder_margin)
-            .saturating_add(self.decoder.latency())
+        let mut left = self
+            .cfg
+            .reorder_margin
+            .saturating_add(self.decoder.latency());
+        let mut at = target.decode_idx;
+        while left > 0
+            && let Some(e) = at.checked_add(1).and_then(|d| self.src.entry(d))
+        {
+            at = e.decode_idx;
+            left -= u32::from(!e.start_lost);
+        }
+        at.saturating_add(left)
     }
 
     /// AU `decode_idx` corrompue : événement [`DecodeEvent::CorruptAu`] et erreur notée dans la
@@ -954,7 +1006,8 @@ impl Navigator {
     }
 
     /// Envoie l'AU `s.next` au décodeur. Une AU corrompue (`InvalidData`, ou `Gpu` toléré après
-    /// une AU corrompue, R18) est notée et le décodage continue.
+    /// une AU corrompue ou perdue, R18) est notée et le décodage continue. Une image au début perdu est
+    /// sautée sans être lue : son AU, parfois vide, n'est pas un échec du décodeur.
     fn send_next(&mut self, s: &mut Session) -> Result<(), FrameError> {
         let d = s.next;
         let entry = self.src.entry(d).ok_or_else(|| {
@@ -963,13 +1016,23 @@ impl Navigator {
                 detail: format!("entrée {d} absente de l'index"),
             })
         })?;
+        if entry.start_lost {
+            s.next += 1;
+            s.missing = 2;
+            s.unordered = true;
+            return Ok(());
+        }
         self.src.read_au(d, &mut self.buf).map_err(FrameError::Io)?;
         s.colors.insert(entry.pts, self.colors.au(&self.buf));
         self.aus_sent += 1;
         s.next += 1;
-        if entry.rap.is_start() {
+        s.last_sent = d;
+        if entry.is_start() {
             s.after_corrupt = false;
+            s.missing = s.missing.saturating_sub(1);
+            s.access = Some(entry);
         }
+        let missing = s.may_miss(&entry);
         s.sent(entry.pts);
         match self.decoder.send(entry.pts, &self.buf) {
             Ok(()) => {}
@@ -979,10 +1042,16 @@ impl Navigator {
             }
             // Pilote iHD : après une AU corrompue, `EIO` à chaque envoi jusqu'au RAP
             // suivant (R18). Sur un RAP, l'erreur redevient `Gpu` et déclenche le repli.
-            Err(e) if e.kind == DecodeErrorKind::Gpu && s.after_corrupt => {
+            // De même pour une image dont une référence est perdue.
+            Err(e) if e.kind == DecodeErrorKind::Gpu && (s.after_corrupt || missing) => {
+                let cause = if missing {
+                    "une image perdue"
+                } else {
+                    "une AU corrompue"
+                };
                 let e = DecodeError {
                     kind: DecodeErrorKind::InvalidData,
-                    detail: format!("après une AU corrompue : {}", e.detail),
+                    detail: format!("après {cause} : {}", e.detail),
                 };
                 self.record_corrupt(s, d, e);
             }
@@ -1032,7 +1101,7 @@ impl Navigator {
                             && receive_errors < MAX_RECEIVE_ERRORS =>
                     {
                         receive_errors += 1;
-                        self.record_corrupt(s, s.next.saturating_sub(1).max(s.start), e);
+                        self.record_corrupt(s, s.last_sent, e);
                         continue;
                     }
                     Err(e) => return Err(FrameError::Decoder(e)),
@@ -1404,6 +1473,85 @@ mod tests {
         assert_eq!(nav.take_events(), []);
     }
 
+    /// Une AU au début perdu n'est ni lue ni envoyée, et n'est jamais prise pour un échec du décodeur.
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn navigator_skips_start_lost() {
+        // P du 1er GOP, IDR du 2e, et une B du 3e.
+        let lost = [6, 24, 50];
+        for latency in [0, 1, 4] {
+            let src = lost.into_iter().fold(
+                FakeSource::closed_gops(4, 24, 2),
+                FakeSource::with_start_lost,
+            );
+            assert_eq!(src.entry(50).unwrap().pres_idx, 49);
+            let factory = FakeFactory {
+                latency,
+                ..FakeFactory::new(&src)
+            };
+            let log = Arc::clone(&factory.log);
+            let mut nav = nav_with(factory);
+            let order = (0..src.len()).chain((0..src.len()).rev());
+            for p in order {
+                let d = src.decode_idx_of(p).unwrap();
+                if lost.contains(&d) {
+                    assert_eq!(
+                        nav.frame(p, small(), None, &never),
+                        Err(FrameError::NotDecodable {
+                            pres_idx: p,
+                            reason: NotDecodable::StartLost
+                        })
+                    );
+                } else {
+                    get(&mut nav, p);
+                }
+            }
+            assert_eq!(nav.take_events(), []);
+            let sent = &log.lock().unwrap().sent;
+            assert!(lost.iter().all(|d| !sent.contains(d)), "{latency}");
+        }
+    }
+
+    /// Des images perdues qui se suivent ne comptent pas dans la marge de réordonnancement : la
+    /// lecture se poursuit au-delà d'elles sans repartir du point d'accès.
+    #[test]
+    fn lost_run_does_not_restart_decoding() {
+        let src = (10..60).fold(
+            FakeSource::closed_gops(2, 100, 0),
+            FakeSource::with_start_lost,
+        );
+        let factory = FakeFactory::new(&src);
+        let log = Arc::clone(&factory.log);
+        let mut nav = nav_with(factory);
+        for p in (0..10).chain(60..90) {
+            get(&mut nav, p);
+        }
+        let sent = log.lock().unwrap().sent.clone();
+        let once: HashSet<u32> = sent.iter().copied().collect();
+        assert_eq!(sent.len(), once.len(), "AU envoyées deux fois : {sent:?}");
+    }
+
+    /// Erreur différée rendue après le saut d'une image perdue : imputée à la dernière AU envoyée,
+    /// jamais à l'image perdue.
+    #[test]
+    fn deferred_error_is_not_blamed_on_a_lost_picture() {
+        let src = FakeSource::closed_gops(1, 24, 0)
+            .with_corrupt(HashSet::from([10]))
+            .with_start_lost(11)
+            .with_start_lost(12);
+        let mut nav = nav_with(FakeFactory {
+            deferred_corruption: true,
+            deferred_by: 2,
+            ..FakeFactory::new(&src)
+        });
+        get(&mut nav, 20);
+        let events = nav.take_events();
+        assert!(
+            matches!(events[..], [DecodeEvent::CorruptAu { decode_idx: 10, .. }]),
+            "{events:?}"
+        );
+    }
+
     #[test]
     fn deferred_invalid_data_from_receive_is_tolerated() {
         // Même scénario, mais l'erreur de l'AU 30 remonte au `receive` qui suit son envoi
@@ -1544,6 +1692,7 @@ mod tests {
             picture: crate::PictureType::I,
             rap,
             leading: crate::Leading::None,
+            start_lost: false,
         };
         let recovery_only = FakeSource::from_entries(
             crate::Codec::H264,
@@ -1895,6 +2044,139 @@ mod tests {
                 .all(|e| !matches!(e, DecodeEvent::FellBackToSoftware { .. })),
             "{events:?}"
         );
+    }
+
+    /// Images dont une référence est perdue : le matériel échoue (`EIO`) à chacune, jusqu'aux images de
+    /// tête du RAP suivant comprises. Elles sont refusées, sans repli en logiciel ni renvoi de
+    /// l'échec à l'image perdue.
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn gpu_error_after_a_lost_picture_is_tolerated() {
+        let src = FakeSource::open_gops(4, 24, 2).with_start_lost(30);
+        for latency in [0, 1, 4] {
+            let mut nav = nav_with(FakeFactory {
+                eio_after_corrupt: true,
+                latency,
+                ..FakeFactory::new(&src)
+            });
+            for p in 2..src.len() {
+                let d = src.decode_idx_of(p).unwrap();
+                match nav.frame(p, small(), None, &never) {
+                    Ok(f) => {
+                        assert_eq!(oracle(&f.image), Some(p));
+                        assert!(!(30..48).contains(&d), "AU {d}");
+                    }
+                    Err(FrameError::NotDecodable { reason, .. }) => {
+                        assert_eq!((d, reason), (30, NotDecodable::StartLost));
+                    }
+                    Err(FrameError::Decoder(e)) => {
+                        assert_eq!(e.kind, DecodeErrorKind::InvalidData, "AU {d}");
+                        assert!((31..51).contains(&d), "AU {d}");
+                    }
+                    Err(e) => panic!("AU {d} : {e}"),
+                }
+            }
+            assert_eq!(nav.mode(), DecodeMode::Hardware);
+            for e in nav.take_events() {
+                assert!(
+                    matches!(
+                        e,
+                        DecodeEvent::CorruptAu {
+                            decode_idx: 31..51,
+                            ..
+                        } | DecodeEvent::Dropped { .. }
+                    ),
+                    "{e:?}"
+                );
+            }
+        }
+    }
+
+    /// MPEG-2 : le décodeur garde une image de référence jusqu'à la suivante. Si celle-ci est perdue,
+    /// il la rend après les B qui la suivent en présentation : elle n'a pas été sautée pour autant.
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn late_output_after_a_lost_picture_is_served() {
+        // Décodage : I0 P3 B1 B2 P6 B4 B5 P9… ; P6 (décodage 4) est perdue.
+        let src = FakeSource::closed_gops(3, 12, 2).with_start_lost(4);
+        assert_eq!(src.entry(4).unwrap().pres_idx, 6);
+        let mut keys: Vec<i64> = (0..src.len()).map(|d| src.entry(d).unwrap().pts).collect();
+        keys[1] = src.entry(6).unwrap().pts + 1;
+        for latency in [0, 1, 4] {
+            let mut nav = nav_with(FakeFactory {
+                output_key: Some(keys.clone()),
+                latency,
+                ..FakeFactory::new(&src)
+            });
+            for p in (0..src.len())
+                .chain((0..src.len()).rev())
+                .filter(|&p| p != 6)
+            {
+                get(&mut nav, p);
+            }
+            assert_eq!(nav.take_events(), []);
+        }
+    }
+
+    /// Une vraie panne du GPU reste vue au point d'accès suivant.
+    #[test]
+    fn gpu_failure_after_a_lost_picture_falls_back() {
+        let src = FakeSource::closed_gops(3, 24, 0).with_start_lost(5);
+        let mut nav = nav_with(FakeFactory {
+            hw_fail_on_send: Some(24),
+            ..FakeFactory::new(&src)
+        });
+        for p in (0..5).chain(6..40) {
+            get(&mut nav, p);
+        }
+        assert_eq!(nav.mode(), DecodeMode::Software);
+        let events = nav.take_events();
+        assert!(
+            matches!(events[..], [DecodeEvent::FellBackToSoftware { .. }]),
+            "{events:?}"
+        );
+    }
+
+    /// Panne du GPU dans le GOP sain qui suit une perte : ses images ne dépendent de rien de perdu. Le
+    /// repli est immédiat, et aucune n'est refusée ni dite corrompue.
+    #[ma_trace::covers("LOST.UI.02")]
+    #[test]
+    fn gpu_failure_in_a_healthy_gop_after_a_loss_falls_back() {
+        for src in [
+            FakeSource::closed_gops(3, 24, 0).with_start_lost(5),
+            FakeSource::recovery(3, 24, 4).with_start_lost(5),
+        ] {
+            let mut nav = nav_with(FakeFactory {
+                hw_fail_on_send: Some(30),
+                ..FakeFactory::new(&src)
+            });
+            for p in (0..5).chain(6..40) {
+                get(&mut nav, p);
+            }
+            let events = nav.take_events();
+            assert!(
+                matches!(events[..], [DecodeEvent::FellBackToSoftware { .. }]),
+                "{events:?}"
+            );
+        }
+    }
+
+    /// Images de la fenêtre d'une reprise : comme les images de tête, elles dépendent encore de la
+    /// perte d'avant ; leur échec matériel est toléré, jusqu'à la fin de la fenêtre.
+    #[test]
+    fn gpu_error_in_a_recovery_window_is_tolerated() {
+        let src = FakeSource::recovery(3, 24, 6).with_start_lost(5);
+        let mut nav = nav_with(FakeFactory {
+            eio_after_corrupt: true,
+            ..FakeFactory::new(&src)
+        });
+        for p in 0..src.len() {
+            let refused = (5..24).contains(&p) || (25..30).contains(&p);
+            let got = nav.frame(p, small(), None, &never);
+            // Le point de reprise lui-même se décode, avec ce qui lui manque.
+            assert_eq!(got.is_err(), refused, "image {p} : {got:?}");
+        }
+        assert_eq!(nav.mode(), DecodeMode::Hardware);
     }
 
     /// Même cas, mais le RAP suivant échoue aussi (vraie panne du GPU) : l'erreur `Gpu` sur un RAP
@@ -2391,6 +2673,7 @@ mod tests {
                     crate::RapKind::None
                 },
                 leading: crate::Leading::None,
+                start_lost: false,
             })
             .collect();
         FakeSource::from_entries(crate::Codec::H264, entries)

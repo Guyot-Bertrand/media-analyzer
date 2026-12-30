@@ -68,6 +68,7 @@ fn recordings() -> Vec<(String, String)> {
         {
             let mut r = record_mock::RECORDED.to_vec();
             r.extend(record_mock::MP4_RECORDED);
+            r.push(record_mock::LOST);
             r.push(record_mock::HLS);
             r.push(record_mock::DASH);
             r.sort_unstable();
@@ -437,6 +438,12 @@ fn recordings_come_from_the_generated_corpus_only() {
             assert!(!text.contains("127.0.0.1"), "{name} : origine gardée");
             continue;
         }
+        // Images perdues : fichier du corpus généré, amputé en mémoire.
+        if name == record_mock::LOST {
+            assert_eq!(file, format!("{name}.ts"));
+            assert!(!ma_testkit::manifest(record_mock::LOST_BASE).big);
+            continue;
+        }
         assert_eq!(file, ma_testkit::manifest(&name).file, "{name}");
         assert!(
             public.contains(&file),
@@ -517,6 +524,7 @@ fn recordings_are_fresh() {
         );
     }
     for (name, fresh) in [
+        (record_mock::LOST, record_mock::record_lost()),
         (record_mock::HLS, record_mock::record_hls()),
         (record_mock::DASH, record_mock::record_dash()),
     ] {

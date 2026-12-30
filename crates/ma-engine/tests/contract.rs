@@ -92,8 +92,23 @@ fn json_round_trip_of_each_base_type() {
     round_trip(
         &ApiError::NotDecodable {
             reason: NotDecodableReason::BeforeFirstRap,
+            missing: None,
         },
         r#"{"type":"not_decodable","reason":"before_first_rap"}"#,
+    );
+    round_trip(
+        &ApiError::NotDecodable {
+            reason: NotDecodableReason::MissingReference,
+            missing: Some(25),
+        },
+        r#"{"type":"not_decodable","reason":"missing_reference","missing":25}"#,
+    );
+    round_trip(
+        &ApiError::NotDecodable {
+            reason: NotDecodableReason::AbsentSegment,
+            missing: None,
+        },
+        r#"{"type":"not_decodable","reason":"absent_segment"}"#,
     );
     round_trip(
         &Reply::<u32>::Deferred {
@@ -357,8 +372,14 @@ fn each_reason_has_its_own_catalogued_message() {
             NotDecodableReason::LeadingOfFirstRap,
             NotDecodableReason::BrokenLink,
             NotDecodableReason::OutOfRange,
+            NotDecodableReason::StartLost,
+            NotDecodableReason::MissingReference,
+            NotDecodableReason::AbsentSegment,
         ]
-        .map(|reason| ApiError::NotDecodable { reason }),
+        .map(|reason| ApiError::NotDecodable {
+            reason,
+            missing: None,
+        }),
     )
     .collect();
     let distinct: BTreeSet<String> = errors.iter().map(|e| e.message().id).collect();
@@ -790,6 +811,10 @@ fn example(request: &str, field: &str) -> serde_json::Value {
             "format": "csv",
             "view": {"type": "tr_summary"},
         }),
+        // Champ obligatoire de `DiagnosticExport` seul.
+        "export" if request == "ExportDiagnosticRequest" => serde_json::json!({
+            "path": "/tmp/diagnostic.txt",
+        }),
         // Champs obligatoires de `ReportExport` seuls (`filter`, `lang` facultatifs).
         "export" => serde_json::json!({"path": "/tmp/rapport.csv", "format": "csv"}),
         // Téléchargement (M8c).
@@ -878,6 +903,7 @@ fn every_request_parser() -> Vec<(String, Parser)> {
         BitrateSeriesRequest,
         ExportReportRequest,
         ExportViewRequest,
+        ExportDiagnosticRequest,
         OpenUrlRequest,
         AnalyzeVariantRequest,
         AnalyzeRenditionRequest,
@@ -994,7 +1020,7 @@ fn method_table_is_exact() {
         StartAnalysisRequest, AnalysesRequest, ReportPageRequest, ReportCountsRequest,
         ReportGroupsRequest, ReportOfFrameRequest, ReportTargetRequest, TrDashboardRequest,
         TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,
-        ExportReportRequest, ExportViewRequest, OpenUrlRequest, AnalyzeVariantRequest,
+        ExportReportRequest, ExportViewRequest, ExportDiagnosticRequest, OpenUrlRequest, AnalyzeVariantRequest,
         AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
         OttMarksRequest, ReconstructRequest, ManifestTextRequest, ManifestCountsRequest,
         VariantsRequest,
@@ -1042,7 +1068,7 @@ fn method_table_is_exact() {
 )]
 fn bounds_are_exported_with_their_values() {
     use ma_engine::api as box_api;
-    let expected: [(&str, u64); 45] = [
+    let expected: [(&str, u64); 48] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -1054,6 +1080,9 @@ fn bounds_are_exported_with_their_values() {
         ),
         ("MAX_GROUPS", u64::from(ma_engine::api::MAX_GROUPS)),
         ("EXPORT_PAGE", u64::from(ma_engine::api::EXPORT_PAGE)),
+        ("DIAG_FIRST_PACKETS", 500),
+        ("DIAG_AROUND_PACKETS", 200),
+        ("DIAG_MAX_BYTES", 4 << 20),
         ("MAX_WINDOW", u64::from(ma_engine::MAX_WINDOW)),
         ("MAX_THUMBNAILS", ma_engine::MAX_THUMBNAILS as u64),
         ("MAX_DETAILED_UNITS", ma_es::MAX_DETAILED_UNITS as u64),

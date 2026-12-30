@@ -412,6 +412,11 @@ impl StructureBuilder {
         }
     }
 
+    /// Programmes de la PAT dont une PMT a été reçue.
+    pub(crate) fn with_pmt(&self) -> impl Iterator<Item = u16> + '_ {
+        self.pmts.keys().copied()
+    }
+
     /// Vrai quand la PAT et toutes ses PMT ont été vues (la SDT n'est pas requise).
     #[must_use]
     pub fn complete(&self) -> bool {

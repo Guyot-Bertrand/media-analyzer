@@ -33,7 +33,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ma_bits::{End, Fault, Rule, SyntaxNode, UnitTree, Value};
-use ma_core::Codec;
+use ma_core::{Codec, StampSource};
 use ma_es::{ActiveParam, AuUnit};
 use ma_open::{MediaFile, SyntaxAccess, SyntaxError};
 use ma_store::ReadLane;
@@ -605,7 +605,7 @@ pub(crate) fn data(
         .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
     Ok(FrameData {
         video,
-        entry: convert::frame_entry(d.entry),
+        entry: convert::frame_entry(d.entry, d.undated),
         size: d.size,
         poc: d.poc,
         pic: convert::pic_info(&d.pic),
@@ -627,11 +627,12 @@ pub(crate) fn stats(acc: &SyntaxAccess, video: u32) -> Result<SeqStats, ApiError
         .map_err(|e| match e {
             SyntaxError::Read(e) => convert::au_read_error(&e),
             SyntaxError::Store(e) => convert::store_error(&e),
-            SyntaxError::UnknownFrame | SyntaxError::NotCommitted | SyntaxError::Cancelled => {
-                ApiError::Internal {
-                    message: MsgRef::plain(crate::messages::API_INTERNAL),
-                }
-            }
+            SyntaxError::UnknownFrame
+            | SyntaxError::NotCommitted
+            | SyntaxError::StartLost
+            | SyntaxError::Cancelled => ApiError::Internal {
+                message: MsgRef::plain(crate::messages::API_INTERNAL),
+            },
         })
 }
 
@@ -648,7 +649,16 @@ pub(crate) fn alignment(
     if cancel.is_cancelled() {
         return Err(ApiError::Cancelled);
     }
-    Ok(convert::alignment(&a, video))
+    let undated = a.start_lost.is_some()
+        && media
+            .index_source(video)
+            .and_then(|s| s.decode_idx_of(pres_idx))
+            .map(|d| media.frame_info(video, d))
+            .transpose()
+            .map_err(|e| convert::store_error(&e))?
+            .flatten()
+            .is_some_and(|i| i.pts_source == StampSource::Unknown);
+    Ok(convert::alignment(&a, video, undated))
 }
 
 #[cfg(test)]

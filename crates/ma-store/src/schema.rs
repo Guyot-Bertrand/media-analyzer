@@ -45,6 +45,9 @@
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
+//! Version 33 (M8f-bis, Tâche 2) : tables inchangées ; les lignes de détail de `frames` d'un TS
+//! portent aussi l'intégrité de l'image, l'origine de ses horodatages, si elle sert de référence et
+//! l'image perdue dont elle dépend.
 //! Version 31 (M8f, Tâche 13) : table `curve_checkpoints`.
 //! Version 30 (M8f, Tâche 8) : `timing_info.no_access`.
 //! Version 29 (M8f, Tâche 7) : `timing_info.first_access`.
@@ -73,7 +76,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "32";
+pub const SCHEMA_VERSION: &str = "33";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour

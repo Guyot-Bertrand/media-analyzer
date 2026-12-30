@@ -700,6 +700,7 @@ fn picture_kind(p: PictureKind) -> Cell {
         PictureKind::I => Cell::Name("I", "I"),
         PictureKind::P => Cell::Name("P", "P"),
         PictureKind::B => Cell::Name("B", "B"),
+        PictureKind::Unknown => Cell::Name("UNKNOWN", "?"),
     }
 }
 
@@ -819,7 +820,10 @@ fn picture_rows(d: &FrameData) -> impl Iterator<Item = Row> {
             key("entry.pres_idx", msg::EXPORT_VIEW_KEY_PRES_IDX),
             num(e.pres_idx),
         ),
-        (key("entry.time", msg::EXPORT_VIEW_KEY_TIME), num(e.time)),
+        (
+            key("entry.time", msg::EXPORT_VIEW_KEY_TIME),
+            opt((!e.pts_unknown).then_some(e.time)),
+        ),
         (
             key("entry.picture", msg::EXPORT_VIEW_KEY_ENTRY_PICTURE),
             picture_kind(e.picture),
@@ -1396,9 +1400,15 @@ mod tests {
     /// Valeurs des données Séquence et Image : noms du contrat aussi.
     #[test]
     fn frame_data_names_are_the_contract_names() {
-        same(&[PictureKind::I, PictureKind::P, PictureKind::B], |v| {
-            picture_kind(*v)
-        });
+        same(
+            &[
+                PictureKind::I,
+                PictureKind::P,
+                PictureKind::B,
+                PictureKind::Unknown,
+            ],
+            |v| picture_kind(*v),
+        );
         same(
             &[
                 RapName::None,

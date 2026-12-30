@@ -23,6 +23,7 @@ use ma_engine::api::{
 use ma_engine::{Engine, ExportPoint, TestHooks};
 use ma_open::FsResolver;
 use ma_testkit::corpus_file;
+use ma_testkit::cut::{SourcePicture, cut_before, drop_packets, picture_map, split_heads};
 use ma_testkit::http::TestServer;
 use ma_testkit::tstd_mux::{AUDIO_PID, PacketPlan, TestAu, TstdMux, VIDEO_PID, slot_tick};
 use ma_trace::covers;
@@ -992,6 +993,87 @@ fn only_normal_edges_leave_the_green() {
     assert!(v.breaks.iter().any(|b| b.cause == BreakCauseName::Loss));
     let lost = v.unjudged.iter().find(|u| u.why == TimingReason::Loss);
     assert!(lost.is_some_and(|u| !u.edge && u.count > 0), "{v:?}");
+}
+
+/// Une image au début perdu empêche « conforme » ; coupée par le début de la capture, elle est dite et comptée
+/// sans l'empêcher (décision R16 du porteur).
+#[covers("LOST.ANA.01")]
+#[test]
+fn not_green_with_a_lost_picture() {
+    let t = engine(|_| {});
+    let ts = split_heads(
+        &std::fs::read(corpus_file("h264_720p_nob")).unwrap(),
+        VIDEO_PID,
+    );
+    let map = picture_map(&ts, VIDEO_PID);
+    let long = |p: &&SourcePicture| p.packets.len() > 3;
+
+    let (s, video) = open(&t, &ts);
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+
+    let at = map[map.len() / 8..].iter().find(long).unwrap().packets[2];
+    let (s, video) = open(&t, &cut_before(&ts, at));
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+    let mut edge = (v.unjudged.iter()).filter(|u| u.why == TimingReason::CaptureStart);
+    assert!(edge.any(|u| u.edge && u.count == 1), "{:?}", v.unjudged);
+
+    let lost = map[map.len() / 2..].iter().find(long).unwrap();
+    let (s, video) = open(&t, &drop_packets(&ts, &lost.packets[1..=2]));
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::NotApplicable, "{:?}", v.episodes);
+    let lost: Vec<_> = (v.unjudged.iter())
+        .filter(|u| u.why == TimingReason::StartLost)
+        .collect();
+    assert!(!lost.is_empty(), "{:?}", v.unjudged);
+    assert!(lost.iter().all(|u| !u.edge && u.count > 0), "{lost:?}");
+}
+
+/// Une image perdue sans horodatage lu en tête d'un tronçon : elle n'a pas d'instant, les images lues d'après
+/// gardent le leur, celui des courbes.
+#[covers("UI.TIMING.02", "LOST.ANA.01")]
+#[test]
+fn a_lost_picture_at_a_break_leaves_the_others_their_time() {
+    let t = engine(|_| {});
+    let once = std::fs::read(corpus_file("h264_720p_nob")).unwrap();
+    let map = picture_map(&once, VIDEO_PID);
+    let len = u32::try_from(map.len()).unwrap();
+    let at = |s, video, idx| {
+        let r = t.timing_picture(s, video, idx, false).expect("image");
+        let p = value(&t, s, r, JobResult::into_timing_picture).expect("image");
+        (p.at, p.dts)
+    };
+    let steps = |s, video, from: u32, to: u32| {
+        let all: Vec<_> = (from..to).map(|i| at(s, video, i)).collect();
+        for w in all.windows(2) {
+            let [(Some(at), Some(dts)), (Some(next), Some(next_dts))] = [w[0], w[1]] else {
+                panic!("instant inconnu : {w:?}");
+            };
+            assert_eq!(next - at, next_dts - dts, "{w:?}");
+        }
+        all[0].0.unwrap()
+    };
+    // Deux fichiers joints : le compteur et l'horloge changent, une case de nombre inconnu.
+    let (s, video) = open(&t, &[&once[..], &once[..]].concat());
+    let breaks = done(&t, s, video).breaks;
+    let joint = breaks.iter().find(|b| b.first_idx == len).expect("rupture");
+    assert_eq!(at(s, video, len), (None, None));
+    // La case prend la durée d'une image sur l'axe.
+    let after = steps(s, video, len + 1, len + 20);
+    assert_eq!(after, joint.at + 40 * MS);
+    let near = query(&[CurveName::Margin], joint.at, joint.at + 1_000 * MS, 4_000);
+    let near = ask(&t, s, near).expect("séries");
+    let points = &near.series[0].points;
+    let own = points.iter().find(|p| p.idx == Some(len + 5));
+    assert_eq!(own.expect("point").t, after + 160 * MS, "{points:?}");
+
+    // Capture commencée au milieu d'une image.
+    let cut = map[5].packets[map[5].packets.len() / 2];
+    let (s, video) = open(&t, &cut_before(&once, cut));
+    done(&t, s, video);
+    assert_eq!(at(s, video, 0).0, None);
+    assert_eq!(steps(s, video, 1, 20), 40 * MS);
 }
 
 /// Mode « trick » : les règles d'arrivée sont sans objet, et ne passent pas pour conformes.

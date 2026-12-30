@@ -90,6 +90,44 @@ pub(crate) const AU_UNRESOLVED: MsgDef = MsgDef {
     params: &["pid"],
 };
 
+/// Image dont le PES est reçu et le début de tranche perdu : gardée dans l'index, sans type.
+/// `bytes` : ce qui en est reçu ; `packets` : paquets perdus, au moins ; 0, nombre inconnu.
+pub(crate) const PICTURE_START_LOST: MsgDef = MsgDef {
+    id: "ts-picture-start-lost",
+    params: &["pid", "bytes", "packets"],
+};
+
+/// La vidéo commence dans une image : `bytes` octets de celle-ci, dans `packets` paquets, avant le premier
+/// début de PES. `why` : `capture_start` ; `before_pmt` si son début est arrivé avant la PMT ; `pes_start` si
+/// quelque chose a pu être perdu ou n'a pas pu être lu avant eux.
+pub(crate) const CAPTURE_STARTS_MID_PICTURE: MsgDef = MsgDef {
+    id: "ts-capture-starts-mid-picture",
+    params: &["pid", "bytes", "packets", "why"],
+};
+/// `pictures` débuts de PES d'une vidéo (autant que d'images à un PES par image), et `packets` paquets, reçus
+/// avant la PMT qui la déclare : ils ne sont pas dans l'index.
+pub(crate) const PICTURES_BEFORE_PMT: MsgDef = MsgDef {
+    id: "ts-pictures-before-pmt",
+    params: &["pid", "pictures", "packets"],
+};
+
+/// `count` images perdues d'affilée, dont le début n'a pas été reçu : une entrée chacune, au PTS déduit.
+pub(crate) const PICTURE_MISSING: MsgDef = MsgDef {
+    id: "ts-picture-missing",
+    params: &["pid", "count"],
+};
+/// Environ `count` images perdues (plus de 10 s) : une seule entrée, numéros suivants approchés.
+pub(crate) const PICTURE_MISSING_ABOUT: MsgDef = MsgDef {
+    id: "ts-picture-missing-about",
+    params: &["pid", "count"],
+};
+/// Images perdues en nombre inconnu : une seule entrée, numéros suivants approchés. `why` :
+/// `clock_break`, `variable_rate`, `unequal_durations` ou `several_losses`.
+pub(crate) const PICTURE_MISSING_UNKNOWN: MsgDef = MsgDef {
+    id: "ts-picture-missing-unknown",
+    params: &["pid", "why"],
+};
+
 /// Discontinuité de PTS (recul d'un RAP ou `discontinuity_indicator` du PCR) : nouveau
 /// segment de présentation.
 pub(crate) const PTS_DISCONTINUITY: MsgDef = MsgDef {
@@ -133,6 +171,12 @@ pub const MESSAGES: &[MsgDef] = &[
     AU_NO_PTS,
     AU_TOO_LARGE,
     AU_UNRESOLVED,
+    PICTURE_START_LOST,
+    CAPTURE_STARTS_MID_PICTURE,
+    PICTURES_BEFORE_PMT,
+    PICTURE_MISSING,
+    PICTURE_MISSING_ABOUT,
+    PICTURE_MISSING_UNKNOWN,
     PTS_DISCONTINUITY,
     FORCED_PUBLISH,
     AUDIO_RESYNC,
@@ -149,5 +193,23 @@ mod tests {
         let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
         let issues = ma_testkit::check_catalog(MESSAGES, &locales);
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    /// Chaque message défini dans ce fichier est dans [`MESSAGES`], une fois : absent, il échapperait au
+    /// contrôle du catalogue.
+    #[test]
+    fn every_definition_is_listed_once() {
+        let defined: Vec<&str> = include_str!("messages.rs")
+            .lines()
+            .filter_map(|l| l.strip_prefix("    id: \"")?.strip_suffix("\","))
+            .collect();
+        assert!(defined.len() > 20, "{defined:?}");
+        let wrong: Vec<&str> = defined
+            .iter()
+            .copied()
+            .filter(|id| MESSAGES.iter().filter(|m| m.id == *id).count() != 1)
+            .collect();
+        assert_eq!(wrong, Vec::<&str>::new());
+        assert_eq!(defined.len(), MESSAGES.len());
     }
 }

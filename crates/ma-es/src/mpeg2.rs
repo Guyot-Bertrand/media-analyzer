@@ -398,6 +398,10 @@ impl NalParser for Mpeg2 {
         }
     }
 
+    fn start_read(&self, _has_slice: bool) -> bool {
+        self.au.picture_seen
+    }
+
     fn take(&mut self) -> AuMeta {
         let au = std::mem::take(&mut self.au);
         self.ev.new_au(false);

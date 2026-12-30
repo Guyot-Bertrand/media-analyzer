@@ -1,0 +1,137 @@
+# Image perdue visible et export de diagnostic (lot M8, étape M8f-bis)
+# Validées par le porteur le 2026-12-28 ; PERF.LOST.01 l'est depuis sa mesure (docs/25-mesures-m8f-bis.md). Conception approuvée le 2026-12-28 :
+# docs/superpowers/specs/2026-12-28-m8f-bis-image-perdue-diagnostic-design.md
+
+- id: LOST.PIC.01
+  title: "Image au début perdu"
+  description: "Une image dont le début du PES ou de la première tranche est perdu reste une entrée d'index, avec son numéro, son intégrité « début perdu », sa raison et ce qui en a été reçu. La notion ne dépend pas du conteneur ; seul le TS est traité."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "PES reçu et début de tranche perdu : une entrée distincte, au PTS et au DTS lus ; les voisines gardent les leurs."
+    - "Paquet PUSI perdu avec un trou d'une image dans la cadence : une entrée au PTS estimé, marqué comme tel."
+    - "Une image au début perdu n'est jamais fondue dans sa voisine ; son type est « inconnu » s'il n'a pas été lu."
+    - "Une image dont la première tranche est perdue mais une autre lue est dite « abîmée », non « début perdu » : le décodeur en rend une partie."
+    - "Le résultat vaut pour H.264, HEVC et MPEG-2."
+  levels: [unit]
+  source: "conception M8f-bis, « Image retrouvée »"
+  status: implemented
+
+- id: LOST.PIC.02
+  title: "Capture commençant au milieu d'une image"
+  description: "Dès que des octets vidéo sont reçus avant le premier début de PES, une entrée est créée en tête de l'ordre de décodage."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "La case apparaît avec ou sans trou de cadence, au PTS estimé seulement si le trou concorde avec les images suivantes, sinon « inconnu » et placée en tête du bandeau."
+    - "Elle ne prend jamais le PTS d'un trou qui appartient à une autre image."
+    - "Une capture qui commence sur un début d'image et sans perte a les mêmes entrées et les mêmes numéros qu'avant."
+  levels: [unit]
+  source: "conception M8f-bis ; décision du porteur (choix 1)"
+  status: implemented
+
+- id: LOST.PIC.03
+  title: "Plusieurs images perdues"
+  description: "Quand une perte laisse un trou de plusieurs images, il y a une case par image manquante, leur nombre déduit de la cadence et des PTS voisins."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Trois images perdues à cadence fixe donnent trois entrées aux PTS estimés ; les numéros d'après sont ceux du fichier intact."
+    - "Saut d'horloge, cadence variable ou non établie, durées d'image inégales laissant deux comptes possibles : une seule case « nombre inconnu », avec la raison ; la numérotation d'après est dite approximative."
+    - "Au-delà de 10 s perdues d'un coup : une seule case « environ N images perdues » ; un fichier hostile n'en fabrique pas davantage."
+    - "Sans perte signalée, aucune case, même avec un trou de cadence."
+    - "À cadence variable ou non établie, une case n'est créée que si au moins une image manque à coup sûr, ou si l'horloge saute à cet endroit."
+  levels: [unit]
+  source: "conception M8f-bis ; décisions du porteur du 2026-12-28"
+  status: implemented
+
+- id: LOST.UI.01
+  title: "Case, libellé et détail"
+  description: "L'image au début perdu a sa case dans le bandeau, avec un libellé qui dit ce qui manque et les informations collectées."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "La case apparaît même sans miniature, avec « Début perdu », « Tronquée au début du fichier » ou « Perdue », selon le cas."
+    - "Le survol et la sélection disent la raison, les octets reçus, la position, les paquets perdus et le PTS, avec « estimé » ou « inconnu »."
+    - "Elle est atteignable par « Aller à » et par le clavier, et le rapport a un message qui y mène."
+    - "Textes en français et en anglais, lisibles par un opérateur non expert."
+  levels: [unit, ui]
+  source: "conception M8f-bis, « Décodage et affichage »"
+  status: implemented
+
+- id: LOST.UI.02
+  title: "Images abîmées et dépendantes"
+  description: "Une image décodée mais abîmée, et les images qui dépendent d'une image perdue ou abîmée, sont marquées « Dégradée »."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "La miniature d'une image abîmée porte la marque sans survol."
+    - "Après la perte d'une image I, les images qui en dépendent sont marquées jusqu'au point d'accès suivant."
+    - "Une image que le décodeur ne rend pas reste « Non décodable », avec une raison qui nomme l'image manquante."
+    - "Après un segment absent (HLS, DASH), les images reçues dont des références peuvent y être sont marquées jusqu'au point d'accès suivant, avec « segment absent » pour cause ; si le segment d'après commence sur une IDR, aucune ne l'est."
+  levels: [unit, ui]
+  source: "conception M8f-bis, « Décodage et affichage »"
+  status: implemented
+
+- id: LOST.ANA.01
+  title: "Les analyses n'accusent ni ne blanchissent"
+  description: "Une entrée au début perdu est exclue de la conformité, des buffers, de la dérive, de l'alignement audio, des tailles, des débits par image et de la recherche de point d'accès."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Aucune analyse ne lève de défaut sur la foi d'un PTS estimé ou inconnu."
+    - "Chaque analyse concernée dit « non jugé » avec la raison et ne passe pas au vert à cause de cette entrée ; seule l'image coupée par le début de la capture est un bord normal, qui n'empêche pas le vert (porteur, 2026-12-29)."
+    - "La fiche vidéo ne se dit plus « sûre » quand une image manque."
+  levels: [unit]
+  source: "conception M8f-bis, « Effet sur les analyses »"
+  status: implemented
+
+- id: LOST.MSG.01
+  title: "Rien n'est jeté en silence"
+  description: "Les octets d'avant le premier début de PES et les images reçues avant la première PMT donnent un message."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Le message dit combien et pourquoi."
+    - "Un paquet embrouillé garde sa propre raison et ne donne jamais « Début perdu »."
+  levels: [unit]
+  source: "conception M8f-bis"
+  status: implemented
+
+- id: DIAG.EXPORT.01
+  title: "Exporter un diagnostic"
+  description: "Un fichier texte, produit à la demande et après coup, qui permet d'analyser un cas loin de la machine."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "La commande existe dès qu'un fichier est ouvert, même si l'ouverture a échoué ; rien n'est envoyé."
+    - "Le fichier contient les versions, le système, le mode de décodage, les pistes, les paquets TS (les 500 premiers et 200 de part et d'autre de l'image choisie, en-têtes seulement), les entrées d'index, les messages et le journal d'événements."
+    - "Son en-tête dit ce qu'il contient et ne contient pas, dont le texte brut de FFmpeg."
+    - "Sa taille est bornée."
+  levels: [unit, ui]
+  source: "conception M8f-bis, « Export de diagnostic »"
+  status: implemented
+
+- id: DIAG.PRIV.01
+  title: "Aucun contenu ni nom réel"
+  description: "L'export ne contient ni image ni son, et aucun nom de fichier, de dossier, de serveur, de machine ou d'utilisateur."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Avec des noms et un contenu témoins, dont une URL avec identifiants et paramètres, aucun n'apparaît dans le fichier, journal compris."
+    - "Aucun octet de charge d'image ou de son."
+    - "Les textes tirés du flux (noms de service, métadonnées) sont remplacés."
+  levels: [unit]
+  source: "conception M8f-bis ; règle du porteur sur l'identité"
+  status: implemented
+
+- id: PERF.LOST.01
+  title: "Coût à l'indexation"
+  description: "La reconnaissance des images perdues ne ralentit pas sensiblement l'ouverture."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Indexation de mpts_long : au plus 2 % de plus qu'avant l'étape."
+  levels: [measure]
+  source: "conception M8f-bis, « Contraintes »"
+  status: implemented

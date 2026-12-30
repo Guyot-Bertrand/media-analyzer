@@ -47,6 +47,8 @@ pub(crate) struct LossTracker {
     /// Pertes pas encore publiées, et nombre total noté.
     found: Vec<Loss>,
     count: usize,
+    /// Voir [`LossTracker::damaged_from`].
+    damaged_from: Option<u64>,
 }
 
 impl LossTracker {
@@ -62,7 +64,20 @@ impl LossTracker {
             last: vec![none; PID_COUNT],
             found: Vec::new(),
             count: 0,
+            damaged_from: None,
         }
+    }
+
+    /// Paquet à partir duquel quelque chose a pu être perdu ou n'a pas pu être lu, tous PID confondus :
+    /// d'un trou de compteur, le dernier paquet reçu avant lui. Rien ne manque avant ce paquet.
+    pub(crate) fn damaged_from(&self) -> Option<u64> {
+        self.damaged_from
+    }
+
+    /// Le paquet `packet` n'a pas pu être lu.
+    pub(crate) fn unreadable(&mut self, packet: u64) {
+        let from = self.damaged_from.get_or_insert(packet);
+        *from = packet.min(*from);
     }
 
     /// Jonction déclarée hors bande : les compteurs de tous les PID repartent.
@@ -100,6 +115,7 @@ impl LossTracker {
         let payload = h.afc & 1 != 0;
         let next = (last.cc.wrapping_add(1)) & 0x0F;
         if h.tei {
+            self.damaged_from = Some(self.damaged_from.map_or(p.index, |d| d.min(p.index)));
             // En-tête douteux : le paquet compte pour un du PID, sans que son compteur soit cru.
             if last.cc != NONE && payload {
                 last.cc = next;
@@ -127,6 +143,10 @@ impl LossTracker {
 
     /// Perte entre les paquets `before` et `packet`.
     pub(crate) fn note(&mut self, pid: Option<u16>, before: u64, packet: u64, offset: u64) {
+        // Devant le 1er paquet, rien n'a été perdu : le fichier commence là.
+        if packet > 0 {
+            self.unreadable(before);
+        }
         if self.count < MAX_LOSSES {
             self.count += 1;
             self.found.push(Loss {

@@ -365,6 +365,23 @@ describe("errors", () => {
     }
   });
 
+  test("a missing reference names the lost picture", () => {
+    const { id, args } = errorMessage({ type: "not_decodable", reason: "missing_reference", missing: 45 });
+    for (const lang of ["fr", "en"] as const) {
+      expect(format(makeBundles(lang).slice(0, 1), id, args), lang).toContain("45");
+    }
+    // La dépendance est possible, pas démontrée.
+    expect(format(makeBundles("fr").slice(0, 1), id, args)).toContain("peut dépendre");
+    expect(format(makeBundles("en").slice(0, 1), id, args)).toContain("may depend");
+  });
+
+  test("a start that was not read is not said to be lost", () => {
+    // La même raison couvre un début reçu avant la PMT.
+    const { id, args } = errorMessage({ type: "not_decodable", reason: "start_lost" });
+    expect(format(makeBundles("fr").slice(0, 1), id, args)).not.toContain("perdu");
+    expect(format(makeBundles("en").slice(0, 1), id, args)).not.toContain("lost");
+  });
+
   test("unknown transport kinds and engine details map to generic messages", () => {
     const odd = new TransportFailure("weird" as TransportFailureKind, "EPIPE");
     expect(errorMessage(odd).id).toBe("err-transport-other");
