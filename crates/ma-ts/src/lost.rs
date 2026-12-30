@@ -307,8 +307,8 @@ pub(crate) enum Item {
     Skip(Option<u64>),
     /// Paquet d'un `discontinuity_indicator` du PCR.
     Discontinuity(u64),
-    /// Discontinuité déclarée hors bande.
-    Declared(u64),
+    /// Discontinuité déclarée hors bande, à cet offset ; vrai : un segment entier manque devant lui.
+    Declared(u64, bool),
     /// Limite reconstituée.
     Soft(u64),
 }

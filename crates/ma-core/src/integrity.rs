@@ -55,6 +55,15 @@ pub enum Integrity {
     StartLost(LostStart),
 }
 
+/// Ce dont une image entière peut dépendre, et qui manque ou est abîmé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DependsOn {
+    /// Image perdue ou abîmée, de ce `decode_idx`.
+    Picture(u32),
+    /// Images d'un segment absent (HLS, DASH) : elles n'ont pas d'entrée, donc pas de rang.
+    AbsentSegment,
+}
+
 /// Origine d'un horodatage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StampSource {

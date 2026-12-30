@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use libfuzzer_sys::fuzz_target;
-use ma_core::{Integrity, LostWhy, VecSink};
+use ma_core::{DependsOn, Integrity, LostWhy, VecSink};
 use ma_io::testing::MemSource;
 use ma_store::{MAX_EVENT_PAYLOAD, ReadLane, StoreOptions, Workspace};
 use ma_ts::{IndexOptions, MAX_LOST_PICTURES, PacketFormat, TsIndex, detect_format, index};
@@ -76,7 +76,7 @@ fuzz_target!(|data: &[u8]| {
             };
             // La cause d'une image dégradée la précède en ordre de décodage.
             assert!(
-                au.depends_on.is_none_or(|cause| cause < i),
+                !matches!(au.depends_on, Some(DependsOn::Picture(cause)) if cause >= i),
                 "PID {pid:#x}, entrée {i} : dépend de {:?}",
                 au.depends_on
             );

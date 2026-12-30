@@ -64,6 +64,7 @@ err-not-decodable-leading-of-first-rap = Picture not decodable: it depends on mi
 err-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
 err-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
 err-not-decodable-start-lost = Picture not decodable: its start was not read, and what remains cannot be decoded.
+err-not-decodable-absent-segment = Picture not decodable: it may depend on pictures of a missing segment.
 err-not-decodable-missing-reference = { $missing ->
     [unknown] Picture not decodable: it may depend on a lost or damaged picture.
    *[other] Picture not decodable: it may depend on picture { $missing }, lost or damaged.
@@ -378,6 +379,7 @@ lost-packets-unknown = Unknown number of packets lost
 lost-pts-estimated = PTS { $pts } (estimated)
 lost-pts-unknown = PTS unknown
 lost-numbers-approximate = The numbers of the following pictures are approximate.
+lost-depends-segment = May depend on pictures of a missing segment
 lost-depends = { $state ->
     [lost] May depend on picture { $n }, whose start is missing
    *[damaged] May depend on picture { $n }, damaged

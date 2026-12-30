@@ -117,6 +117,20 @@ describe("lost and degraded thumbnails", () => {
     expect(within(card(15)).queryByTestId("thumb-undecodable")).toBeNull();
   });
 
+  test("a picture that needs an absent segment says so once", async () => {
+    covers("LOST.UI.02", "SEG.MISSING.01");
+    const nav = syntheticNavEngine({ items: (i) => (i.pres_idx === 11 || i.pres_idx === 13 ? { ...i, absent_segment: true } : i) });
+    renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests.at(-1)).toContain(11));
+    expect(mark(11)).toHaveTextContent("Dégradée");
+    expect(tip(11)).toContain("Peut dépendre d'images d'un segment absent");
+    act(() => nav.transport.emit({ type: "frame", session: 1, ticket: 1011, outcome: { type: "failed", error: { type: "not_decodable", reason: "absent_segment" } } }));
+    await waitFor(() => expect(within(card(11)).getByTestId("thumb-undecodable")).toHaveTextContent("non décodable"));
+    expect(tip(11)).toContain("elle peut dépendre d’images d’un segment absent");
+    expect(tip(11).match(/dépendre/g)).toHaveLength(1);
+    expect(mark(13)).toHaveTextContent("Dégradée");
+  });
+
   test("pictures after a cut head do not say it is lost", async () => {
     covers("LOST.UI.02");
     for (const why of ["capture_start", "before_pmt"] as const) {

@@ -189,6 +189,11 @@ pub(crate) const API_NOT_DECODABLE_MISSING_REFERENCE: MsgDef = MsgDef {
     id: "api-not-decodable-missing-reference",
     params: &["missing"],
 };
+/// Image que le décodeur ne rend pas, et qui peut dépendre d'images d'un segment absent.
+pub(crate) const API_NOT_DECODABLE_ABSENT_SEGMENT: MsgDef = MsgDef {
+    id: "api-not-decodable-absent-segment",
+    params: &[],
+};
 /// Écriture conditionnelle des réglages refusée : ils ont changé depuis leur lecture.
 pub(crate) const API_SETTINGS_CHANGED: MsgDef = MsgDef {
     id: "api-settings-changed",
@@ -1380,6 +1385,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_NOT_DECODABLE_OUT_OF_RANGE,
     API_NOT_DECODABLE_START_LOST,
     API_NOT_DECODABLE_MISSING_REFERENCE,
+    API_NOT_DECODABLE_ABSENT_SEGMENT,
     DECODE_FAILED,
     DECODE_AMBIGUOUS,
     DECODE_FALLBACK,

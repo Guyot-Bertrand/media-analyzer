@@ -138,9 +138,9 @@ use std::time::Duration;
 
 use ma_core::descriptors::{TimingDescriptors, VideoDescriptors};
 use ma_core::{
-    Cause, Codec, CountDoubt, DiscCursor, Discontinuities, Family, FrameEntry, Integrity, Leading,
-    LostCount, LostStart, LostWhy, Message, MessageSink, Param, PictureType, Progress, RapKind,
-    Severity, Signal, StampFlags, StampSource, TsUnwrapper,
+    Cause, Codec, CountDoubt, DependsOn, DiscCursor, Discontinuities, Family, FrameEntry,
+    Integrity, Leading, LostCount, LostStart, LostWhy, Message, MessageSink, Param, PictureType,
+    Progress, RapKind, Severity, Signal, StampFlags, StampSource, TsUnwrapper,
 };
 use ma_es::{
     AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
@@ -269,9 +269,9 @@ pub struct AuInfo {
     pub dts_estimated: Option<i64>,
     /// D'autres images peuvent en dépendre ([`AuMeta::reference`], d'un des champs).
     pub reference: bool,
-    /// `decode_idx` de la première image perdue ou abîmée dont celle-ci dépend, depuis le point d'accès
+    /// Première image perdue ou abîmée, ou segment absent, dont celle-ci dépend, depuis le point d'accès
     /// d'où elle se décode ; `None` aussi pour une entrée au début perdu.
-    pub depends_on: Option<u32>,
+    pub depends_on: Option<DependsOn>,
 }
 
 #[allow(clippy::missing_fields_in_debug, reason = "`reference` : voir le type")]
@@ -461,9 +461,28 @@ struct Record {
     lost_packets: u8,
     /// Voir [`origins_of`].
     origins: u8,
-    /// Début perdu : le compte de [`Integrity::to_parts`] ; sinon `depends_on + 1`, 0 si rien.
+    /// Début perdu : le compte de [`Integrity::to_parts`] ; sinon `depends_on` ([`dependence_code`]).
     detail: u32,
 }
+
+/// `depends_on` d'une ligne de détail : 0 si rien, [`ABSENT_SEGMENT`], sinon le rang de décodage + 1.
+fn dependence_code(cause: Option<DependsOn>) -> u32 {
+    match cause {
+        None => 0,
+        Some(DependsOn::Picture(idx)) => idx.saturating_add(1).min(ABSENT_SEGMENT - 1),
+        Some(DependsOn::AbsentSegment) => ABSENT_SEGMENT,
+    }
+}
+
+/// Inverse de [`dependence_code`].
+fn dependence_of(code: u32) -> Option<DependsOn> {
+    match code {
+        ABSENT_SEGMENT => Some(DependsOn::AbsentSegment),
+        _ => code.checked_sub(1).map(DependsOn::Picture),
+    }
+}
+
+const ABSENT_SEGMENT: u32 = u32::MAX;
 
 /// Lecteur petit-boutiste d'une ligne de détail (aucune panique : `None` en fin de ligne).
 struct RowReader<'a>(&'a [u8]);
@@ -691,7 +710,7 @@ impl Record {
             depends_on: if integrity.is_start_lost() {
                 None
             } else {
-                self.detail.checked_sub(1)
+                dependence_of(self.detail)
             },
         }
     }
@@ -2341,8 +2360,10 @@ struct EntryBuilder {
     skipped: Vec<u64>,
     /// Offset du dernier paquet de la dernière access unit reçue ou écartée.
     last_end_offset: u64,
-    /// Images perdues ou abîmées dont dépendent les suivantes.
+    /// Images perdues ou abîmées, et segments absents, dont dépendent les suivantes.
     taint: Taint,
+    /// Offsets où reprend le flux après un segment absent, tant qu'aucune image publiée ne les a atteints.
+    absent: VecDeque<u64>,
 }
 
 impl EntryBuilder {
@@ -2394,6 +2415,7 @@ impl EntryBuilder {
             skipped: Vec::new(),
             last_end_offset: 0,
             taint: Taint::default(),
+            absent: VecDeque::new(),
         }
     }
 
@@ -2726,7 +2748,10 @@ impl EntryBuilder {
 
     /// Discontinuité déclarée atteinte par le paquet d'offset `offset` : le 1er RAP commencé à
     /// partir de ce paquet ouvre un segment de PTS, sans `ts-pts-discontinuity`.
-    fn declare(&mut self, offset: u64) {
+    fn declare(&mut self, offset: u64, absent: bool) {
+        if absent {
+            self.absent.push_back(offset);
+        }
         self.discontinuity.get_or_insert(offset);
         self.declared = true;
     }
@@ -3543,7 +3568,7 @@ impl EntryBuilder {
         out
     }
 
-    /// Écrit dans `rec` l'image perdue ou abîmée dont elle dépend ([`AuInfo::depends_on`]).
+    /// Écrit dans `rec` ce dont elle dépend et qui manque ou est abîmé ([`AuInfo::depends_on`]).
     fn depend(&mut self, rec: &mut Record, decode_idx: u32) {
         // HEVC : une image dite non référence peut servir aux sous-couches supérieures.
         let used = rec.origins & ORIGIN_REFERENCE != 0 || self.codec == Codec::Hevc;
@@ -3552,6 +3577,13 @@ impl EntryBuilder {
             Integrity::Damaged if used => Harm::Damaged,
             Integrity::Damaged | Integrity::Whole => Harm::None,
         };
+        while self
+            .absent
+            .pop_front_if(|at| *at <= rec.start_packet)
+            .is_some()
+        {
+            self.taint.absent(decode_idx);
+        }
         let cause = self.taint.follow(&Picture {
             decode_idx,
             pres_idx: rec.pres_idx,
@@ -3561,7 +3593,7 @@ impl EntryBuilder {
         });
         // Le détail d'un début perdu est son compte.
         if harm != Harm::StartLost {
-            rec.detail = cause.map_or(0, |c| c.saturating_add(1));
+            rec.detail = dependence_code(cause);
         }
     }
 
@@ -3923,7 +3955,7 @@ impl Track {
                 Item::Discontinuity(at) => {
                     self.builder.discontinuity.get_or_insert(at);
                 }
-                Item::Declared(at) => self.builder.declare(at),
+                Item::Declared(at, absent) => self.builder.declare(at, absent),
                 Item::Soft(at) => self.builder.soft(at),
             }
         }
@@ -4674,7 +4706,7 @@ impl<'o> Indexer<'o> {
             if lost {
                 track.gate.stream_loss(offset, packet);
             }
-            track.pass(Item::Declared(offset), sink);
+            track.pass(Item::Declared(offset, lost), sink);
         }
         self.units.declare();
         self.clock.declare(offset);
@@ -6426,7 +6458,7 @@ mod tests {
             }),
             pts_source: StampSource::Unknown,
             dts_estimated: Some(5),
-            depends_on: Some(2),
+            depends_on: Some(DependsOn::Picture(2)),
             ..whole
         };
         let text = format!("{lost:?}");
@@ -6434,7 +6466,7 @@ mod tests {
             "integrity: StartLost(",
             "pts_source: Unknown",
             "dts_estimated: 5",
-            "depends_on: 2",
+            "depends_on: Picture(2)",
         ] {
             assert!(text.contains(part), "{part} : {text}");
         }
@@ -7680,7 +7712,10 @@ mod tests {
             (au.integrity, au.pts_source, au.dts_estimated),
             (Integrity::Damaged, StampSource::Read, None)
         );
-        assert_eq!((au.reference, au.depends_on), (true, Some(7)));
+        assert_eq!(
+            (au.reference, au.depends_on),
+            (true, Some(DependsOn::Picture(7)))
+        );
         assert!(!base.entry(0).start_lost);
         assert_eq!(
             (au.random_access, au.ends),

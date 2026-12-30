@@ -68,6 +68,7 @@
     - "La miniature d'une image abîmée porte la marque sans survol."
     - "Après la perte d'une image I, les images qui en dépendent sont marquées jusqu'au point d'accès suivant."
     - "Une image que le décodeur ne rend pas reste « Non décodable », avec une raison qui nomme l'image manquante."
+    - "Après un segment absent (HLS, DASH), les images reçues dont des références peuvent y être sont marquées jusqu'au point d'accès suivant, avec « segment absent » pour cause ; si le segment d'après commence sur une IDR, aucune ne l'est."
   levels: [unit, ui]
   source: "conception M8f-bis, « Décodage et affichage »"
   status: validated

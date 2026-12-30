@@ -30,7 +30,7 @@
 
 use std::cell::Cell;
 
-use ma_core::{AuSource, FrameEntry, PictureType, RapKind, StampSource};
+use ma_core::{AuSource, DependsOn, FrameEntry, PictureType, RapKind, StampSource};
 use ma_decode::{Exhausted, first_decodable_within, first_rap_within, last_decodable_within};
 use ma_open::{FrameInfo, MediaFile};
 
@@ -437,7 +437,10 @@ impl<'a> Raps<'a> {
 
 /// Image perdue ou abîmée dont peut dépendre l'image `info`.
 fn degraded_by(src: &dyn AuSource, info: &FrameInfo) -> Option<DegradedBy> {
-    let cause = src.entry(info.depends_on?)?;
+    let DependsOn::Picture(cause) = info.depends_on? else {
+        return None;
+    };
+    let cause = src.entry(cause)?;
     Some(DegradedBy {
         pres_idx: cause.pres_idx,
         decode_idx: cause.decode_idx,
@@ -445,7 +448,8 @@ fn degraded_by(src: &dyn AuSource, info: &FrameInfo) -> Option<DegradedBy> {
     })
 }
 
-/// Raison d'une image entière que le décodeur ne rend pas, si une image perdue ou abîmée peut l'expliquer ;
+/// Raison d'une image entière que le décodeur ne rend pas, si une image perdue ou abîmée, ou un segment absent, peut
+/// l'expliquer ;
 /// `None` : cause inconnue ou illisible, ou image elle-même abîmée (ses propres octets perdus suffisent).
 pub(crate) fn missing_reference(
     media: &dyn MediaFile,
@@ -456,6 +460,12 @@ pub(crate) fn missing_reference(
     let info = media.frame_info(video, decode_idx).ok().flatten()?;
     if info.damaged {
         return None;
+    }
+    if info.depends_on == Some(DependsOn::AbsentSegment) {
+        return Some(ApiError::NotDecodable {
+            reason: NotDecodableReason::AbsentSegment,
+            missing: None,
+        });
     }
     let cause = degraded_by(src, &info)?;
     Some(ApiError::NotDecodable {
@@ -519,6 +529,7 @@ pub(crate) fn window(
                 pts_unknown: info.pts_source == StampSource::Unknown,
                 dts_estimated: info.dts_estimated,
                 degraded_by: degraded_by(src, &info),
+                absent_segment: info.depends_on == Some(DependsOn::AbsentSegment),
             });
         }
         let Some(next) = pres_idx.checked_add(1) else {

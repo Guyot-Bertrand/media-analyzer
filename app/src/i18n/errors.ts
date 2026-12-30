@@ -56,6 +56,7 @@ const NOT_DECODABLE = {
   out_of_range: "err-not-decodable-out-of-range",
   start_lost: "err-not-decodable-start-lost",
   missing_reference: "err-not-decodable-missing-reference",
+  absent_segment: "err-not-decodable-absent-segment",
 } as const satisfies Record<NotDecodableReason, string>;
 
 const UNSUPPORTED = {

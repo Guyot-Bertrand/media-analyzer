@@ -1,14 +1,14 @@
-//! Images qui dépendent d'une image perdue ou abîmée ([`crate::AuInfo::depends_on`]), en ordre de
+//! Images qui dépendent d'une image perdue ou abîmée, ou d'un segment absent ([`crate::AuInfo::depends_on`]), en ordre de
 //! décodage. Pur : ni flux, ni base.
 //!
 //! Une image ne dépend que de ce qui suit le point d'accès d'où son décodage peut partir, choisi
 //! comme `ma_decode::start_for` le choisit : le dernier qui suffise, donc celui d'avant pour une
 //! image de tête sautable ou une image de la fenêtre d'une reprise. Sa cause est la première image
-//! perdue ou abîmée depuis ce point.
+//! perdue ou abîmée, ou le premier segment absent, depuis ce point.
 
 use std::collections::VecDeque;
 
-use ma_core::{Leading, RapKind};
+use ma_core::{DependsOn, Leading, RapKind};
 
 /// Points d'accès gardés au plus. Au-delà d'une IDR, seuls s'accumulent les points de reprise ; il
 /// faudrait que plus de fenêtres se recouvrent pour qu'un point oublié serve encore : l'image
@@ -34,6 +34,28 @@ pub(crate) struct Picture {
     pub(crate) harm: Harm,
 }
 
+/// Cause, dans l'ordre de décodage : un segment absent passe avant l'image qui le suit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Cause {
+    /// Rang de l'image, ou de celle qui suit le segment absent.
+    at: u32,
+    picture: bool,
+}
+
+impl Cause {
+    fn picture(at: u32) -> Cause {
+        Cause { at, picture: true }
+    }
+
+    fn named(self) -> DependsOn {
+        if self.picture {
+            DependsOn::Picture(self.at)
+        } else {
+            DependsOn::AbsentSegment
+        }
+    }
+}
+
 /// Point d'accès, et les causes venues depuis, avant le suivant.
 #[derive(Debug, Default)]
 struct Access {
@@ -42,10 +64,10 @@ struct Access {
     pres_idx: u32,
     /// Le début d'une image est perdu depuis.
     lost: bool,
-    first: Option<u32>,
+    first: Option<Cause>,
     /// Première cause parmi ses images de tête sautables : ce qui le suit en présentation n'en dépend
     /// pas.
-    leading: Option<u32>,
+    leading: Option<Cause>,
 }
 
 /// État d'une vidéo.
@@ -53,7 +75,7 @@ struct Access {
 pub(crate) struct Taint {
     accesses: VecDeque<Access>,
     /// Première cause d'avant les points gardés.
-    before: Option<u32>,
+    before: Option<Cause>,
     /// Le dernier point d'accès de la vidéo est le dernier gardé (ni approché, ni au début perdu) :
     /// les images sautables sont les siennes.
     leads: bool,
@@ -64,13 +86,13 @@ pub(crate) struct Taint {
 }
 
 /// La plus ancienne de deux causes.
-fn older(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+fn older(a: Option<Cause>, b: Option<Cause>) -> Option<Cause> {
     a.into_iter().chain(b).min()
 }
 
 impl Taint {
     /// Suit l'image `p` ; rend la cause dont elle dépend.
-    pub(crate) fn follow(&mut self, p: &Picture) -> Option<u32> {
+    pub(crate) fn follow(&mut self, p: &Picture) -> Option<DependsOn> {
         if p.rap != RapKind::None {
             self.leads = p.rap.is_start() && p.harm != Harm::StartLost;
             if self.leads {
@@ -92,7 +114,25 @@ impl Taint {
         if p.harm != Harm::None {
             self.mark(p, skippable);
         }
-        cause
+        cause.map(Cause::named)
+    }
+
+    /// Un segment manque devant l'image `next`, la prochaine suivie.
+    pub(crate) fn absent(&mut self, next: u32) {
+        let slot = match self.accesses.back_mut() {
+            Some(a) => {
+                // Un point d'accès y est peut-être : les images de tête qui restent ne sont pas celles d'avant.
+                a.lost = true;
+                &mut a.first
+            }
+            None => &mut self.before,
+        };
+        slot.get_or_insert(Cause {
+            at: next,
+            picture: false,
+        });
+        self.damaged = None;
+        self.any = true;
     }
 
     fn enter(&mut self, p: &Picture) {
@@ -122,7 +162,7 @@ impl Taint {
     }
 
     /// Première cause depuis le dernier point d'accès qui suffise à l'image `p`.
-    fn cause_of(&self, p: &Picture, skippable: bool) -> Option<u32> {
+    fn cause_of(&self, p: &Picture, skippable: bool) -> Option<Cause> {
         let mut found = None;
         let mut nearest = true;
         for a in self.accesses.iter().rev() {
@@ -150,14 +190,15 @@ impl Taint {
         // Même perte que l'image d'avant, abîmée à sa fin : c'est celle-ci qui manque.
         let previous = self
             .damaged
-            .filter(|&d| d.checked_add(1) == Some(p.decode_idx));
+            .filter(|&d| d.checked_add(1) == Some(p.decode_idx))
+            .map(Cause::picture);
         if p.harm == Harm::StartLost && previous.is_some() {
             for slot in [&mut *first, &mut *leading] {
                 *slot = slot.filter(|_| *slot != previous);
             }
         }
         let slot = if skippable { leading } else { first };
-        slot.get_or_insert(p.decode_idx);
+        slot.get_or_insert(Cause::picture(p.decode_idx));
         self.damaged = (p.harm == Harm::Damaged).then_some(p.decode_idx);
         self.any = true;
     }
@@ -177,6 +218,14 @@ mod tests {
         }
     }
 
+    /// Rang de l'image en cause.
+    fn rank(cause: Option<DependsOn>) -> Option<u32> {
+        cause.map(|c| match c {
+            DependsOn::Picture(idx) => idx,
+            DependsOn::AbsentSegment => panic!("aucun segment absent"),
+        })
+    }
+
     /// Causes d'images en ordre de présentation = ordre de décodage : points d'accès et dégâts donnés.
     fn causes(n: u32, raps: &[(u32, RapKind)], harms: &[(u32, Harm)]) -> Vec<Option<u32>> {
         let mut t = Taint::default();
@@ -187,13 +236,13 @@ mod tests {
         };
         (0..n)
             .map(|i| {
-                t.follow(&Picture {
+                rank(t.follow(&Picture {
                     decode_idx: i,
                     pres_idx: i,
                     rap: at(i),
                     leading: Leading::None,
                     harm: harms.iter().find(|h| h.0 == i).map_or(Harm::None, |h| h.1),
-                })
+                }))
             })
             .collect()
     }
@@ -283,16 +332,18 @@ mod tests {
         .into_iter()
         .zip(0u32..)
         .map(|((pres_idx, rap, leading), decode_idx)| {
-            t.follow(&Picture {
-                decode_idx,
-                pres_idx,
-                rap,
-                leading,
-                harm: harms
-                    .iter()
-                    .find(|h| h.0 == decode_idx)
-                    .map_or(Harm::None, |h| h.1),
-            })
+            rank(
+                t.follow(&Picture {
+                    decode_idx,
+                    pres_idx,
+                    rap,
+                    leading,
+                    harm: harms
+                        .iter()
+                        .find(|h| h.0 == decode_idx)
+                        .map_or(Harm::None, |h| h.1),
+                }),
+            )
         })
         .collect()
     }
@@ -329,7 +380,7 @@ mod tests {
                     11 | 12 | 21 | 22 => (i - 1, Leading::Skippable),
                     _ => (i, Leading::None),
                 };
-                got.push(t.follow(&Picture {
+                got.push(rank(t.follow(&Picture {
                     decode_idx: i,
                     pres_idx,
                     rap: match i {
@@ -343,7 +394,7 @@ mod tests {
                         3 if with_loss => Harm::StartLost,
                         _ => Harm::None,
                     },
-                }));
+                })));
             }
             assert_eq!(got[21..], [Some(20); 5], "{with_loss}");
             let heads = with_loss.then_some(3);
@@ -363,8 +414,58 @@ mod tests {
                 leading: Leading::None,
                 harm: if i == 0 { Harm::StartLost } else { Harm::None },
             });
-            assert_eq!(got, (i > 0).then_some(0), "{i}");
+            assert_eq!(rank(got), (i > 0).then_some(0), "{i}");
             assert!(t.accesses.len() <= MAX_ACCESSES);
+        }
+    }
+
+    /// Segment absent devant l'image `absent` : causes de 20 images, comme [`causes`].
+    fn after_absent(
+        absent: u32,
+        raps: &[(u32, RapKind)],
+        harms: &[(u32, Harm)],
+    ) -> Vec<Option<DependsOn>> {
+        let mut t = Taint::default();
+        (0..20)
+            .map(|i| {
+                if i == absent {
+                    t.absent(i);
+                }
+                t.follow(&Picture {
+                    decode_idx: i,
+                    pres_idx: i,
+                    rap: raps
+                        .iter()
+                        .find(|r| r.0 == i)
+                        .map_or(RapKind::None, |r| r.1),
+                    leading: Leading::None,
+                    harm: harms.iter().find(|h| h.0 == i).map_or(Harm::None, |h| h.1),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_absent_segment_is_a_cause() {
+        let raps = [(0, IDR), (10, IDR)];
+        let marked = |r: std::ops::Range<u32>, cause| -> Vec<_> {
+            (0..20).map(|i| r.contains(&i).then_some(cause)).collect()
+        };
+        let absent = DependsOn::AbsentSegment;
+        // Jusqu'au point d'accès suivant ; devant lui, rien.
+        assert_eq!(after_absent(5, &raps, &[]), marked(5..10, absent));
+        assert_eq!(after_absent(10, &raps, &[]), vec![None; 20]);
+        // Avant tout point d'accès.
+        assert_eq!(after_absent(0, &raps[1..], &[]), marked(0..10, absent));
+        // Une reprise n'est juste qu'à la fin de sa fenêtre.
+        let window = [(0, IDR), (10, recovery(5, true))];
+        assert_eq!(after_absent(10, &window, &[]), marked(10..15, absent));
+        // La première cause reste la cause, d'un côté comme de l'autre.
+        for harm in [Harm::Damaged, Harm::StartLost] {
+            let got = after_absent(5, &raps, &[(5, harm), (7, harm)]);
+            assert_eq!(got, marked(5..10, absent), "{harm:?}");
+            let got = after_absent(5, &raps, &[(4, Harm::Damaged), (5, harm)]);
+            assert_eq!(got, marked(5..10, DependsOn::Picture(4)), "{harm:?}");
         }
     }
 }

@@ -129,8 +129,8 @@ export function ThumbCard(p: ThumbCardProps): JSX.Element {
     tip = parts.join(t("thumb-tip-sep"));
     if (!i.decodable) tip += `\n${t("thumb-tip-undecodable")}`;
     const why = degradedDetail(t, i);
-    // Le refus du décodeur nomme déjà l'image dont celle-ci peut dépendre.
-    const named = result?.type === "failed" && result.error.type === "not_decodable" && result.error.reason === "missing_reference";
+    // Le refus du décodeur dit déjà de quoi celle-ci peut dépendre.
+    const named = result?.type === "failed" && result.error.type === "not_decodable" && (result.error.reason === "missing_reference" || result.error.reason === "absent_segment");
     if (why !== null && !named) tip += `\n${why}`;
   }
   if (unknownType) tip += `\n${t("type-unknown-tip")}`;

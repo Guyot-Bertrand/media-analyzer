@@ -10,7 +10,7 @@ use ma_decode::{AuSource, DecodeErrorKind, DecodeEvent, FrameError, ModePref, No
 use ma_testkit::cut::{SourcePicture, drop_packets, picture_map, split_heads};
 use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_testkit::{corpus_file, manifest, require_vaapi};
-use ma_ts::TsAuSource;
+use ma_ts::{DependsOn, TsAuSource};
 
 /// Source du flux `ts`, écrit dans un fichier temporaire (rendu : il vit autant que la source).
 fn source_of(ts: &[u8]) -> (tempfile::TempDir, Arc<TsAuSource>) {
@@ -182,7 +182,11 @@ fn heads_of_a_lost_cra_miss_it() {
             for head in &heads {
                 let what = format!("CRA {}, image {}, {pref:?}", cra.decode, head.decode);
                 let au = src.au_info(head.decode).unwrap().unwrap();
-                assert_eq!(au.depends_on, Some(cra.decode), "{what}");
+                assert_eq!(
+                    au.depends_on,
+                    Some(DependsOn::Picture(cra.decode)),
+                    "{what}"
+                );
                 match nav.frame(head.pres, band(m.dims()), None, &never) {
                     Ok(f) => assert_eq!(f.pres_idx, head.pres, "{what}"),
                     Err(FrameError::Decoder(e)) => {

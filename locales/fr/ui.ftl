@@ -64,6 +64,7 @@ err-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d�
 err-not-decodable-broken-link = Image non décodable : elle dépend d’images remplacées par un raccordement (lien rompu).
 err-not-decodable-out-of-range = Image non décodable : numéro d’image hors du fichier.
 err-not-decodable-start-lost = Image non décodable : son début n’a pas été lu, et le reste ne suffit pas à la décoder.
+err-not-decodable-absent-segment = Image non décodable : elle peut dépendre d’images d’un segment absent.
 err-not-decodable-missing-reference = { $missing ->
     [unknown] Image non décodable : elle peut dépendre d’une image perdue ou abîmée.
    *[other] Image non décodable : elle peut dépendre de l’image { $missing }, perdue ou abîmée.
@@ -378,6 +379,7 @@ lost-packets-unknown = Nombre de paquets perdus inconnu
 lost-pts-estimated = PTS { $pts } (estimé)
 lost-pts-unknown = PTS inconnu
 lost-numbers-approximate = Les numéros des images suivantes sont approximatifs.
+lost-depends-segment = Peut dépendre d'images d'un segment absent
 lost-depends = { $state ->
     [lost] Peut dépendre de l'image { $n }, dont le début manque
    *[damaged] Peut dépendre de l'image { $n }, abîmée

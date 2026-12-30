@@ -413,6 +413,7 @@ api-not-decodable-leading-of-first-rap = Picture not decodable: it depends on mi
 api-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
 api-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
 api-not-decodable-start-lost = Picture not decodable: its start was not read, and what remains cannot be decoded.
+api-not-decodable-absent-segment = Picture not decodable: it may depend on pictures of a missing segment.
 api-not-decodable-missing-reference = { $missing ->
     [unknown] Picture not decodable: it may depend on a lost or damaged picture.
    *[other] Picture not decodable: it may depend on picture { $missing }, lost or damaged.

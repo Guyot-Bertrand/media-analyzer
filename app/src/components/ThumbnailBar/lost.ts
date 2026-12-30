@@ -75,15 +75,16 @@ export function lostDetail(t: Translate, item: LostItem): string[] {
   return lines;
 }
 
-/** L'image a perdu des octets, ou peut dépendre d'une image perdue ou abîmée. */
+/** L'image a perdu des octets, ou peut dépendre d'une image perdue ou abîmée, ou d'un segment absent. */
 export function isDegraded(i: FrameItem): boolean {
-  return !isLost(i) && (i.damaged || i.degraded_by !== undefined);
+  return !isLost(i) && (i.damaged || i.degraded_by !== undefined || i.absent_segment === true);
 }
 
 /** Pourquoi l'image est dégradée (ses propres octets d'abord) ; `null` si elle ne l'est pas. */
 export function degradedDetail(t: Translate, i: FrameItem): string | null {
   if (isLost(i)) return null;
   if (i.damaged) return t("thumb-tip-damaged");
+  if (i.absent_segment === true) return t("lost-depends-segment");
   const by = i.degraded_by;
   // `lost` vaut aussi pour un début d'avant le fichier ou la PMT : il manque, il n'est pas dit perdu.
   return by === undefined ? null : t("lost-depends", { n: by.pres_idx, state: by.lost ? "lost" : "damaged" });

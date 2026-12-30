@@ -201,7 +201,13 @@ fn window_shows_lost_pictures() {
 
     let s = open(&t, &ts);
     let json = serde_json::to_string(&window(&t, s)).unwrap();
-    for name in ["lost", "unknown", "dts_estimated", "degraded_by"] {
+    for name in [
+        "lost",
+        "unknown",
+        "dts_estimated",
+        "degraded_by",
+        "absent_segment",
+    ] {
         assert!(!json.contains(name), "{name}");
     }
 }
@@ -376,6 +382,74 @@ fn missing_reference_names_the_picture() {
     for pres in [49, 75] {
         assert_eq!(decoded(&t, s, pres), Ok(()), "image {pres}");
     }
+}
+
+/// Segment absent, puis reprise au milieu d'un GOP ou sur un point d'accès à images de tête : les images qui en
+/// dépendent sont dites dégradées, et celles que le décodeur ne rend pas disent pourquoi.
+#[covers("LOST.UI.02", "SEG.MISSING.01")]
+#[test]
+fn an_absent_segment_is_named() {
+    let mut refused = 0;
+    for (name, inside) in [
+        ("h264_720p_nob", true),
+        ("hevc_720p_open_gop", false),
+        ("hevc_720p_open_gop", true),
+    ] {
+        let t = engine_with_ffmpeg();
+        let (ts, map) = load(name);
+        let access: Vec<usize> = (1..map.len()).filter(|&i| map[i].kind == 'I').collect();
+        let (from, to) = (access[0], access[1] + if inside { 7 } else { 0 });
+        let next = if inside { access[2] } else { to };
+        let at = |k: usize| map[k].packets[0] as usize * 188;
+        let dir = t.files.path();
+        std::fs::write(dir.join("0.ts"), &ts[..at(from)]).unwrap();
+        std::fs::write(dir.join("2.ts"), &ts[at(to)..]).unwrap();
+        let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n\
+                    #EXTINF:1,\n0.ts\n#EXTINF:1,\n1.ts\n#EXTINF:8,\n2.ts\n#EXT-X-ENDLIST\n";
+        std::fs::write(dir.join("v.m3u8"), list).unwrap();
+        let main = dir.join("main.m3u8");
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nv.m3u8\n";
+        std::fs::write(&main, master).unwrap();
+        let s = t.open(&main, None);
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+        let s = t.analyze_variant(s, Some(0)).unwrap();
+        while wait_state(&t.rx, SessionState::Ready, WAIT) != Some(s) {}
+        wait_index(&t, &t.rx);
+
+        let what = format!("{name}, reprise en {to}");
+        let all = window(&t, s);
+        assert_eq!(all.len(), map.len() - (to - from), "{what}");
+        let mut marked = 0;
+        for item in &all {
+            let rank = item.decode_idx as usize;
+            let k = if rank < from { rank } else { rank + to - from };
+            let needs = k >= to && k != next && (k < next || map[k].pres < map[next].pres);
+            assert_eq!(item.absent_segment, needs, "{what}, image {k}");
+            assert_eq!(
+                (item.degraded_by, item.lost),
+                (None, None),
+                "{what}, image {k}"
+            );
+            marked += u32::from(needs);
+            if (from.saturating_sub(2)..from + 20).contains(&rank) {
+                match decoded(&t, s, item.pres_idx) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        let reason = NotDecodableReason::AbsentSegment;
+                        let absent = ApiError::NotDecodable {
+                            reason,
+                            missing: None,
+                        };
+                        assert!(needs, "{what}, image {k} : {e:?}");
+                        assert_eq!(e, absent, "{what}, image {k}");
+                        refused += 1;
+                    }
+                }
+            }
+        }
+        assert!(marked > 0, "{what}");
+    }
+    assert!(refused > 0, "aucune image refusée");
 }
 
 /// Deux pertes dans un GOP : la seconde image, elle-même abîmée et refusée par le décodeur, n'accuse pas la première.

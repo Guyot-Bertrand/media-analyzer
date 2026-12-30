@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use ma_core::{Alignment, AuSource, Codec, FrameEntry, Integrity, Progress, StampSource};
+use ma_core::{
+    Alignment, AuSource, Codec, DependsOn, FrameEntry, Integrity, Progress, StampSource,
+};
 use ma_es::ParamSet;
 use ma_io::{Cancel, FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
 use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
@@ -753,8 +755,8 @@ pub struct FrameInfo {
     pub dts_estimated: Option<i64>,
     /// D'autres images peuvent en dépendre. Connu pour un TS seulement ; faux ailleurs.
     pub reference: bool,
-    /// `decode_idx` de l'image perdue ou abîmée dont celle-ci dépend (TS).
-    pub depends_on: Option<u32>,
+    /// Ce qui manque ou est abîmé et dont celle-ci peut dépendre (TS).
+    pub depends_on: Option<DependsOn>,
 }
 
 /// Image située par sa position ([`MediaFile::locate_frame_on`]).

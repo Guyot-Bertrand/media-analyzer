@@ -49,6 +49,8 @@ pub use index::{
 };
 pub use loss::Loss;
 pub use lost::MAX_LOST_PICTURES;
+/// Ce dont une image peut dépendre ([`AuInfo::depends_on`]).
+pub use ma_core::DependsOn;
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).

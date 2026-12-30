@@ -303,7 +303,7 @@ export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no
 /**
  * Raison d'un `ApiError::NotDecodable`.
  */
-export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range" | "start_lost" | "missing_reference";
+export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range" | "start_lost" | "missing_reference" | "absent_segment";
 
 /**
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
@@ -1019,7 +1019,12 @@ dts_estimated?: number,
 /**
  * Image perdue ou abîmée dont celle-ci peut dépendre.
  */
-degraded_by?: DegradedBy, };
+degraded_by?: DegradedBy,
+/**
+ * L'image peut dépendre d'images d'un segment absent (HLS, DASH), qui n'ont pas de numéro ; absent : faux.
+ * `degraded_by` est alors absent.
+ */
+absent_segment?: boolean, };
 
 /**
  * Images du mode `mode` de la piste `video`, en ordre de présentation croissant.

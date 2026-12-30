@@ -21,7 +21,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use ma_core::{
-    AuSource, Codec, FrameEntry, Integrity, LostCount, Message, MessageSink, RapKind, StampSource,
+    AuSource, Codec, DependsOn, FrameEntry, Integrity, LostCount, Message, MessageSink, RapKind,
+    StampSource,
 };
 use ma_io::{IoError, ReadAt, read_head};
 use ma_open::ott::VariantRef;
@@ -1030,7 +1031,7 @@ struct Entry {
     dts: Option<i64>,
     dts_estimated: Option<i64>,
     integrity: Integrity,
-    depends_on: Option<u32>,
+    depends_on: Option<DependsOn>,
 }
 
 /// Première entrée de `video` qui n'est pas `before` ; celles qui le sont précèdent toutes les autres.
@@ -1212,7 +1213,16 @@ fn entries(
             .opt("dts-estimated", e.dts_estimated);
         l = integrity(rap(l, e.frame.rap), e.integrity)
             .kv("leading", Safe::of(e.frame.leading))
-            .opt("depends-on", e.depends_on);
+            .opt(
+                "depends-on",
+                match e.depends_on {
+                    Some(DependsOn::Picture(idx)) => Some(idx),
+                    _ => None,
+                },
+            );
+        if e.depends_on == Some(DependsOn::AbsentSegment) {
+            l = l.kv("depends-on", "absent-segment");
+        }
         if let Some(src) = media.index_source(video) {
             l = start_for(l, src.as_ref(), d, &mut budget);
         }

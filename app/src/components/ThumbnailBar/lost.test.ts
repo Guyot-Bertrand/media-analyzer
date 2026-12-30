@@ -102,6 +102,9 @@ describe("lost pictures", () => {
     expect(say({})).toBeNull();
     expect(say(from(true))).toBe("Peut dépendre de l'image 1 450, dont le début manque");
     expect(say(from(false))).toBe("Peut dépendre de l'image 1 450, abîmée");
+    expect(say({ absent_segment: true })).toBe("Peut dépendre d'images d'un segment absent");
+    expect(isDegraded(syntheticFrameItem(9, { absent_segment: true }))).toBe(true);
+    expect(say({ damaged: true, absent_segment: true })).toContain("Des octets de cette image ont été perdus");
     // Ses propres octets perdus, d'abord.
     expect(say({ damaged: true, ...from(true) })).toContain("Des octets de cette image ont été perdus");
     expect(isDegraded(syntheticFrameItem(9))).toBe(false);

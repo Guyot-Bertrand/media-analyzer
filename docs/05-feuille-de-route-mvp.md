@@ -829,6 +829,7 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - Longue coupure : au-delà de 10 s, une seule case « environ N images », numéros suivants approchés. Un saut d'horloge en avant de plus de 10 s, sans annonce, tombe dans ce cas : deux captures à 5 h d'écart donnent des centaines de milliers d'images.
   - PES de plusieurs images : les manquantes sont au bon rang, leur PTS est souvent inconnu.
   - Deux pertes dans la même image ne donnent pas « plusieurs pertes » ; les octets d'entre elles restent à l'image d'avant. Si la borne d'événements est atteinte juste après une perte, ses images ne sont pas comptées.
+  - Segment absent (HLS, DASH) : un écart entre deux images datées qui passe par sa jonction ne prouve aucune autre perte. Deux pertes réelles restent donc sans case ni message : celle, dans un segment reçu, dont les images d'alentour n'ont pas de PTS jusqu'à la jonction ; et celle qui emporte les dernières images du segment d'avant (ou les premières du suivant). L'image coupée garde sa marque « abîmée ».
   - Limite HLS reconstituée : le compte suit la règle ordinaire ; seule la mention « reconstitué » est ajoutée.
 - **Vidéo codée par champs, MPEG-2** :
   - Parité des champs pas encore connue (perte avant la 1re paire) : aucune image n'est ajoutée ; un champ perdu sans PTS ni suite utile est apparié par défaut.
@@ -855,6 +856,8 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - Sans aucun point d'accès, les 16 images d'après l'image coupée ne sont jugées ni en cadence ni en A/V, sous la raison de cette image ; le vert reste possible (décidé, plutôt que d'accuser à tort).
   - Voisines d'une perte : comptées sous « le début de l'image est perdu », alors que le leur est reçu. Après un début perdu, une autre perte de la même séquence n'est plus dite « abîmée » dans la fiche.
   - Une seule image de tête coupée fait parcourir toute la séquence à chaque lecture de la fiche (`rated_facts`) ; `first_received` parcourt les premières images perdues sans regarder l'arrêt.
+  - Instant d'une image dans l'onglet Timing (`axis_offset`, `ma-open/src/timing/picture.rs`) : il se compte depuis la première image datée du tronçon, sans le plancher que l'analyse (`Clock::place`, `walk.rs`) applique pour que l'axe n'y recule jamais. Quand des images sans DTS prennent plus de place sur l'axe que l'écart de DTS qui les entoure, les images d'après ont, le temps de le rattraper, un instant un peu avant celui des courbes. Le corriger demande de relire le tronçon depuis son début, ou de ranger ce décalage.
+  - Fenêtre fine du panneau Buffer : l'infobulle d'une image perdue donne sa place sur l'axe sans « ≈ » (`PictureMark` ne dit pas que l'image est perdue). La ligne d'état, elle, l'écrit.
   - Après une image au PTS inconnu, le point de reprise du timing garde sa clé interne (effet limité au seuil de saut).
   - POC (`PocWalker::next`) : une image perdue sans octet ne rend pas le parcours douteux ; après une longue perte (plus de la moitié du cycle de `pic_order_cnt_lsb`), le POC peut être faux jusqu'à l'IDR suivante.
   - POC (`last_rap`, `ma-open/src/syntax.rs`) : le départ se choisit sur `rap`, et non sur `is_start()` ; un point d'accès dont un seul champ est lu peut servir de départ, alors que `ma-decode` le refuse. Effet non vérifié.
@@ -883,7 +886,7 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
   - Nom proposé dans un dossier lisible mais non inscriptible (disque ou partage en lecture seule) : pas de repli vers le dossier personnel ; l'export échoue, et le dit.
   - Manifeste seul (racine « other ») : la ligne « Contenu » du dialogue et l'en-tête du fichier annoncent un index des images, vide. Sans essai.
 - **Essais** :
-  - Sensibles à la charge : `open_goes_opening_then_ready_and_reports_the_file` (seuil de 100 ms), `progress_is_reported_at_least_once_per_second`, `many_tracks_backlog_memory_bounded`, `chosen_video_first` (l'état des trois vidéos est relevé en trois lectures : deux « en cours » vus une fois), `cancel_under_500ms` (une demande d'annulation de plus que prévu, une fois).
+  - Sensibles à la charge : `open_goes_opening_then_ready_and_reports_the_file` (seuil de 100 ms), `many_tracks_backlog_memory_bounded`, `chosen_video_first` (l'état des trois vidéos est relevé en trois lectures : deux « en cours » vus une fois), `cancel_under_500ms` (une demande d'annulation de plus que prévu, une fois).
   - `lost_analyses.rs` compare des ensembles d'identifiants : un défaut de plus du même identifiant passerait, et les fautes de syntaxe n'y sont pas comparées. `skippable_pictures_look_before_their_access` n'essaie pas une tête au début perdu.
   - Jamais vus rouges : `the_only_picture_is_kept`, `scrambled_head_creates_nothing`, `returning_pid_has_no_head`, `loss_between_a_cut_field_and_the_next_one`, et trois essais de `lost_analyses.rs`.
   - `ma_testkit::cut` : `drop_packets` (rang hors du fichier) et `pmt_after` (aucune PMT avant le paquet) rendent le flux intact sans le dire ; l'appelant doit vérifier que l'amputation a changé le fichier.

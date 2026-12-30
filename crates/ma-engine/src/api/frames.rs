@@ -199,6 +199,11 @@ pub struct FrameItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub degraded_by: Option<DegradedBy>,
+    /// L'image peut dépendre d'images d'un segment absent (HLS, DASH), qui n'ont pas de numéro ; absent : faux.
+    /// `degraded_by` est alors absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub absent_segment: bool,
 }
 
 /// Ce qu'on sait d'une image dont le début est perdu. Ses octets reçus et leur position sont ceux de

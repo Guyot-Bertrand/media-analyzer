@@ -112,6 +112,8 @@ pub enum NotDecodableReason {
     /// Le décodeur ne rend pas l'image, elle-même entière, qui peut dépendre d'une image perdue ou abîmée
     /// (`missing`) : dépendance possible, pas démontrée.
     MissingReference,
+    /// Comme `MissingReference`, mais ce qui manque est dans un segment absent (HLS, DASH) : aucune image à nommer.
+    AbsentSegment,
 }
 
 /// Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
@@ -399,6 +401,7 @@ impl ApiError {
                 NotDecodableReason::MissingReference => {
                     messages::API_NOT_DECODABLE_MISSING_REFERENCE
                 }
+                NotDecodableReason::AbsentSegment => messages::API_NOT_DECODABLE_ABSENT_SEGMENT,
             }),
             Self::Unsupported { reason } => MsgRef::plain(match reason {
                 UnsupportedReason::EmptyFile => messages::API_UNSUPPORTED_EMPTY_FILE,

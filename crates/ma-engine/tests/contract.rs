@@ -104,6 +104,13 @@ fn json_round_trip_of_each_base_type() {
         r#"{"type":"not_decodable","reason":"missing_reference","missing":25}"#,
     );
     round_trip(
+        &ApiError::NotDecodable {
+            reason: NotDecodableReason::AbsentSegment,
+            missing: None,
+        },
+        r#"{"type":"not_decodable","reason":"absent_segment"}"#,
+    );
+    round_trip(
         &Reply::<u32>::Deferred {
             session: SessionId(1),
             job: JobId(3),
@@ -367,6 +374,7 @@ fn each_reason_has_its_own_catalogued_message() {
             NotDecodableReason::OutOfRange,
             NotDecodableReason::StartLost,
             NotDecodableReason::MissingReference,
+            NotDecodableReason::AbsentSegment,
         ]
         .map(|reason| ApiError::NotDecodable {
             reason,

@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 
 use common::index_bytes;
 use ma_core::{
-    Codec, CountDoubt, Family, FrameEntry, Integrity, Leading, LostCount, LostStart, LostWhy,
-    Message, Param, PictureType, RapKind, Severity, StampSource, VecSink,
+    Codec, CountDoubt, DependsOn, Family, FrameEntry, Integrity, Leading, LostCount, LostStart,
+    LostWhy, Message, Param, PictureType, RapKind, Severity, StampSource, VecSink,
 };
 use ma_es::framer;
 use ma_io::testing::MemSource;
@@ -984,6 +984,57 @@ fn absent_segment_adds_nothing() {
             assert_eq!(got.len(), left, "{what}");
             assert_eq!(lost(&got), [gone], "{what}");
             assert_eq!(missing_reports(&sink).len(), 1, "{what}");
+        }
+    }
+}
+
+/// Les références restées dans un segment absent manquent aux images d'après, jusqu'au point d'accès suivant :
+/// elles le disent, sans case ni message.
+#[covers("LOST.UI.02", "SEG.MISSING.01")]
+#[test]
+fn an_absent_segment_is_a_cause() {
+    for (name, heads) in [
+        ("h264_720p_nob", false),
+        ("h264_720p_recovery", true),
+        ("hevc_720p_open_gop", true),
+    ] {
+        let ts = load(name);
+        let map = picture_map(&ts, VIDEO_PID);
+        let access: Vec<usize> = (1..map.len()).filter(|&i| map[i].kind == 'I').collect();
+        let from = access[0];
+        let leads = |a: usize| map[a + 1..].iter().any(|p| p.pres < map[a].pres);
+        let j = (1..access.len() - 1)
+            .find(|&j| leads(access[j]) == heads)
+            .unwrap();
+        // Le segment d'après commence sur un point d'accès, puis au milieu d'un GOP.
+        for to in [access[j], access[j] + 7] {
+            for away in [true, false] {
+                let what = format!("{name}, reprise en {to}, absent : {away}");
+                let at = |k: usize| map[k].packets[0] as usize * 188;
+                let junction = [at(from) as u64];
+                let absent: &[u64] = if away { &junction } else { &[] };
+                let opts = IndexOptions {
+                    discontinuities: ma_core::Discontinuities::with_lost(junction.to_vec(), absent),
+                    ..IndexOptions::default()
+                };
+                let bytes = [&ts[..at(from)], &moved(&ts[at(to)..], 0, 3)].concat();
+                let (got, sink) = indexed_with(bytes, &opts);
+                assert_eq!(got.len(), map.len() - (to - from), "{what}");
+                assert!(lost(&got).is_empty(), "{what}");
+                assert!(missing_reports(&sink).is_empty(), "{what}");
+                // Premier point d'accès d'après la jonction ; ses images de tête se présentent avant lui.
+                let next = if to == access[j] { to } else { access[j + 1] };
+                let mut marked = 0;
+                for (i, g) in got.iter().enumerate() {
+                    let k = if i < from { i } else { i + to - from };
+                    let needs =
+                        away && k >= to && k != next && (k < next || map[k].pres < map[next].pres);
+                    let want = needs.then_some(DependsOn::AbsentSegment);
+                    assert_eq!(g.au.depends_on, want, "{what}, image {k}");
+                    marked += usize::from(needs);
+                }
+                assert_eq!(marked > 0, away && (heads || to != next), "{what}");
+            }
         }
     }
 }
@@ -2435,7 +2486,12 @@ fn publish_period_keeps_the_head() {
 /// Image dont chacune dépend (`depends_on`).
 fn causes(got: &[Got]) -> Vec<Option<usize>> {
     got.iter()
-        .map(|g| g.au.depends_on.map(|d| d as usize))
+        .map(|g| {
+            g.au.depends_on.map(|d| match d {
+                DependsOn::Picture(d) => d as usize,
+                DependsOn::AbsentSegment => panic!("segment absent"),
+            })
+        })
         .collect()
 }
 
