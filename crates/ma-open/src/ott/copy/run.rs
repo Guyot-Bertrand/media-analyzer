@@ -997,8 +997,8 @@ fn set_apart(
 }
 
 /// Ce que dit la table d'une copie à compléter ; `Occupied` si le dossier n'est pas une copie que le
-/// plan complète : autre adresse, autres manifestes, choix plus étroit, ou autres noms ; `Net` si le
-/// serveur n'a pas rendu un de ses manifestes.
+/// plan complète : autre adresse, autres manifestes, choix plus étroit, ou autres noms ; `LostPlaylist` si
+/// le serveur n'a pas rendu une de ses playlists.
 fn listed(dir: &CopyDir, plan: &CopyPlan, cancel: &AtomicBool) -> Result<Old, CopyError> {
     let other = || CopyError::Occupied {
         path: dir.shown().to_owned(),

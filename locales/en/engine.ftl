@@ -740,6 +740,7 @@ download-lost-playlist = Copy not possible: the copy already in “{ $path }” 
         [unreachable] server unreachable
         [timeout] timed out
         [certificate] certificate refused
+        [refused] address refused: too long, or neither HTTP nor HTTPS
         [page] it sends something else instead
        *[other] unreadable response
     }). Try again later, move that copy, or choose another destination.

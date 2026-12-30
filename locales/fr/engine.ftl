@@ -740,6 +740,7 @@ download-lost-playlist = Copie impossible : la copie déjà présente dans « 
         [unreachable] serveur injoignable
         [timeout] délai dépassé
         [certificate] certificat refusé
+        [refused] adresse refusée : trop longue, ou ni HTTP ni HTTPS
         [page] il envoie autre chose à sa place
        *[other] réponse illisible
     }). Réessayez plus tard, déplacez cette copie, ou choisissez une autre destination.

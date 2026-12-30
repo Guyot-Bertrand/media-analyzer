@@ -1663,6 +1663,7 @@ fn lost_playlist(copy: &Path, net: &NetError, page: bool) -> ApiError {
         NetErrorKind::Unreachable => ("unreachable", 0),
         NetErrorKind::Timeout => ("timeout", 0),
         NetErrorKind::Certificate => ("certificate", 0),
+        NetErrorKind::Refused => ("refused", 0),
         _ => ("other", 0),
     };
     ApiError::Download {
@@ -1909,6 +1910,7 @@ mod tests {
             lost(NetErrorKind::Unreachable, false),
             lost(NetErrorKind::Timeout, false),
             lost(NetErrorKind::Certificate, false),
+            lost(NetErrorKind::Refused, false),
             lost(NetErrorKind::Protocol, true),
             lost(NetErrorKind::Protocol, false),
             at(LocationCause::Character('#')),
