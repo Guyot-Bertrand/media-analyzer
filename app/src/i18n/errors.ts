@@ -48,6 +48,10 @@ const NET = {
   cancelled: "err-net-cancelled",
   refused: "err-net-refused",
   not_copied: "err-net-not-copied",
+  not_copied_pending: "err-net-not-copied-pending",
+  not_copied_not_media: "err-net-not-copied-not-media",
+  not_copied_unreadable: "err-net-not-copied-unreadable",
+  not_copied_place: "err-net-not-copied-place",
   copy_altered: "err-net-copy-altered",
 } as const satisfies Record<NetErrorName, string>;
 

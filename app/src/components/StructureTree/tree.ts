@@ -315,6 +315,8 @@ export const LED_OF_STATE: Record<NodeState, LedState> = {
   warning: "warn",
   ok: "ok",
   pending: "run",
+  // Copie locale incomplète : ni faute, ni conformité.
+  partial: "info",
 };
 
 /**

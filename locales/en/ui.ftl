@@ -1801,7 +1801,11 @@ err-net-too-large = Resource too large to be read in one piece: the server does 
 err-net-cancelled = Request cancelled ({ $url }).
 err-net-refused = Resource refused: a playlist read over the network can only point to an HTTP or HTTPS resource ({ $url }).
 err-net-not-copied = Not in the local copy: { $url }. Nothing was requested from the server.
-err-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
+err-net-not-copied-pending = Not received yet, the local copy was interrupted: { $url }. Nothing was requested from the server.
+err-net-not-copied-not-media = Not in the local copy, the server gave a manifest instead of media: { $url }.
+err-net-not-copied-unreadable = Not in the local copy, the playlist received is unreadable: { $url }.
+err-net-not-copied-place = Not in the local copy, its file could not be written: { $url }.
+err-net-copy-altered = Local copy modified: the file of { $url } is missing or was modified. Make the copy again.
 
 ## Segments and Variants tabs (UI.SEG.TAB.01)
 
@@ -1852,6 +1856,10 @@ seg-error-too-large = too large
 seg-error-cancelled = cancelled
 seg-error-refused = refused
 seg-error-not-copied = not in the local copy
+seg-error-not-copied-pending = not received yet, copy interrupted
+seg-error-not-copied-not-media = not copied: manifest received instead of media
+seg-error-not-copied-unreadable = not copied: playlist received unreadable
+seg-error-not-copied-place = not copied: file could not be written
 seg-error-copy-altered = file of the copy missing or modified
 seg-error-gap = declared by EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-click or Enter: first picture

@@ -1801,7 +1801,11 @@ err-net-too-large = Ressource trop grande pour être lue d’un bloc : le serve
 err-net-cancelled = Requête annulée ({ $url }).
 err-net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu’une ressource HTTP ou HTTPS ({ $url }).
 err-net-not-copied = Pas dans la copie locale : { $url }. Rien n’a été demandé au serveur.
-err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
+err-net-not-copied-pending = Pas encore reçu, la copie locale a été interrompue : { $url }. Rien n’a été demandé au serveur.
+err-net-not-copied-not-media = Pas dans la copie locale, le serveur a donné un manifeste à la place d’un média : { $url }.
+err-net-not-copied-unreadable = Pas dans la copie locale, la playlist reçue est illisible : { $url }.
+err-net-not-copied-place = Pas dans la copie locale, son fichier n’a pas pu être écrit : { $url }.
+err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque ou a été modifié. Refaites la copie.
 
 ## Onglets Segments et Variantes (UI.SEG.TAB.01)
 
@@ -1852,6 +1856,10 @@ seg-error-too-large = trop volumineux
 seg-error-cancelled = annulé
 seg-error-refused = refusé
 seg-error-not-copied = pas dans la copie locale
+seg-error-not-copied-pending = pas encore reçu, copie interrompue
+seg-error-not-copied-not-media = pas copié : manifeste reçu à la place d’un média
+seg-error-not-copied-unreadable = pas copié : playlist reçue illisible
+seg-error-not-copied-place = pas copié : fichier impossible à écrire
 seg-error-copy-altered = fichier de la copie manquant ou modifié
 seg-error-gap = déclaré par EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-clic ou Entrée : 1re image
@@ -3269,7 +3277,7 @@ sheet-why-capture-start-long = La capture commence au milieu de la première ima
 sheet-why-before-pmt = début d'image avant la PMT
 sheet-why-before-pmt-long = Le début de la première image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : cette image n'est pas jugée, et des paramètres placés avant cette table peuvent manquer.
 sheet-why-segment-unreachable = segment injoignable
-sheet-why-segment-unreachable-long = Un segment distant n'a pas pu être lu.
+sheet-why-segment-unreachable-long = Un segment n'a pas pu être lu.
 sheet-why-encrypted = vidéo chiffrée
 sheet-why-encrypted-long = La vidéo est chiffrée : son contenu ne peut pas être contrôlé.
 sheet-why-profile-unjudged = profil non couvert
