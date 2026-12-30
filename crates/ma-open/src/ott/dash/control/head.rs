@@ -10,6 +10,7 @@ use ma_bmff::Movie;
 use ma_io::{IoError, NetErrorKind, Source};
 use url::Url;
 
+use crate::ott::copy::open::LocalCopy;
 use crate::ott::dash::Container;
 use crate::ott::dash::sidx::header;
 use crate::ott::dash::variant::ticks_ns;
@@ -398,6 +399,10 @@ impl Resolver for Deadline {
 
     fn allows_local_files(&self) -> bool {
         self.inner.allows_local_files()
+    }
+
+    fn local_copy(&self) -> Option<&Arc<LocalCopy>> {
+        self.inner.local_copy()
     }
 
     fn read_range(&self, loc: &Location, range: Range<u64>) -> Result<RangeBody, IoError> {

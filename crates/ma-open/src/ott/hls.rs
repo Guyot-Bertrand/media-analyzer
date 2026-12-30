@@ -29,6 +29,8 @@ use ma_store::{Store, StoreError, Workspace};
 use ma_ts::detect_format;
 use url::Url;
 
+use super::copy::CopyOrigin;
+use super::copy::open::LocalCopy;
 use super::events::{manifest_events, playlist_name};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 use super::reconstruct::Reconstructed;
@@ -313,10 +315,20 @@ fn read_manifest(
     if cancel.load(Ordering::SeqCst) {
         return Err(OpenError::Abandoned);
     }
-    let requested = base_url(loc)?;
+    let copy = resolver.local_copy();
     // URI relatives résolues contre l'URL finale (après redirection) ; l'emplacement montré
     // reste celui qui a été demandé.
-    let (text, base) = read_text(loc, &requested, opened, resolver).map_err(open_error)?;
+    let (text, base, requested) = if let Some(read) = copy.and_then(|c| c.manifest(loc)) {
+        // Copie : la playlist reçue, à son adresse ; jamais la playlist réécrite.
+        let (bytes, requested, last) = read?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        (text, last, requested)
+    } else {
+        let requested = base_url(loc)?;
+        let read = read_text(loc, &requested, opened, resolver);
+        let (text, base) = read.map_err(open_error)?;
+        (text, base, requested)
+    };
     let (playlist, findings) = ma_hls::parse(&text, &base).map_err(|_| OpenError::Unrecognized)?;
     let text: Arc<str> = Arc::from(text);
     let mut manifest = match playlist {
@@ -328,17 +340,17 @@ fn read_manifest(
         Playlist::Master(master) => {
             // Copie locale partielle : ce qui n'a pas été copié garde son URL distante (T-I4).
             let copied = matches!(loc, Location::File(p) if super::copy::read_origin(p).is_some());
-            let mut m = from_master((loc, copied), &master, findings, resolver, cancel)
-                .ok_or(OpenError::Abandoned)?;
+            let mut m = from_master((loc, copied), &master, findings, resolver, cancel)?;
             m.texts.insert("master".to_string(), text);
             m
         }
     };
-    attach_local_copy(&mut manifest, loc, cancel)?;
+    attach_local_copy(&mut manifest, loc, copy, cancel)?;
     Ok(Arc::new(manifest))
 }
 
-/// Copie locale (`NET.DL.02`, `NET.DL.03`) : origine lue à côté du manifeste ouvert en fichier
+/// Copie locale ouverte par sa table (`copy`), dont les textes sont déjà ceux d'origine ; sinon
+/// (`NET.DL.02`, `NET.DL.03`) origine lue à côté du manifeste ouvert en fichier
 /// (playlist HLS ou MPD), puis ses textes d'origine (`local_copy`, `originals`, `copy_root`,
 /// R26). Rien pour un manifeste distant.
 ///
@@ -347,9 +359,17 @@ fn read_manifest(
 pub(super) fn attach_local_copy(
     manifest: &mut OttManifest,
     loc: &Location,
+    copy: Option<&Arc<LocalCopy>>,
     cancel: &AtomicBool,
 ) -> Result<(), OpenError> {
-    if let Location::File(p) = loc {
+    if let Some(copy) = copy {
+        manifest.local_copy = Some(CopyOrigin {
+            url: copy.head.url.clone(),
+            live: copy.head.live,
+            at: Some(copy.head.at),
+        });
+        manifest.copy = Some(Arc::clone(copy));
+    } else if let Location::File(p) = loc {
         manifest.local_copy = super::copy::read_origin(p);
         if manifest.local_copy.is_some()
             && let Some(root) = p.parent()
@@ -439,6 +459,7 @@ fn media_only(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        copy: None,
         first_absent: false,
         messages: Vec::new(),
         dash: None,
@@ -535,8 +556,11 @@ fn unread_playlist(which: VariantRef, uri: &str, error: Option<&NetErrorKind>) -
 }
 
 /// Manifeste d'un maître : chaque playlist média (variantes, puis rendus qui en ont une) lue en
-/// parallèle ; `copied` : le maître est une copie locale, où une playlist à l'URL distante n'a pas
-/// été copiée (dite, jamais demandée au serveur). `None` : annulé.
+/// parallèle ; `copied` : le maître est une copie locale sans table, où une playlist à l'URL distante
+/// n'a pas été copiée (dite, jamais demandée au serveur) ; avec une table, elle seule le dit.
+///
+/// # Errors
+/// `Abandoned` : annulé ; celles de la copie locale ([`LocalCopy::original`]).
 #[allow(clippy::too_many_lines)] // une ligne par champ du manifeste
 fn from_master(
     (loc, copied): (&Location, bool),
@@ -544,7 +568,7 @@ fn from_master(
     findings: Vec<Finding>,
     resolver: &Arc<dyn Resolver>,
     cancel: &AtomicBool,
-) -> Option<OttManifest> {
+) -> Result<OttManifest, OpenError> {
     let mut jobs: Vec<(String, Option<Url>)> = Vec::new();
     for (i, v) in master.variants.iter().enumerate() {
         jobs.push((format!("variant:{i}"), v.uri.url().ok()));
@@ -556,9 +580,10 @@ fn from_master(
         ));
     }
     let absent = |u: &Option<Url>| {
-        copied
-            && u.as_ref()
-                .is_some_and(|u| matches!(u.scheme(), "http" | "https"))
+        u.as_ref().is_some_and(|u| match resolver.local_copy() {
+            Some(copy) => copy.lacks(u),
+            None => copied && matches!(u.scheme(), "http" | "https"),
+        })
     };
     let urls: Vec<Option<Url>> = jobs
         .iter()
@@ -659,7 +684,7 @@ fn from_master(
             error,
         });
     }
-    Some(OttManifest {
+    Ok(OttManifest {
         location: loc.clone(),
         format: OttFormat::Hls,
         live,
@@ -678,6 +703,7 @@ fn from_master(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        copy: None,
         first_absent: false,
         messages,
         dash: None,
@@ -685,13 +711,26 @@ fn from_master(
 }
 
 /// Lit et analyse une playlist média.
-fn fetch_one(resolver: &Arc<dyn Resolver>, url: &Url) -> Raw {
+///
+/// # Errors
+/// Celles de la copie locale : un manifeste reçu qui a changé la fait refuser entière.
+fn fetch_one(resolver: &Arc<dyn Resolver>, url: &Url) -> Result<Raw, OpenError> {
     let loc = Location::Url(url.clone());
-    let (text, base) = read_text(&loc, url, None, resolver).map_err(|e| net_kind(&e))?;
-    match ma_hls::parse(&text, &base) {
+    let read = match resolver.local_copy().and_then(|c| c.manifest(&loc)) {
+        Some(read) => {
+            let (bytes, _, last) = read?;
+            Ok((String::from_utf8_lossy(&bytes).into_owned(), last))
+        }
+        None => read_text(&loc, url, None, resolver),
+    };
+    let (text, base) = match read {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(net_kind(&e))),
+    };
+    Ok(match ma_hls::parse(&text, &base) {
         Ok((Playlist::Media(m), f)) => Ok((Arc::new(m), f, Arc::from(text))),
         Ok((Playlist::Master(_), _)) | Err(_) => Err(NetErrorKind::Protocol),
-    }
+    })
 }
 
 /// Budget de lecture des playlists médias d'un manifeste (Ruling 14) : texte et segments
@@ -763,13 +802,13 @@ fn plan_fetches(urls: &[Option<Url>]) -> Plan {
 /// budget. Une URL répétée n'est lue qu'une fois (ses constats vont à sa première
 /// entrée). Au plus [`MAX_MEDIA_PLAYLISTS`] URL lues, [`MAX_MANIFEST_TEXT_BYTES`] octets de
 /// texte et [`MAX_MANIFEST_SEGMENTS`] segments en tout : au-delà, les entrées restantes valent
-/// `TooLarge` et plus aucune requête ne part. Annulé : `None`, sans attendre les fils (ils
+/// `TooLarge` et plus aucune requête ne part. Annulé : `Abandoned`, sans attendre les fils (ils
 /// finissent leur requête en cours, bornée par les délais du client, puis s'arrêtent).
 fn fetch_all(
     urls: &[Option<Url>],
     resolver: &Arc<dyn Resolver>,
     cancel: &AtomicBool,
-) -> Option<(Vec<Option<Fetched>>, Vec<bool>)> {
+) -> Result<(Vec<Option<Fetched>>, Vec<bool>), OpenError> {
     let Plan {
         mut out,
         todo,
@@ -779,7 +818,7 @@ fn fetch_all(
     let mut budget = Budget::default();
     let expected = todo.len();
     let queue = Arc::new(Mutex::new(todo.into_iter()));
-    let (tx, rx) = mpsc::channel::<(usize, Raw)>();
+    let (tx, rx) = mpsc::channel::<(usize, Result<Raw, OpenError>)>();
     for _ in 0..NET_CONNECTIONS.min(expected) {
         let queue = Arc::clone(&queue);
         let tx = tx.clone();
@@ -816,12 +855,12 @@ fn fetch_all(
     };
     while got < expected {
         if cancel.load(Ordering::SeqCst) {
-            return None;
+            return Err(OpenError::Abandoned);
         }
         match rx.recv_timeout(SLICE) {
             Ok((i, r)) => {
                 let was = budget.exceeded;
-                let r = budget.admit(r);
+                let r = budget.admit(r?);
                 skipped[i] = matches!(r, Err(NetErrorKind::TooLarge)) && budget.exceeded;
                 out[i] = Some(r);
                 got += 1;
@@ -839,12 +878,12 @@ fn fetch_all(
                     .collect();
                 for (i, url) in rest {
                     if cancel.load(Ordering::SeqCst) {
-                        return None;
+                        return Err(OpenError::Abandoned);
                     }
                     let r = if budget.exceeded {
                         Err(NetErrorKind::TooLarge)
                     } else {
-                        budget.admit(fetch_one(resolver, &url))
+                        budget.admit(fetch_one(resolver, &url)?)
                     };
                     skipped[i] = budget.exceeded;
                     out[i] = Some(r);
@@ -860,7 +899,7 @@ fn fetch_all(
         });
         skipped[i] = skipped[j];
     }
-    Some((out, skipped))
+    Ok((out, skipped))
 }
 
 // ------------------------------------------------------------------ variante
@@ -968,6 +1007,17 @@ pub(crate) fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
         NetErrorKind::TooLarge => ("too-large", 0),
         NetErrorKind::Cancelled => ("cancelled", 0),
         NetErrorKind::Refused => ("refused", 0),
+        NetErrorKind::NotCopied => ("not-copied", 0),
+        NetErrorKind::CopyAltered => ("copy-altered", 0),
+    }
+}
+
+/// Gravité d'une ressource du manifeste qui n'a pas été lue : une erreur, sauf si la copie locale ne
+/// l'a pas (copie interrompue) : ce n'est pas un défaut du contenu.
+pub(super) fn lost_severity(kind: &NetErrorKind) -> Severity {
+    match kind {
+        NetErrorKind::NotCopied => Severity::Info,
+        _ => Severity::Error,
     }
 }
 
@@ -1011,7 +1061,7 @@ impl LostSegments {
             let severity = if fixed.origin == SegmentOrigin::Reconstructed {
                 Severity::Info
             } else {
-                Severity::Error
+                lost_severity(&kind)
             };
             let mut m = Message::new(
                 &OTT_SEGMENT_LOST,

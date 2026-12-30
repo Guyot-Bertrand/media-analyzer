@@ -11,6 +11,7 @@ use ma_io::{Cancel, EitherCancel, IoError, NetErrorKind, Source};
 use ma_store::SegCache;
 use url::Url;
 
+use super::copy::open::LocalCopy;
 use super::{MAX_SEGMENT_BYTES, shown_url};
 use crate::registry::{Location, RangeBody, ReadIf, Resolver, SizedHead};
 
@@ -313,6 +314,10 @@ impl Resolver for WholeFileResolver {
 
     fn allows_local_files(&self) -> bool {
         self.inner.allows_local_files()
+    }
+
+    fn local_copy(&self) -> Option<&Arc<LocalCopy>> {
+        self.inner.local_copy()
     }
 
     fn read_known(

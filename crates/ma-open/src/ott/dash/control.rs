@@ -81,7 +81,8 @@ use crate::ott::capped::Capped;
 use crate::ott::control::{
     Job, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job, probe_segment,
 };
-use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, net_kind};
+use crate::ott::copy::open::LocalCopy;
+use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, lost_severity, net_kind};
 use crate::ott::{
     ControlEvent, ControlOptions, HEAD_PROBE_BYTES, InitInfo, MAX_SEGMENTS, NET_CONNECTIONS,
     OttManifest, RECONSTRUCT_MAX, shown_url,
@@ -154,11 +155,16 @@ impl DashControl {
         if run.cancelled() {
             return;
         }
+        // Copie : les fenêtres restent celles de son heure.
+        let clock = manifest.copy.as_ref().map_or(clock, |c| &c.head);
         run.now = m.is_live().then(|| indexes.live_time(clock));
         run.clock = Some(clock);
         run.local_copy = manifest.local_copy.is_some();
+        run.copy = manifest.copy.as_deref();
+        // Une copie est figée : rien à y chercher de plus, rien à demander au serveur.
+        let reconstruct = opts.reconstruct_live && resolver.local_copy().is_none();
         let finished = run
-            .phase1(opts, resolver)
+            .phase1(opts.only, reconstruct, resolver)
             .and_then(|()| run.scan(opts.only))
             .map(|()| run.put_first(opts.first))
             .and_then(|()| run.probe(resolver));
@@ -206,6 +212,7 @@ impl<'a> Run<'a> {
             max_probes: MAX_PROBES,
             probed: 0,
             local_copy: false,
+            copy: None,
             to_look: MAX_PROBES,
             unread_heads: 0,
             cut_heads: 0,
@@ -378,6 +385,8 @@ struct Run<'a> {
     /// Le MPD est celui d'une copie locale, et les fichiers qu'il reste à y chercher au plus
     /// ([`in_copy`]).
     local_copy: bool,
+    /// Elle est ouverte par sa table.
+    copy: Option<&'a LocalCopy>,
     to_look: u64,
     /// Representations dont des têtes ne sont pas lues, ou ne montrent pas d'image ; inits trop
     /// grands.
@@ -412,7 +421,12 @@ impl Run<'_> {
     }
 
     /// Phase 1 : fenêtres et reconstitution d'un MPD dynamique ; rien pour un autre.
-    fn phase1(&mut self, opts: &ControlOptions, resolver: &Arc<dyn Resolver>) -> Option<()> {
+    fn phase1(
+        &mut self,
+        only: Option<u32>,
+        reconstruct: bool,
+        resolver: &Arc<dyn Resolver>,
+    ) -> Option<()> {
         if let Some(now) = self.now {
             let (sink, progress) = (&mut *self.sink, &mut self.progress);
             let mut relay = |e| match e {
@@ -427,7 +441,7 @@ impl Run<'_> {
             };
             let bounds = (&mut self.capped, &mut self.cuts);
             Phase1::new((self.m, now), resolver, self.cancel, bounds, &mut relay)
-                .run(opts.only, opts.reconstruct_live)?;
+                .run(only, reconstruct)?;
             self.before = self.progress.max(0.0);
         }
         (self.sink)(ControlEvent::ReconstructionDone);
@@ -502,7 +516,8 @@ impl Run<'_> {
             params.push(("uri", Param::Text(shown_url(u))));
         }
         let line = segment.and_then(|(_, l)| l);
-        let f = self.finding(t, line, (def, Severity::Error, sub::REACHABILITY), params);
+        let severity = lost_severity(kind);
+        let f = self.finding(t, line, (def, severity, sub::REACHABILITY), params);
         self.note(t, &f);
     }
 
@@ -595,7 +610,7 @@ impl Run<'_> {
                 continue;
             }
             if self.local_copy {
-                match in_copy(&segs, &mut self.to_look, self.cancel)? {
+                match in_copy(&segs, self.copy, &mut self.to_look, self.cancel)? {
                     // Jugée comme une Representation copiée.
                     InCopy::Present => {}
                     found => {
@@ -1139,7 +1154,7 @@ impl Run<'_> {
         let f = Finding {
             pos: decl.pos.clone(),
             def: &DASH_INDEX_UNREACHABLE,
-            severity: Severity::Error,
+            severity: lost_severity(kind),
             sub_family: sub::REACHABILITY,
             params: vec![
                 ("error", Param::Text(code.to_owned())),

@@ -105,6 +105,7 @@ pub mod dir;
 mod hls;
 mod mpd;
 pub mod names;
+pub mod open;
 mod place;
 pub mod table;
 

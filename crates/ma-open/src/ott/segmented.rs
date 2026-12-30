@@ -277,8 +277,20 @@ fn check_plan(plan: &[SegmentPlan], inits: &[InitPlan]) -> Result<(), IoError> {
 /// Localité de la ressource d'après ses segments : distante si l'un est en HTTP(S) ou sur un
 /// partage réseau (le premier fichier fait foi). Fichiers refusés par le résolveur (manifeste
 /// distant) : distante, sans sonder le système de fichiers sur des chemins venus du réseau.
-fn plan_locality(plan: &[SegmentPlan], files_allowed: bool) -> Locality {
-    if !files_allowed
+///
+/// Copie ouverte par sa table : elle dit où est chaque segment ; seul un segment laissé en ligne la
+/// rend distante.
+fn plan_locality(plan: &[SegmentPlan], resolver: &dyn Resolver) -> Locality {
+    if let Some(copy) = resolver.local_copy() {
+        if plan.iter().any(|p| copy.is_remote(&p.uri)) {
+            return Locality::Remote;
+        }
+        return plan
+            .iter()
+            .find_map(|p| copy.shown_path(&p.uri))
+            .map_or(Locality::Local, |path| path_locality(&path));
+    }
+    if !resolver.allows_local_files()
         || plan
             .iter()
             .any(|p| matches!(p.uri.scheme(), "http" | "https"))
@@ -331,7 +343,7 @@ impl SegmentedSource {
         cancel: Arc<AtomicBool>,
     ) -> Result<(SegmentedSource, Arc<SegmentTable>), IoError> {
         check_plan(&plan, &inits)?;
-        let locality = plan_locality(&plan, resolver.allows_local_files());
+        let locality = plan_locality(&plan, resolver.as_ref());
         // Déclaré absent (`EXT-X-GAP`) : rien à demander, ni pour lui ni pour l'init qu'il est
         // seul à employer.
         let mut used = vec![false; inits.len()];

@@ -48,6 +48,7 @@ pub use sidx::{
 pub(crate) use variant::open_representation;
 pub use variant::{MatchRule, indexed_segments, representation_chain};
 
+use super::copy::open::LocalCopy;
 use super::hls::{OttOnly, attach_local_copy, base_url, final_url, open_error, read_bytes, report};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 use super::{KeyInfo, REFUSED_SCHEME, VariantRef, shown_url};
@@ -150,9 +151,13 @@ fn read_mpd(
     if cancel.load(Ordering::SeqCst) {
         return Err(OpenError::Abandoned);
     }
-    let requested = base_url(loc)?;
-    let (bytes, location) = read_bytes(loc, &requested, opened, resolver).map_err(open_error)?;
-    from_bytes(loc, bytes, location, cancel)
+    let copy = resolver.local_copy();
+    let (bytes, location) = match copy.and_then(|c| c.manifest(loc)) {
+        // Copie : le MPD reçu, à son adresse ; jamais le MPD réécrit.
+        Some(read) => read.map(|(bytes, _, last)| (bytes, last))?,
+        None => read_bytes(loc, &base_url(loc)?, opened, resolver).map_err(open_error)?,
+    };
+    from_bytes(loc, bytes, location, copy, cancel)
 }
 
 /// Reconnaît un MPD au début `head` d'une ressource, pour [`Resolver::read_if`] : `Some(false)` dès
@@ -172,7 +177,8 @@ pub fn sniff_mpd(head: &[u8]) -> Option<bool> {
 }
 
 /// Modèle d'un MPD déjà lu en entier depuis `loc` ([`Resolver::read_if`] et [`sniff_mpd`]) : aucune
-/// requête (`DASH.LIVE.01`).
+/// requête (`DASH.LIVE.01`). Une copie locale ouverte par sa table se lit par
+/// [`open_dash_manifest`].
 ///
 /// # Errors
 /// Celles de [`open_dash_manifest`] qui ne tiennent pas à la lecture.
@@ -182,7 +188,7 @@ pub fn open_dash_manifest_bytes(
     cancel: &AtomicBool,
 ) -> Result<Arc<OttManifest>, OpenError> {
     let base = final_url(read.location, &base_url(loc)?).map_err(open_error)?;
-    from_bytes(loc, read.bytes, base, cancel)
+    from_bytes(loc, read.bytes, base, None, cancel)
 }
 
 /// Octets d'un MPD et son emplacement après redirection, dans le modèle OTT commun.
@@ -190,6 +196,7 @@ fn from_bytes(
     loc: &Location,
     bytes: Vec<u8>,
     location: Url,
+    copy: Option<&Arc<LocalCopy>>,
     cancel: &AtomicBool,
 ) -> Result<Arc<OttManifest>, OpenError> {
     if cancel.load(Ordering::SeqCst) {
@@ -280,9 +287,10 @@ fn from_bytes(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        copy: None,
         first_absent: false,
     };
-    attach_local_copy(&mut manifest, loc, cancel)?;
+    attach_local_copy(&mut manifest, loc, copy, cancel)?;
     if auto_variant(&manifest).is_some()
         && let Some(m) = &manifest.dash
         && let Some(&first) = m.variant_reps.first()

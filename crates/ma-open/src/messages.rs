@@ -29,6 +29,12 @@ pub(crate) const OPEN_NOT_COPIED: MsgDef = MsgDef {
     id: "open-not-copied",
     params: &[],
 };
+/// Copie locale refusée : `fault`, défaut de sa table (`version`, `too_large`, `line`, `name`,
+/// `duplicate`, `fingerprint`, `link`), et sa ligne (0 : aucune).
+pub const OPEN_COPY_TABLE: MsgDef = MsgDef {
+    id: "open-copy-table",
+    params: &["fault", "line"],
+};
 /// Format reconnu, mais aucune image vidéo.
 pub(crate) const OPEN_NO_VIDEO: MsgDef = MsgDef {
     id: "open-no-video",
@@ -81,7 +87,8 @@ pub const OTT_PLAN_OVERFLOW: MsgDef = MsgDef {
 /// Segment d'une variante absent (`segment` : rang, `uri` : son URI, paramètres de contexte) :
 /// injoignable au dimensionnement ou perdu pendant la lecture ; l'indexation a repris après lui
 /// (SEG.MISSING.01). `number` : rang du segment ; `error` : genre d'échec (`unreachable`,
-/// `timeout`, `status`, `certificate`, `protocol`, `too-large`, `cancelled`, `refused`) ;
+/// `timeout`, `status`, `certificate`, `protocol`, `too-large`, `cancelled`, `refused`,
+/// `not-copied`, `copy-altered`) ;
 /// `status` : statut HTTP (0 hors `status`).
 pub const OTT_SEGMENT_LOST: MsgDef = MsgDef {
     id: "ott-segment-lost",
@@ -129,6 +136,13 @@ pub const OTT_LOCAL_COPY: MsgDef = MsgDef {
 pub const OTT_LOCAL_COPY_LIVE: MsgDef = MsgDef {
     id: "ott-local-copy-live",
     params: &["url"],
+};
+
+/// Copie locale interrompue (`COPY.OPEN.01`) : ce qui n'a pas été reçu n'est pas analysé.
+/// Information.
+pub const OTT_LOCAL_COPY_PARTIAL: MsgDef = MsgDef {
+    id: "ott-local-copy-partial",
+    params: &[],
 };
 
 /// Segments non listés reconstitués (HLS.RECON.02, HLS.RECON.03) : `before` avant la fenêtre
@@ -852,6 +866,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_NOT_FOUND,
     OPEN_UNRECOGNIZED,
     OPEN_NOT_COPIED,
+    OPEN_COPY_TABLE,
     OPEN_NO_VIDEO,
     OPEN_IO,
     OPEN_WORKSPACE,
@@ -867,6 +882,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OTT_MANIFEST_BUDGET,
     OTT_LOCAL_COPY,
     OTT_LOCAL_COPY_LIVE,
+    OTT_LOCAL_COPY_PARTIAL,
     HLS_RECONSTRUCTED,
     HLS_RECONSTRUCT_NO_PATTERN,
     HLS_RECONSTRUCT_BYTERANGE,

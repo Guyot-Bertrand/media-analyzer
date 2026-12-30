@@ -67,8 +67,8 @@ use super::head_probe::{
     probe_head_fmp4, probe_head_fmp4_final, read_movie, ts_diff,
 };
 use super::hls::{
-    SEGMENTS_SUB_FAMILY, clear_container, error_code, first_key, inits_of, is_video, net_kind,
-    playlist_of,
+    SEGMENTS_SUB_FAMILY, clear_container, error_code, first_key, inits_of, is_video, lost_severity,
+    net_kind, playlist_of,
 };
 use super::reconstruct::{Reconstructed, reconstruct_variant};
 use super::table::SegmentState;
@@ -302,13 +302,13 @@ struct Seg {
 }
 
 impl Seg {
-    /// Gravité d'un segment absent ou vide : hors de la playlist (reconstitué), il ne contredit
-    /// pas le manifeste.
-    fn fault(&self) -> Severity {
+    /// Gravité d'un segment vide, ou absent pour la cause `why` : hors de la playlist (reconstitué),
+    /// il ne contredit pas le manifeste.
+    fn fault(&self, why: Option<&NetErrorKind>) -> Severity {
         if self.reconstructed {
             Severity::Info
         } else {
-            Severity::Error
+            why.map_or(Severity::Error, lost_severity)
         }
     }
 }
@@ -1110,10 +1110,12 @@ impl Control<'_, '_> {
         let target = &self.targets[t];
         let m = match outcome {
             Err(e) => {
-                let (code, status) = error_code(&net_kind(e));
+                let kind = net_kind(e);
+                let (code, status) = error_code(&kind);
+                let severity = lost_severity(&kind);
                 Some(
                     target
-                        .message(&HLS_INIT_UNREACHABLE, Severity::Error, SEGMENTS_SUB_FAMILY)
+                        .message(&HLS_INIT_UNREACHABLE, severity, SEGMENTS_SUB_FAMILY)
                         .param("error", Param::Text(code.to_string()))
                         .param("status", Param::UInt(status)),
                 )
@@ -1140,11 +1142,12 @@ impl Control<'_, '_> {
         let which = self.targets[t].which;
         match outcome {
             Err(e) => {
-                let (code, status) = error_code(&net_kind(&e));
+                let kind = net_kind(&e);
+                let (code, status) = error_code(&kind);
                 let m = self.targets[t]
                     .seg_message(
                         &HLS_SEGMENT_UNREACHABLE,
-                        seg.fault(),
+                        seg.fault(Some(&kind)),
                         SEGMENTS_SUB_FAMILY,
                         index,
                         &seg,
@@ -1156,7 +1159,7 @@ impl Control<'_, '_> {
             Ok((Some(0), _)) if seg.byterange.is_none() => {
                 let m = self.targets[t].seg_message(
                     &HLS_SEGMENT_EMPTY,
-                    seg.fault(),
+                    seg.fault(None),
                     SEGMENTS_SUB_FAMILY,
                     index,
                     &seg,

@@ -634,6 +634,10 @@ pub fn reconstruct_variant(
     cancel: &AtomicBool,
     already: u64,
 ) -> Result<(Option<Arc<Reconstructed>>, Vec<Message>), IoError> {
+    // Une copie est figée : ses segments non listés ne se cherchent ni sur le disque, ni en ligne.
+    if resolver.local_copy().is_some() {
+        return Ok((None, Vec::new()));
+    }
     let Ok((playlist, _)) = playlist_of(manifest, which) else {
         return Ok((None, Vec::new()));
     };

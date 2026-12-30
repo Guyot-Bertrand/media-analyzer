@@ -1800,6 +1800,8 @@ err-net-protocol = Réponse du serveur invalide ou interrompue ({ $url }).
 err-net-too-large = Ressource trop grande pour être lue d’un bloc : le serveur ne permet pas la lecture partielle (Range). Téléchargez le fichier, puis ouvrez-le en local ({ $url }).
 err-net-cancelled = Requête annulée ({ $url }).
 err-net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu’une ressource HTTP ou HTTPS ({ $url }).
+err-net-not-copied = Pas dans la copie locale : { $url }. Rien n’a été demandé au serveur.
+err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
 
 ## Onglets Segments et Variantes (UI.SEG.TAB.01)
 
@@ -1849,6 +1851,8 @@ seg-error-protocol = erreur de protocole
 seg-error-too-large = trop volumineux
 seg-error-cancelled = annulé
 seg-error-refused = refusé
+seg-error-not-copied = pas dans la copie locale
+seg-error-copy-altered = fichier de la copie manquant ou modifié
 seg-error-gap = déclaré par EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-clic ou Entrée : 1re image
 seg-none = Aucun segment

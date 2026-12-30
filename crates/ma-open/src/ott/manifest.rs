@@ -84,6 +84,8 @@ pub struct OttManifest {
     /// Origine d'une copie locale (`NET.DL.02`) : lue à côté d'un manifeste ouvert en fichier
     /// ([`super::copy::read_origin`]) ; `None` pour un manifeste distant ou sans origine.
     pub local_copy: Option<super::copy::CopyOrigin>,
+    /// Copie locale ouverte par sa table (`COPY.OPEN.01`) : les textes lus sont ceux d'origine.
+    pub(crate) copy: Option<Arc<super::copy::open::LocalCopy>>,
     /// Playlists d'une copie locale qui ont un texte d'origine (`<nom>.orig`, `NET.DL.02`), par
     /// clé de [`Self::texts`] : chemin de la playlist locale. Seule l'existence est relevée à
     /// l'ouverture ; le texte est lu à la demande ([`Self::original_text`], revue I1/S17).
@@ -151,7 +153,21 @@ impl OttManifest {
                 );
             }
         }
+        if self.copy.as_ref().is_some_and(|c| !c.head.done) {
+            out.push(ma_core::Message::new(
+                &crate::messages::OTT_LOCAL_COPY_PARTIAL,
+                ma_core::Severity::Info,
+                family,
+                super::VARIANT_SUB_FAMILY,
+            ));
+        }
         out
+    }
+
+    /// Copie locale ouverte par sa table ; `None` pour tout autre manifeste.
+    #[must_use]
+    pub fn copy(&self) -> Option<&Arc<super::copy::open::LocalCopy>> {
+        self.copy.as_ref()
     }
 
     /// La playlist média a été ouverte directement, sans maître.

@@ -45,7 +45,8 @@ use crate::messages::{
     DASH_INDEX_NOT_KEPT, DASH_RECONSTRUCTED_CUT, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE,
 };
 use crate::ott::hls::{
-    OttOnly, error_code, open_error, open_fmp4, probe_variant, soft_boundaries, variant_message,
+    OttOnly, error_code, lost_severity, open_error, open_fmp4, probe_variant, soft_boundaries,
+    variant_message,
 };
 use crate::ott::manifest::{OttManifest, OttMedia};
 use crate::ott::reconstruct::Reconstructed;
@@ -976,7 +977,7 @@ pub(super) fn bounded_plan(
                 let f = Finding {
                     pos,
                     def,
-                    severity: Severity::Error,
+                    severity: lost_severity(&kind),
                     sub_family: ma_dash::messages::sub_family(def),
                     params: vec![
                         ("error", Param::Text(code.to_owned())),
@@ -1144,6 +1145,15 @@ fn check_copied(
     }
 }
 
+/// Index de la session ; les fenêtres d'une copie sont celles de son heure.
+fn session_indexes(manifest: &OttManifest, input: &VariantInput) -> Arc<DashIndexes> {
+    let indexes = input.dash_indexes.clone().unwrap_or_default();
+    if let Some(copy) = &manifest.copy {
+        indexes.live_time(&copy.head);
+    }
+    indexes
+}
+
 /// Ouvre la Representation `which` de `manifest` (décisions Q2 et Q7) : sa suite de Period en
 /// Period, son plan, sa table, puis le lecteur de son conteneur. Un rendu audio n'a que sa table
 /// (`ott-audio-rendition-m9`, comme HLS).
@@ -1178,7 +1188,7 @@ pub(crate) fn open_representation(
     };
     let message = |def, severity| variant_message(manifest.format, def, severity);
 
-    let indexes = input.dash_indexes.clone().unwrap_or_default();
+    let indexes = session_indexes(manifest, &input);
     let files = indexes
         .whole_files(&input.workspace)
         .map_err(OpenError::Workspace)?;

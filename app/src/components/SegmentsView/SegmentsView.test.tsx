@@ -52,6 +52,8 @@ function engine(
     segments?: number;
     missing?: number;
     gap?: number;
+    notCopied?: number;
+    altered?: number;
     reconstructed?: number[];
     events?: number;
     /** Rang (à partir de 1) d'une balise `EXT-X-CUE-IN` non placée (après le dernier segment). */
@@ -71,6 +73,8 @@ function engine(
           const i = r.from + k;
           if (i === o.missing) return seg(i, { state: "missing", error: "404", size: null, led: "error", first_frame: null });
           if (i === o.gap) return seg(i, { state: "missing", error: "gap", size: null, first_frame: null });
+          if (i === o.notCopied) return seg(i, { state: "missing", error: "not_copied", size: null, first_frame: null });
+          if (i === o.altered) return seg(i, { state: "missing", error: "copy_altered", size: null, led: "error", first_frame: null });
           // Segment reconstitué indexé : durée mesurée, début inconnu.
           if (o.reconstructed?.includes(i) === true) return seg(i, { reconstructed: true, measured: true, duration_s: 5.96, start_s: null });
           return seg(i);
@@ -331,6 +335,15 @@ describe("segments table", () => {
     renderWithApp(<SegmentsView />, { transport: engine({ gap: 3 }), state: READY });
     await waitFor(() => expect(segRow(3)).toHaveAttribute("data-led", "info"));
     expect(segRow(3)).toHaveTextContent("absent (déclaré par EXT-X-GAP)");
+  });
+
+  test("a segment the local copy lacks is an information; a copied file altered since is an error", async () => {
+    covers("COPY.OPEN.01");
+    renderWithApp(<SegmentsView />, { transport: engine({ notCopied: 2, altered: 3 }), state: READY });
+    await waitFor(() => expect(segRow(2)).toHaveAttribute("data-led", "info"));
+    expect(segRow(2)).toHaveTextContent("absent (pas dans la copie locale)");
+    expect(segRow(3)).toHaveAttribute("data-led", "err");
+    expect(segRow(3)).toHaveTextContent("absent (fichier de la copie manquant ou modifié)");
   });
 
   test("a missing segment has no first picture: Enter says so", async () => {

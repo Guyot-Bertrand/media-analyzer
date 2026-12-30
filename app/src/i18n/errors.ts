@@ -47,6 +47,8 @@ const NET = {
   too_large: "err-net-too-large",
   cancelled: "err-net-cancelled",
   refused: "err-net-refused",
+  not_copied: "err-net-not-copied",
+  copy_altered: "err-net-copy-altered",
 } as const satisfies Record<NetErrorName, string>;
 
 const NOT_DECODABLE = {

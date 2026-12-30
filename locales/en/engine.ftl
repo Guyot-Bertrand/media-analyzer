@@ -88,6 +88,15 @@ open-empty = The file is empty: nothing to analyze.
 open-access-denied = Access denied: the file cannot be read (insufficient permissions).
 open-not-found = File not found: it may have been moved or deleted.
 open-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
+open-copy-table = Local copy refused: its table "correspondance.txt" { $fault ->
+    [version] comes from another version of media-analyzer
+    [too_large] exceeds the allowed size
+    [name] contains, line { $line }, a file name the application cannot have written
+    [duplicate] names the same file twice, line { $line }
+    [fingerprint] does not match the original manifests; one of them was modified
+    [link] is a symbolic link, or leads to a link
+   *[line] is unreadable, line { $line }
+}. No file of the copy is read. Make the copy again.
 open-unrecognized = Unrecognized or unsupported format.
 open-no-video = No video stream in this file.
 open-io = The file could not be read (read error, file truncated or modified while reading).
@@ -107,6 +116,8 @@ ott-segment-lost = Segment { $number } missing: { $error ->
         [too-large] segment too large
         [cancelled] read cancelled
         [refused] address refused (a remote manifest does not designate local files)
+        [not-copied] not in the local copy (nothing is requested from the server)
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }. Indexing resumes at the next segment, marked discontinuous.
 ott-encrypted-not-indexed = Encrypted variant ({ $method }): the segment table is read, but the content is not indexed (no byte is ever decrypted).
@@ -115,6 +126,7 @@ ott-audio-rendition-m9 = Separate audio rendition “{ $name }”: only the segm
 ott-manifest-budget = Manifest too large: { $skipped } media playlists are not read (at most { $max } playlists, 64 MiB of text and 1,000,000 segments per manifest).
 ott-local-copy = Local copy of "{ $url }".
 ott-local-copy-live = Local copy of live content ("{ $url }"): snapshot of the segments listed at download time; the rest of the live stream is not copied.
+ott-local-copy-partial = Local copy interrupted before the end: what was not received is neither analyzed nor checked. Start the same copy again to complete it.
 hls-reconstructed = Unlisted segments reconstructed: { $before } before the playlist window and { $after } after, found { $mode ->
         [listing] by listing the directory
        *[probe] by probing the server
@@ -132,6 +144,8 @@ hls-playlist-unreachable = Media playlist unreachable: { $error ->
         [too-large] playlist too large
         [cancelled] read cancelled
         [refused] address refused (a remote manifest does not designate local files)
+        [not-copied] not in the local copy (nothing is requested from the server)
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 hls-playlist-not-copied = Not copied: this media playlist is not in the local copy. It is neither read from the server nor checked.
@@ -143,6 +157,8 @@ hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [too-large] segment too large
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
+        [not-copied] not in the local copy (nothing is requested from the server)
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error ->
@@ -153,6 +169,8 @@ hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error 
         [too-large] resource too large
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
+        [not-copied] not in the local copy (nothing is requested from the server)
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 hls-init-unreadable = Initialization section (EXT-X-MAP) unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
@@ -652,6 +670,8 @@ net-protocol = Invalid or interrupted server response ({ $url }, { $detail }).
 net-too-large = Resource too large to read in one piece: more than { $limit } bytes (server without partial reads, or response over the limit) ({ $url }).
 net-cancelled = Request cancelled ({ $url }).
 net-refused = Resource refused: a playlist read over the network can only designate an HTTP or HTTPS resource, not a local file ({ $url }).
+net-not-copied = Not in the local copy: { $url }. Nothing was requested from the server.
+net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
 
 # Resource download (ma-engine, NET.DL.01)
@@ -1017,6 +1037,8 @@ dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
         [too-large] file too large
         [cancelled] read cancelled
         [refused] address refused (a remote manifest does not designate local files)
+        [not-copied] not in the local copy (nothing is requested from the server)
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 dash-rep-not-copied = Representation { $online ->
@@ -1033,6 +1055,8 @@ dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
         [too-large] resource too large
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
+        [not-copied] not in the local copy (nothing is requested from the server)
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 dash-init-unreachable = Initialization segment unreachable: { $error ->
@@ -1043,6 +1067,8 @@ dash-init-unreachable = Initialization segment unreachable: { $error ->
         [too-large] resource too large
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
+        [not-copied] not in the local copy (nothing is requested from the server)
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 dash-bandwidth-exceeded = Declared bitrate too low (@bandwidth: { $declared } b/s): segment { $segment } would arrive too late with a @minBufferTime of { $buffer_ms } ms; at least { $needed } b/s would be needed.
@@ -1135,15 +1161,21 @@ vid-pass-segments-unreachable = Video check incomplete: { $count ->
     [one] { $count } picture (picture { $first }, decoding order, from 0) was not checked
    *[other] { $count } pictures (the first one: picture { $first }, decoding order, from 0) were not checked
 } because { $segments ->
-    [one] segment { $number } can no longer be downloaded
-   *[other] { $segments } segments can no longer be downloaded (the first one: segment { $number })
+    [one] segment { $number } can no longer be read
+   *[other] { $segments } segments can no longer be read (the first one: segment { $number })
 }: { $error ->
     [status] the server answered with HTTP status { $status }
     [timeout] timed out
     [protocol] invalid or incomplete response
     [too-large] segment too large
+    [not-copied] not in the local copy
+    [copy-altered] the file of the local copy is missing, unreadable or has changed
    *[unreachable] server unreachable
-}. Run the check again when the server responds.
+}. { $error ->
+    [not-copied] Complete the copy, then run the check again.
+    [copy-altered] Make the copy again, then run the check again.
+   *[other] Run the check again when the server responds.
+}
 vid-order-aud = { $reason ->
     [repeat] Second AUD in the same access unit (unit no. { $rank })
     [inside] AUD (unit no. { $rank }) followed by a slice that is not the first of its picture: either the AUD splits this picture in two, or the start of the picture is missing

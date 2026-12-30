@@ -370,8 +370,10 @@ fn cause_text(why: &Why) -> Option<String> {
             NetErrorKind::Protocol => "protocole",
             NetErrorKind::TooLarge => "trop-grand",
             NetErrorKind::Refused => "refuse",
-            // Une annulation n'est pas une cause venue du serveur.
-            NetErrorKind::Cancelled => return None,
+            // Une annulation, ou l'état d'une copie, n'est pas une cause venue du serveur.
+            NetErrorKind::Cancelled | NetErrorKind::NotCopied | NetErrorKind::CopyAltered => {
+                return None;
+            }
         },
         Why::NotMedia => "pas-un-media",
         Why::Unreadable => "illisible",

@@ -73,7 +73,8 @@ pub struct SegmentView {
     pub size: Option<u64>,
     pub state: SegmentStateName,
     /// Échec d'un segment `missing` : statut HTTP (« 404 ») ou genre (`timeout`,
-    /// `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`), ou `gap` : absent
+    /// `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`, `not_copied`,
+    /// `copy_altered`), ou `gap` : absent
     /// déclaré par la playlist (`EXT-X-GAP`), jamais demandé, ce n'est pas un défaut.
     pub error: Option<String>,
     /// État agrégé du segment (messages qu'il porte).
@@ -773,6 +774,10 @@ pub enum NetErrorName {
     Cancelled,
     /// URI refusée sans requête (un manifeste distant ne désigne que du HTTP(S)).
     Refused,
+    /// Copie locale : la ressource n'y est pas, et n'est pas demandée au serveur.
+    NotCopied,
+    /// Copie locale : le fichier manque, ne se lit pas ou a changé.
+    CopyAltered,
 }
 
 /// Échec réseau d'une ouverture ou d'une lecture (`ApiError::Io.net`).

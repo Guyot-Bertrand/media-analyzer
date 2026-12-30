@@ -91,6 +91,10 @@ pub enum NetErrorKind {
     /// URI refusée sans requête par la règle d'origine : un manifeste distant ne désigne que des
     /// ressources HTTP(S), jamais un fichier local (`file://`).
     Refused,
+    /// Copie locale : la ressource n'y est pas, et n'est pas demandée au serveur.
+    NotCopied,
+    /// Copie locale : le fichier que cite la table manque, ne se lit pas ou n'a plus sa taille.
+    CopyAltered,
 }
 
 impl IoError {

@@ -217,6 +217,8 @@ pub(crate) fn net_name(kind: &NetErrorKind) -> (NetErrorName, Option<u16>) {
         NetErrorKind::TooLarge => (NetErrorName::TooLarge, None),
         NetErrorKind::Cancelled => (NetErrorName::Cancelled, None),
         NetErrorKind::Refused => (NetErrorName::Refused, None),
+        NetErrorKind::NotCopied => (NetErrorName::NotCopied, None),
+        NetErrorKind::CopyAltered => (NetErrorName::CopyAltered, None),
     }
 }
 
@@ -241,6 +243,8 @@ pub(crate) fn net_short(kind: &NetErrorKind) -> String {
         NetErrorKind::TooLarge => "too_large".into(),
         NetErrorKind::Cancelled => "cancelled".into(),
         NetErrorKind::Refused => "refused".into(),
+        NetErrorKind::NotCopied => "not_copied".into(),
+        NetErrorKind::CopyAltered => "copy_altered".into(),
     }
 }
 
@@ -1007,6 +1011,27 @@ fn mpd_error(e: &ma_open::ott::DashError) -> ApiError {
     }
 }
 
+/// Copie locale refusée par sa table : son défaut, et la ligne (0 : aucune).
+fn copy_table_error(f: ma_open::ott::copy::table::TableFault) -> ApiError {
+    use ma_open::ott::copy::table::TableFault;
+    let (fault, line) = match f {
+        TableFault::Version => ("version", 0),
+        TableFault::TooLarge => ("too_large", 0),
+        TableFault::Line { line } => ("line", line),
+        TableFault::Name { line } => ("name", line),
+        TableFault::Duplicate { line } => ("duplicate", line),
+        TableFault::Fingerprint => ("fingerprint", 0),
+        TableFault::Link => ("link", 0),
+    };
+    let params = vec![
+        ("fault", ParamValue::Text(fault.to_owned())),
+        ("line", ParamValue::UInt(u64::from(line))),
+    ];
+    ApiError::Manifest {
+        message: MsgRef::with(ma_open::ott::OPEN_COPY_TABLE, params),
+    }
+}
+
 /// Échec d'une ouverture.
 pub(crate) fn open_error(e: &OpenError) -> ApiError {
     match e {
@@ -1022,6 +1047,7 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
         OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
         OpenError::Dash(e) => mpd_error(e),
+        OpenError::CopyTable(f) => copy_table_error(*f),
         // Segment d'initialisation désigné refusé (`Engine::set_init_segment`, M8b).
         OpenError::InitIncompatible(m) => init_incompatible(m),
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),
@@ -1083,6 +1109,32 @@ mod tests {
         }
         assert_eq!(lost_picture(Integrity::Whole), None);
         assert_eq!(lost_picture(Integrity::Damaged), None);
+    }
+
+    /// Table refusée : le défaut et sa ligne, pour un texte écrit par l'interface.
+    #[test]
+    #[ma_trace::covers("COPY.TABLE.01")]
+    fn a_refused_copy_table_says_its_fault() {
+        use ma_open::ott::copy::table::TableFault;
+        for (fault, name, line) in [
+            (TableFault::Version, "version", 0),
+            (TableFault::TooLarge, "too_large", 0),
+            (TableFault::Line { line: 7 }, "line", 7),
+            (TableFault::Name { line: 8 }, "name", 8),
+            (TableFault::Duplicate { line: 9 }, "duplicate", 9),
+            (TableFault::Fingerprint, "fingerprint", 0),
+            (TableFault::Link, "link", 0),
+        ] {
+            let ApiError::Manifest { message } = open_error(&OpenError::CopyTable(fault)) else {
+                panic!("{name}");
+            };
+            let params = vec![
+                ("fault", ParamValue::Text(name.to_owned())),
+                ("line", ParamValue::UInt(line)),
+            ];
+            let expected = MsgRef::with(ma_open::ott::OPEN_COPY_TABLE, params);
+            assert_eq!(message, expected, "{name}");
+        }
     }
 
     #[test]

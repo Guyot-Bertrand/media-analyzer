@@ -88,6 +88,15 @@ open-empty = Le fichier est vide : aucun contenu à analyser.
 open-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
 open-not-found = Fichier introuvable : il a peut-être été déplacé ou supprimé.
 open-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
+open-copy-table = Copie locale refusée : sa table « correspondance.txt » { $fault ->
+    [version] vient d'une autre version de media-analyzer
+    [too_large] dépasse la taille admise
+    [name] contient, ligne { $line }, un nom de fichier que l'application n'a pas pu écrire
+    [duplicate] cite deux fois le même fichier, ligne { $line }
+    [fingerprint] ne correspond pas aux manifestes d'origine ; l'un d'eux a été modifié
+    [link] est un lien symbolique, ou mène à un lien
+   *[line] est illisible, ligne { $line }
+}. Aucun fichier de la copie n'est lu. Refaites la copie.
 open-unrecognized = Format non reconnu ou non pris en charge.
 open-no-video = Aucun flux vidéo dans ce fichier.
 open-io = Le fichier n'a pas pu être lu (erreur de lecture, fichier tronqué ou modifié pendant la lecture).
@@ -107,6 +116,8 @@ ott-segment-lost = Segment { $number } absent : { $error ->
         [too-large] segment trop grand
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }. L'indexation reprend au segment suivant, marqué discontinu.
 ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des segments est lue, mais le contenu n'est pas indexé (aucun octet n'est déchiffré).
@@ -115,6 +126,7 @@ ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la tabl
 ott-manifest-budget = Manifeste trop volumineux : { $skipped } playlists médias ne sont pas lues (au plus { $max } playlists, 64 Mio de texte et 1 000 000 de segments par manifeste).
 ott-local-copy = Copie locale de « { $url } ».
 ott-local-copy-live = Copie locale d'un contenu en direct (« { $url } ») : instantané des segments listés au moment du téléchargement ; la suite du direct n'est pas copiée.
+ott-local-copy-partial = Copie locale interrompue avant la fin : ce qui n'a pas été reçu n'est ni analysé, ni contrôlé. Relancez la même copie pour la compléter.
 hls-reconstructed = Segments non listés reconstitués : { $before } avant la fenêtre de la playlist et { $after } après, trouvés { $mode ->
         [listing] par listage du dossier
        *[probe] par sondage du serveur
@@ -132,6 +144,8 @@ hls-playlist-unreachable = Playlist média injoignable : { $error ->
         [too-large] playlist trop grande
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-playlist-not-copied = Non copié : cette playlist média n'est pas dans la copie locale. Elle n'est ni lue sur le serveur, ni contrôlée.
@@ -143,6 +157,8 @@ hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [too-large] segment trop grand
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $error ->
@@ -153,6 +169,8 @@ hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $er
         [too-large] ressource trop grande
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-init-unreadable = Section d'initialisation (EXT-X-MAP) illisible : le serveur répond, mais ces octets ne sont pas l'en-tête d'un MP4 (boîte moov absente ou abîmée).
@@ -652,6 +670,8 @@ net-protocol = Réponse du serveur invalide ou interrompue ({ $url }, { $detail 
 net-too-large = Ressource trop grande pour être lue d'un bloc : plus de { $limit } octets (serveur sans lecture partielle, ou réponse au-delà du plafond) ({ $url }).
 net-cancelled = Requête annulée ({ $url }).
 net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu'une ressource HTTP ou HTTPS, pas un fichier local ({ $url }).
+net-not-copied = Pas dans la copie locale : { $url }. Rien n'a été demandé au serveur.
+net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
 net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
 
 # Téléchargement d'une ressource (ma-engine, NET.DL.01)
@@ -1017,6 +1037,8 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [too-large] fichier trop grand
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-rep-not-copied = Representation { $online ->
@@ -1033,6 +1055,8 @@ dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [too-large] ressource trop grande
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
@@ -1043,6 +1067,8 @@ dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
         [too-large] ressource trop grande
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+        [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-bandwidth-exceeded = Débit déclaré trop faible (@bandwidth : { $declared } b/s) : le segment { $segment } arriverait trop tard avec un @minBufferTime de { $buffer_ms } ms ; il faudrait au moins { $needed } b/s.
@@ -1135,15 +1161,21 @@ vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
     [one] { $count } image (image { $first }, ordre de décodage, à partir de 0) n'a pas été contrôlée
    *[other] { $count } images (la première : image { $first }, ordre de décodage, à partir de 0) n'ont pas été contrôlées
 }, car { $segments ->
-    [one] le segment { $number } ne peut plus être téléchargé
-   *[other] { $segments } segments ne peuvent plus être téléchargés (le premier : segment { $number })
+    [one] le segment { $number } ne peut plus être lu
+   *[other] { $segments } segments ne peuvent plus être lus (le premier : segment { $number })
 } : { $error ->
     [status] le serveur a répondu par le statut HTTP { $status }
     [timeout] délai dépassé
     [protocol] réponse invalide ou incomplète
     [too-large] segment trop grand
+    [not-copied] pas dans la copie locale
+    [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
    *[unreachable] serveur injoignable
-}. Relancez le contrôle quand le serveur répond de nouveau.
+}. { $error ->
+    [not-copied] Complétez la copie, puis relancez le contrôle.
+    [copy-altered] Refaites la copie, puis relancez le contrôle.
+   *[other] Relancez le contrôle quand le serveur répond de nouveau.
+}
 vid-order-aud = { $reason ->
     [repeat] Deuxième AUD dans la même access unit (unité n° { $rank })
     [inside] AUD (unité n° { $rank }) suivie d'une slice qui n'est pas la 1re de son image : soit l'AUD coupe cette image en deux, soit le début de l'image manque

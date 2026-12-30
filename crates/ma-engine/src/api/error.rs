@@ -325,6 +325,8 @@ impl NetFailure {
             ),
             NetErrorName::Cancelled => (ma_net::messages::NET_CANCELLED, vec![url]),
             NetErrorName::Refused => (ma_net::messages::NET_REFUSED, vec![url]),
+            NetErrorName::NotCopied => (ma_net::messages::NET_NOT_COPIED, vec![url]),
+            NetErrorName::CopyAltered => (ma_net::messages::NET_COPY_ALTERED, vec![url]),
         };
         MsgRef::with(def, params)
     }
