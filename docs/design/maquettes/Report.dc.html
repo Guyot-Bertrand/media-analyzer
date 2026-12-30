@@ -45,7 +45,7 @@ body{margin:0}
           <button title="{{s.subTip}}" aria-haspopup="listbox" aria-expanded="{{subOpen}}" onClick="{{toggleSub}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx2}}; font: inherit; cursor: pointer; white-space: nowrap">{{s.sub}} <span style="color: {{t.tx}}">{{subValue}}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
           <sc-if value="{{subOpen}}" hint-placeholder-val="{{ false }}">
             <div role="listbox" aria-multiselectable="true" aria-label="{{s.sub}}" style="position: absolute; left: 0; top: 28px; z-index: 5; width: 250px; padding: 4px; border: 1px solid {{t.line2}}; border-radius: 6px; background: {{t.bg2}}; box-shadow: 0 12px 32px rgba(0,0,0,0.35)">
-              <div style="padding: 4px 6px 2px; font-size: 11px; font-weight: 600; color: {{t.tx3}}">{{s.videoFam}}</div>
+              <div style="padding: 4px 6px 2px; font-size: 11px; font-weight: 600; color: {{t.tx3}}">{{subHead}}</div>
               <sc-for list="{{subs}}" as="sb" hint-placeholder-count="7">
                 <label title="{{sb.tip}}" style="height: 24px; display: flex; align-items: center; gap: 8px; padding: 0 6px; border-radius: 4px; color: {{t.tx}}; cursor: pointer">
                   <input type="checkbox" checked="{{sb.on}}" onChange="{{sb.toggle}}" style="margin: 0; accent-color: {{t.acc}}">
@@ -71,12 +71,20 @@ body{margin:0}
   </div>
 
   <sc-if value="{{open}}" hint-placeholder-val="{{ true }}">
+    <sc-if value="{{hasScope}}" hint-placeholder-val="{{ false }}">
+      <div role="status" style="height: 24px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid {{t.line}}; background: {{t.bg2}}; font-size: 11.5px; white-space: nowrap">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.acc}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"></path></svg>
+        <span style="color: {{t.tx2}}">{{s2.filtered}}</span><span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{scopeLabel}}</span>
+        <button title="{{s2.allTip}}" onClick="{{showAll}}" style="height: 20px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer">{{s2.all}}</button>
+        <sc-if value="{{hasElsewhere}}" hint-placeholder-val="{{ false }}"><span title="{{s2.elseTip}}" style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}"><dc-import name="Led" state="{{elseLed}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{elsewhere}}</span></sc-if>
+      </div>
+    </sc-if>
     <div role="table" aria-label="{{s.title}}" style="flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative">
       <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 18px 0 12px; border-bottom: 1px solid {{t.line}}; color: {{t.tx3}}; font-size: 11px">
         <span role="columnheader" style="width: 104px; flex: none">{{s.cType}}</span>
         <span role="columnheader" style="width: 70px; flex: none">{{s.cFam}}</span>
         <span role="columnheader" style="width: 130px; flex: none">{{s.cSub}}</span>
-        <span role="columnheader" title="{{s.cImgTip}}" style="width: 76px; flex: none; text-align: right; padding-right: 16px">{{s.cImg}}</span>
+        <span role="columnheader" title="{{cImgTip}}" style="width: {{imgW}}px; flex: none; text-align: right; padding-right: 16px">{{cImg}}</span>
         <span role="columnheader" title="{{s.cPosTip}}" style="width: {{posW}}px; flex: none; padding-right: 16px">{{s.cPos}}</span>
         <span role="columnheader" style="flex: 1">{{s.cDesc}}</span>
       </div>
@@ -91,7 +99,7 @@ body{margin:0}
             </button>
             <span role="cell" style="width: 70px; flex: none; white-space: nowrap">{{r.fam}}</span>
             <span role="cell" style="width: 130px; flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: {{t.tx2}}">{{r.sub}}</span>
-            <span role="cell" style="width: 76px; flex: none; box-sizing: border-box; padding-right: 16px; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; color: {{t.tx2}}">{{r.img}}</span>
+            <span role="cell" title="{{r.imgTip}}" style="width: {{imgW}}px; flex: none; box-sizing: border-box; padding-right: 16px; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; color: {{t.tx2}}">{{r.img}}</span>
             <span role="cell" style="width: {{posW}}px; flex: none; box-sizing: border-box; padding-right: 16px; display: flex; align-items: center; gap: 5px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; color: {{t.tx2}}; white-space: nowrap; overflow: hidden">
               <sc-if value="{{r.posLink}}" hint-placeholder-val="{{ false }}"><button title="{{s.posLinkTip}}" style="padding: 0; border: 0; background: transparent; color: {{t.tx}}; font: inherit; text-decoration: underline; text-decoration-color: {{t.line2}}; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.pos}}</button></sc-if>
               <sc-if value="{{r.posPlain}}" hint-placeholder-val="{{ true }}"><span style="overflow: hidden; text-overflow: ellipsis">{{r.pos}}</span></sc-if>
@@ -119,7 +127,7 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"collapsed":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"source":{"editor":"enum","options":["ts","ts264","hls","cmaf","mp4","fragment","dash","h264"],"default":"ts"},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"famOpen":{"editor":"boolean","default":false},"subOpen":{"editor":"boolean","default":false},"$preview":{"width":1920,"height":212}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"collapsed":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"scope":{"editor":"string","default":""},"scopeLabel":{"editor":"string","default":""},"source":{"editor":"enum","options":["ts","ts264","hls","cmaf","mp4","fragment","dash","h264","radio","ac3","tv","hlsaudio"],"default":"ts"},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"famOpen":{"editor":"boolean","default":false},"subOpen":{"editor":"boolean","default":false},"$preview":{"width":1920,"height":212}}'>
 const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',field:'#0E1218',err:'#FF6B61',warn:'#F0883E',errBg:'rgba(255,107,97,0.10)',warnBg:'rgba(240,136,62,0.10)',accBg:'rgba(169,148,255,0.16)',orig:'#8FA3B5'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',field:'#FFFFFF',err:'#C4232D',warn:'#B54708',errBg:'rgba(196,35,45,0.07)',warnBg:'rgba(181,71,8,0.08)',accBg:'rgba(100,64,216,0.10)',orig:'#5E7487'}};
 const L={
   fr:{title:'Rapport',quick:'Filtres rapides',all:'Toutes',fam:'Famille',famTip:'Filtrer par famille : TS, Vidéo, H.264, HEVC, MPEG-2, HLS, DASH, MP4, Audio',videoFam:'Vidéo',subOther:'Autres familles : TR 101 290-1/-2, Syntax, Playlist…',sub:'Sous-famille',subTip:'Filtrer par sous-famille : Vidéo › Ordre des unités, Profil, Niveau, Ordre de sortie, Systèmes, DVB, HDR ; TR 101 290-1/-2, Playlist…',search:'Rechercher dans les descriptions',group:'Regrouper',groupTip:'Regrouper les messages identiques répétés',export:'Exporter',exportTip:'Exporter le rapport filtré en CSV ou texte (Ctrl+Maj+R)',collapse:'Replier',collapseTip:'Replier ou déplier le rapport (Ctrl+2)',
@@ -197,6 +205,39 @@ const CONFMSG=[
   {id:'aud',k:'err',fam:'Vidéo',famEn:'Video',sub:'Systèmes (13818-1)',subEn:'Systems (13818-1)',img:0,posTxt:['PID 0x0100 · AU 0','PID 0x0100 · AU 0'],at:0},
   {id:'h264p',k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['0x00000178','0x00000178'],at:0}
 ];
+
+/* M9 — messages audio : un message d'une piste audio se situe sur sa trame (et garde son image s'il y a une vidéo) */
+const ASUBS=[['En-tête','Header','En-têtes de trame illisibles ou incohérents, pistes non découpées'],['Intégrité','Integrity','CRC des trames, trames abîmées'],['Débit','Bitrate','Débit et taille de trame annoncés'],['Niveau annoncé','Announced level','dialnorm et métadonnées de niveau'],['Signalisation','Signalling','Conteneur (PMT, descripteurs, manifeste) contre flux'],['Compatibilité','Compatibility','Contraintes DVB, HLS, décodeurs']];
+const RADMSG=[
+  {id:'rcc',sc:['0x0101','p1'],k:'err',fam:'TS',sub:'TR 101 290-1',fr:4016,posTxt:['pkt 57 248 · 0x0101','pkt 57,248 · 0x0101'],at:0},
+  {id:'rcc3',sc:['0x0301','p3'],k:'err',fam:'TS',sub:'TR 101 290-1',fr:7210,posTxt:['pkt 103 090 · 0x0301','pkt 103,090 · 0x0301'],at:0},
+  {id:'rprog',k:'info',fam:'TS',sub:'PSI/SI',fr:null,pos:0,at:0},
+  {id:'rlang',sc:['0x0101','p1'],k:'info',fam:'Audio',sub:'Signalisation',subEn:'Signalling',fr:null,posTxt:['PMT · PID 0x0101','PMT · PID 0x0101'],at:0}];
+const AC3MSG=[
+  {id:'acrc',sc:['—'],k:'err',fam:'Audio',sub:'Intégrité',subEn:'Integrity',fr:2001,posTxt:['0x00177000','0x00177000'],at:0},
+  {id:'adn',sc:['—'],k:'warn',fam:'Audio',sub:'Niveau annoncé',subEn:'Announced level',fr:1,posTxt:['0x00000000','0x00000000'],at:0},
+  {id:'araw',sc:['—'],k:'info',fam:'Audio',sub:'En-tête',subEn:'Header',fr:null,posTxt:['—','—'],at:0}];
+const TVMSG=[
+  {id:'tcc',sc:['0x0101','prog'],k:'err',fam:'TS',sub:'TR 101 290-1',fr:22626,img:18101,posTxt:['pkt 9 456 210 · 0x0101','pkt 9,456,210 · 0x0101'],at:0},
+  {id:'tbr',sc:['0x0101','prog'],k:'warn',fam:'Audio',sub:'Signalisation',subEn:'Signalling',fr:null,posTxt:['PMT · PID 0x0101','PMT · PID 0x0101'],at:0},
+  {id:'tac4',sc:['0x0104','prog'],k:'info',fam:'Audio',sub:'En-tête',subEn:'Header',fr:null,posTxt:['PMT · PID 0x0104','PMT · PID 0x0104'],at:0},
+  {id:'th264',sc:['0x0100','prog'],k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['0x00000178','0x00000178'],at:0}];
+const HAMSG=[
+  {id:'hmaster',k:'info',fam:'HLS',sub:'Playlist',fr:null,posTxt:['master.m3u8','master.m3u8'],at:0},
+  {id:'hid3',sc:['fra'],k:'info',fam:'Audio',sub:'En-tête',subEn:'Header',fr:1,posTxt:['seg_0000.aac','seg_0000.aac'],at:0}];
+const AD={fr:{rcc:'1.4 Continuity count : attendu 7, reçu 9 · PID 0x0101 · perte avant la trame 4 016',rcc3:'1.4 Continuity count : attendu 2, reçu 4 · PID 0x0301 (Radio Démo 3) · perte avant la trame 7 210',rprog:'Bouquet de 6 programmes radio (SDT service_type 0x02) · aucune vidéo : onglets Vidéo et Timing non proposés',rlang:'Descripteur ISO 639 : audio_type 0 (non défini) · PID 0x0101',
+  acrc:'AC-3 : CRC1 erroné, contenu de la trame abîmé · trame 2 001 · 00:01:04.000 calculé',adn:'dialnorm = 31 (−31 dB) sur les 6 000 trames : valeur par défaut d’encodeur, niveau probablement non renseigné',araw:'Fichier AC-3 brut : 6 000 trames, aucun horodatage · temps calculés depuis le début',
+  tcc:'1.4 Continuity count : attendu 4, reçu 6 · PID 0x0101 · perte avant la trame 22 626 (00:12:04)',tbr:'AC-3_descriptor : bit_rate_code 384 kb/s ↔ flux 448 kb/s · PID 0x0101',tac4:'PID 0x0104 AC-4 : piste non découpée (prise en charge avec M13) · transport et débits mesurés',th264:'H.264 High 4.0 · 1920 × 1080i25',
+  hmaster:'Master sans variante vidéo : ouverture du rendu audio audio_fra (fra) · autre rendu : audio_eng',hid3:'Packed audio : base de temps ID3 PRIV présente au début des 30 segments'},
+ en:{rcc:'1.4 Continuity count: expected 7, received 9 · PID 0x0101 · loss before frame 4,016',rcc3:'1.4 Continuity count: expected 2, received 4 · PID 0x0301 (Radio Démo 3) · loss before frame 7,210',rprog:'Multiplex of 6 radio programs (SDT service_type 0x02) · no video: Video and Timing tabs not offered',rlang:'ISO 639 descriptor: audio_type 0 (undefined) · PID 0x0101',
+  acrc:'AC-3: CRC1 mismatch, frame payload damaged · frame 2,001 · 00:01:04.000 computed',adn:'dialnorm = 31 (−31 dB) on all 6,000 frames: encoder default value, level probably not set',araw:'Raw AC-3 file: 6,000 frames, no timestamps · times computed from the start',
+  tcc:'1.4 Continuity count: expected 4, received 6 · PID 0x0101 · loss before frame 22,626 (00:12:04)',tbr:'AC-3_descriptor: bit_rate_code 384 kb/s ↔ stream 448 kb/s · PID 0x0101',tac4:'PID 0x0104 AC-4: track not split (supported with M13) · transport and bitrates measured',th264:'H.264 High 4.0 · 1920 × 1080i25',
+  hmaster:'Master without video variant: opening audio rendition audio_fra (fra) · other rendition: audio_eng',hid3:'Packed audio: ID3 PRIV time base present at the start of all 30 segments'}};
+const AHINTS={rcc:['Perte au transport : vérifier la liaison d’arrivée (multicast, IP) ou le multiplexeur à cet instant ; le nombre de trames perdues est inconnu.','Transport loss: check the incoming link (multicast, IP) or the multiplexer at that time; the number of lost frames is unknown.'],
+  tcc:['Perte au transport sur la piste AC-3 : vérifier la liaison d’arrivée ; l’image 18 101 reste la plus proche.','Transport loss on the AC-3 track: check the incoming link; picture 18,101 stays the nearest.'],
+  acrc:['Trame abîmée dans le fichier : la copie ou l’enregistrement a pu être altéré ; comparer avec la source.','Damaged frame in the file: the copy or recording may have been altered; compare with the source.'],
+  adn:['Renseigner le niveau de dialogue à l’encodage (souvent −24 à −31 dB selon la mesure de loudness, M9c).','Set the dialogue level at encoding (often −24 to −31 dB depending on the loudness measure, M9c).'],
+  tbr:['Mettre à jour le descripteur AC-3 de la PMT avec le débit réel (448 kb/s).','Update the PMT AC-3 descriptor with the actual bitrate (448 kb/s).']};
 const nf=(n,l)=>n===null||n===undefined?'—':String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':'\u202F');
 class Component extends DCLogic {
   renderVals() {
@@ -207,18 +248,21 @@ class Component extends DCLogic {
     const s = L[lang] || L.fr;
     const source = this.props.source ?? 'ts';
     const ott = source === 'hls' || source === 'cmaf';
-    const MSG = source === 'ts264' ? TIMMSG : source === 'h264' ? CONFMSG : ott ? OTTMSG : (source === 'dash' ? DASHMSG : (source === 'mp4' ? MP4MSG : (source === 'fragment' ? FRAGMSG : TSMSG)));
+    const AUDIO = {radio: RADMSG, ac3: AC3MSG, tv: TVMSG, hlsaudio: HAMSG}[source];
+    const MSG = AUDIO ? AUDIO : source === 'ts264' ? TIMMSG : source === 'h264' ? CONFMSG : ott ? OTTMSG : (source === 'dash' ? DASHMSG : (source === 'mp4' ? MP4MSG : (source === 'fragment' ? FRAGMSG : TSMSG)));
     const idx = Number(this.props.indexing ?? 100);
     const hide = this.state.hide ?? {};
     const famHide = this.state.famHide ?? {};
     const expanded = this.state.expanded ?? true;
     const grouped = this.state.grouped ?? true;
-    const sel = this.state.sel ?? (ott ? 'o1' : (source === 'ts' ? 'dvb' : (source === 'ts264' ? 'eb' : MSG[0].id)));
+    const sel = this.state.sel ?? (ott ? 'o1' : (source === 'ts' ? 'dvb' : (source === 'ts264' ? 'eb' : (source === 'hlsaudio' ? 'hid3' : MSG[0].id))));
     const famOpen = this.state.famOpen ?? !!this.props.famOpen;
     const subOpen = this.state.subOpen ?? !!this.props.subOpen;
     const subHide = this.state.subHide ?? {};
     const origin = this.props.origin ?? 'a';
-    const visible = (m) => m.at <= idx && !famHide[m.fam] && !subHide[m.sub];
+    const scope = this.state.scopeOff ? '' : (this.props.scope || '');
+    const inScope = (m) => !scope || (!!m.sc && m.sc.indexOf(scope) >= 0);
+    const visible = (m) => m.at <= idx && !famHide[m.fam] && !subHide[m.sub] && inScope(m);
     const flat = [];
     MSG.forEach(m => { if (m.group) m.children.forEach(c => flat.push(c)); else flat.push(m); });
     const counts = {err: 0, warn: 0, info: 0};
@@ -229,8 +273,8 @@ class Component extends DCLogic {
       const pos = m.posTxt ? m.posTxt[en ? 1 : 0] : nf(m.pos, lang);
       return {
         k: m.k, typeLabel: s.types[m.k], typeColor: m.k === 'err' ? t.err : (m.k === 'warn' ? t.warn : t.tx2),
-        fam: en && m.famEn ? m.famEn : m.fam, sub: en && m.subEn ? m.subEn : m.sub, img: nf(m.img, lang), pos, posLink: !!m.link, posPlain: !m.link, desc: s.d[m.id] || '',
-        hasDetail: isSel && !!HINTS[m.id], hint: HINTS[m.id] ? HINTS[m.id][en ? 1 : 0] : '', hasTiming: !!m.timing,
+        fam: en && m.famEn ? m.famEn : m.fam, sub: en && m.subEn ? m.subEn : m.sub, img: AUDIO ? (m.fr ? (en ? 'fr. ' : 'tr. ') + nf(m.fr, lang) + (m.img ? ' · ' + (en ? 'p. ' : 'im. ') + nf(m.img, lang) : '') : (m.img === 0 ? '0' : '—')) : nf(m.img, lang), imgTip: AUDIO && m.fr ? (en ? 'Audio frame the message points to' + (m.img ? '; the picture it had is kept' : '') : 'Trame audio où se situe le message' + (m.img ? ' ; l’image qu’il avait est gardée' : '')) : '', pos, posLink: !!m.link, posPlain: !m.link, desc: (AUDIO ? AD[en ? 'en' : 'fr'][m.id] : s.d[m.id]) || '',
+        hasDetail: isSel && !!(HINTS[m.id] || AHINTS[m.id]), hint: (HINTS[m.id] || AHINTS[m.id]) ? (HINTS[m.id] || AHINTS[m.id])[en ? 1 : 0] : '', hasTiming: !!m.timing,
         recon: !!m.recon, chipBg: origin === 'b' ? t.orig : 'transparent', chipColor: origin === 'b' ? t.bg1 : t.orig,
         isGroup: !!m.group, count: m.group ? m.children.filter(visible).length : 0, caret: expanded ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6',
         indent: child ? 18 : 0, weight: m.group ? 500 : 400,
@@ -261,16 +305,22 @@ class Component extends DCLogic {
     const collapsed = !!this.props.collapsed;
     const n = counts.err + counts.warn + counts.info;
     return {
+      hasScope: !!scope, scopeLabel: this.props.scopeLabel || scope, showAll: () => { if (this.props.onAll) this.props.onAll(); else this.setState({scopeOff: true}); },
+      s2: en ? {filtered: 'Filtered on', all: 'Show all', allTip: 'Select the root of the tree: full report', elseTip: 'Messages of other tree items, hidden by the selection'} : {filtered: 'Filtré sur', all: 'Tout afficher', allTip: 'Sélectionner la racine de l’arbre : rapport complet', elseTip: 'Messages d’autres éléments de l’arbre, masqués par la sélection'},
+      ...(() => { const out = flat.filter(m => m.at <= idx && !inScope(m)); const c = {err: 0, warn: 0, info: 0}; out.forEach(m => c[m.k]++);
+        const parts = []; if (c.err) parts.push(c.err + ' ' + (en ? (c.err > 1 ? 'errors' : 'error') : (c.err > 1 ? 'erreurs' : 'erreur'))); if (c.warn) parts.push(c.warn + ' ' + (en ? (c.warn > 1 ? 'warnings' : 'warning') : (c.warn > 1 ? 'avert.' : 'avert.'))); if (c.info) parts.push(c.info + ' info');
+        return {hasElsewhere: !!scope && parts.length > 0, elsewhere: parts.join(' · ') + (en ? ' elsewhere' : ' hors sélection'), elseLed: c.err ? 'err' : (c.warn ? 'warn' : 'info')}; })(),
       t, s, theme, rows, chips, grouped, open: !collapsed, famOpen, families,
       famValue: nHidden ? (FAMS.length - nHidden) + ' / ' + FAMS.length : s.all,
       toggleFam: () => this.setState({famOpen: !famOpen, subOpen: false}),
       subOpen, toggleSub: () => this.setState({subOpen: !subOpen, famOpen: false}),
-      subs: VSUBS.map(v => ({label: en ? v[1] : v[0], tip: v[2], on: !subHide[v[0]], n: String(flat.filter(m => m.sub === v[0]).length), toggle: () => this.setState({subHide: Object.assign({}, subHide, {[v[0]]: !subHide[v[0]]})})})),
-      subValue: Object.keys(subHide).filter(k => subHide[k]).length ? (VSUBS.length - Object.keys(subHide).filter(k => subHide[k]).length) + ' / ' + VSUBS.length : s.all,
+      subHead: AUDIO ? 'Audio' : s.videoFam, cImg: AUDIO ? (en ? 'Frame / pic.' : 'Trame / image') : s.cImg, cImgTip: AUDIO ? (en ? 'Audio frame the message points to, and the picture it had when there is a video' : 'Trame audio où se situe le message, et l’image qu’il avait s’il y a une vidéo') : s.cImgTip, imgW: AUDIO ? (source === 'tv' ? 150 : 96) : 76,
+      subs: (AUDIO ? ASUBS : VSUBS).map(v => ({label: en ? v[1] : v[0], tip: v[2], on: !subHide[v[0]], n: String(flat.filter(m => m.sub === v[0]).length), toggle: () => this.setState({subHide: Object.assign({}, subHide, {[v[0]]: !subHide[v[0]]})})})),
+      subValue: Object.keys(subHide).filter(k => subHide[k]).length ? ((AUDIO ? ASUBS : VSUBS).length - Object.keys(subHide).filter(k => subHide[k]).length) + ' / ' + VSUBS.length : s.all,
       toggleGroup: () => this.setState({grouped: !grouped}),
       collapseIcon: collapsed ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6',
       posW: source === 'dash' ? 330 : (source === 'ts' || source === 'ts264' ? 120 : (source === 'h264' ? 220 : 170)),
-      totalTxt: idx < 100 ? s.busy : s.total(n, source === 'ts' ? 1 : 0)
+      totalTxt: idx < 100 ? s.busy : s.total(n, source === 'ts' ? 1 : 0), audio: !!AUDIO
     };
   }
 }

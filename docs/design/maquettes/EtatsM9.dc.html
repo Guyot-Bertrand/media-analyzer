@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>États M9 — audio</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; box-sizing: border-box; padding: 32px; display: flex; flex-direction: column; gap: 20px; background: #0B0E13; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div style="display: flex; align-items: baseline; gap: 14px"><h2 style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">États M9 — audio (M9-0)</h2><span style="color: #AEB7C4">Rien de l’audio n’est jugé en M9-0 : seules les pertes du transport et les en-têtes illisibles sont signalés. Un temps calculé ne se fait jamais passer pour un horodatage.</span></div>
+  <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px 24px; align-items: start">
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Perte en nombre inconnu</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">Une perte au transport se voit entre deux trames (? hachuré, rouge) ; la trame suivante garde son rang, les trames perdues ne sont pas numérotées.</p>
+      <div style="position: relative; height: 150px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="FrameStrip" lang="fr" theme="dark" ex="radio" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Temps calculé (fichier brut)</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">Sans horodatage, le temps vient du nombre de trames × leur durée : mot « calculé », italique, couleur --time-computed. Trame 2 001 abîmée (CRC1).</p>
+      <div style="position: relative; height: 150px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="FrameStrip" lang="fr" theme="dark" ex="raw" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Nouvelle base de temps</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">Une discontinuité (PCR, PTS, segment) ouvre une nouvelle base de temps : repère pointillé neutre ↺, pas une erreur.</p>
+      <div style="position: relative; height: 150px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="FrameStrip" lang="fr" theme="dark" ex="radio" state="discont" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Indexation en cours</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">La liste des trames est lue par fenêtres pendant l’indexation ; la partie non indexée est hachurée et la navigation reste possible dans la partie lue.</p>
+      <div style="position: relative; height: 150px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="FrameStrip" lang="fr" theme="dark" ex="tv" indexing="45" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Piste non découpée</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">AC-4, DTS, LPCM ou piste chiffrée : listée avec sa raison, non navigable. Transport et débit restent mesurés.</p>
+      <div style="position: relative; height: 150px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="FrameStrip" lang="fr" theme="dark" ex="tv" state="uncut" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Aucune piste navigable</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">Un TS qui n’a que des pistes non découpées s’ouvre sur sa racine (Transport et Débits), et le dit.</p>
+      <div style="position: relative; height: 150px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="FrameStrip" lang="fr" theme="dark" ex="tv" state="onlyuncut" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Programme sélectionné : piste de référence</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">Sur un programme, la bande montre sa piste de référence (la vidéo, sinon la 1re audio) ; choisir une piste dans l’arbre pour l’examiner.</p>
+      <div style="position: relative; height: 150px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="FrameStrip" lang="fr" theme="dark" ex="radio" mode="ref" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Piste vidéo sélectionnée</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">Piste vidéo sélectionnée dans l’arbre : la bande montre les vignettes, comme aujourd’hui.</p>
+      <div style="position: relative; height: 140px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="Thumbnails" lang="fr" theme="dark" source="ts264" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Fichier refusé</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px; min-height: 36px">Plusieurs en-têtes consécutifs valides et cohérents sont exigés ; dans le doute, le fichier est refusé avec la raison.</p>
+      <div style="position: relative; height: 200px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><div role="alertdialog" aria-label="Fichier refusé" style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #0B0E13"><div style="width: 560px; display: flex; gap: 12px; padding: 16px 18px; border: 1px solid #384152; border-radius: 8px; background: #181D26">
+  <dc-import name="Led" state="err" theme="dark" size="16" hint-size="16px,16px"></dc-import>
+  <div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 600">enregistrement_0412.ac3 n’est pas ouvert</span><span style="color: #AEB7C4; line-height: 18px">Ce n’est pas reconnu comme de l’audio : 3 en-têtes AC-3 seulement dans les 64 premiers Kio, et incohérents (la fréquence change d’une trame à l’autre). Un fichier quelconque n’est jamais ouvert comme de l’audio.</span>
+  <span style="display: flex; gap: 8px; margin-top: 4px"><button style="height: 28px; padding: 0 12px; border: 1px solid #384152; border-radius: 5px; background: #222937; color: #E6EAF0; font: inherit; cursor: pointer">Choisir un autre fichier…</button><button style="height: 28px; padding: 0 12px; border: 1px solid #384152; border-radius: 5px; background: transparent; color: #E6EAF0; font: inherit; cursor: pointer">Copier le diagnostic</button></span></div></div></div></div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":3280,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Onglet Audio</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <sc-if value="{{hasSubs}}" hint-placeholder-val="{{ true }}">
+  <div role="tablist" aria-label="{{s.subviews}}" style="height: 30px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
+    <sc-for list="{{subs}}" as="sb" hint-placeholder-count="4">
+      <button role="tab" aria-selected="{{sb.sel}}" aria-disabled="{{sb.dis}}" title="{{sb.tip}}" onClick="{{sb.pick}}" style="display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-bottom: 2px solid {{sb.bar}}; background: transparent; color: {{sb.color}}; font: inherit; font-weight: {{sb.weight}}; cursor: {{sb.cursor}}; white-space: nowrap">
+        {{sb.label}}
+        <sc-if value="{{sb.soon}}" hint-placeholder-val="{{ false }}"><span style="padding: 0 5px; border-radius: 3px; background: {{t.bg3}}; color: {{t.tx3}}; font-size: 10px; line-height: 14px; font-weight: 400">{{sb.soonTxt}}</span></sc-if>
+      </button>
+    </sc-for>
+    <div style="flex: 1"></div>
+    <span title="{{s.notJudgedTip}}" style="display: flex; align-items: center; gap: 6px; color: {{t.tx3}}; font-size: 11px; white-space: nowrap"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.tx3}}" stroke-width="1.3" stroke-dasharray="2 1.6"></circle></svg>{{notJudged}}</span>
+  </div>
+  </sc-if>
+  <sc-if value="{{waveBand}}" hint-placeholder-val="{{ false }}">
+    <div title="{{s.waveTip}}" style="flex: 0 0 34%; min-height: 0; margin: 8px 12px 0; display: flex; align-items: center; justify-content: center; gap: 10px; border: 1px dashed {{t.line2}}; border-radius: 6px; background: repeating-linear-gradient(135deg, {{t.bg2}} 0 6px, transparent 6px 12px); color: {{t.tx3}}; font-size: 11.5px; text-align: center; padding: 0 16px">
+      <span style="padding: 0 6px; border-radius: 3px; background: {{t.bg3}}; font-size: 10.5px; line-height: 16px">M9b</span><span>{{s.waveBand}}</span>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isTable}}" hint-placeholder-val="{{ true }}">
+    <div style="flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid {{t.line}}">
+      <span style="font-weight: 600">{{trackLabel}}</span>
+      <span style="color: {{t.tx3}}">{{tableSum}}</span>
+      <div style="flex: 1"></div>
+      <label style="display: flex; align-items: center; gap: 6px; color: {{t.tx2}}; font-size: 11.5px; cursor: pointer"><input type="checkbox" style="margin: 0; accent-color: {{t.acc}}">{{s.onlyDefects}}</label>
+      <button title="{{s.csvTip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx}}; font: inherit; font-size: 11.5px; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>{{s.csv}}</button>
+    </div>
+    <div role="grid" aria-label="{{s.frames}}" style="flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums">
+      <div role="row" style="height: 24px; flex: none; display: flex; align-items: center; gap: 0; padding: 0 12px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11px; color: {{t.tx3}}">
+        <sc-for list="{{cols}}" as="cl" hint-placeholder-count="8"><span role="columnheader" title="{{cl.tip}}" style="width: {{cl.w}}; flex: {{cl.flex}}; text-align: {{cl.align}}; padding-right: 14px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{cl.label}}</span></sc-for>
+      </div>
+      <div style="flex: 1; min-height: 0; overflow: hidden">
+        <sc-for list="{{rows}}" as="r" hint-placeholder-count="14">
+          <sc-if value="{{r.isGap}}" hint-placeholder-val="{{ false }}">
+            <div role="row" title="{{r.tip}}" style="height: 22px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: repeating-linear-gradient(135deg, {{t.gapBg}} 0 3px, transparent 3px 8px); border-top: 1px dashed {{t.err}}; border-bottom: 1px dashed {{t.err}}; font-family: IBM Plex Sans, system-ui, sans-serif; color: {{t.tx}}">
+              <dc-import name="Led" state="err" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import><span>{{r.text}}</span>
+            </div>
+          </sc-if>
+          <sc-if value="{{r.isRow}}" hint-placeholder-val="{{ true }}">
+            <div role="row" aria-selected="{{r.sel}}" style="height: 22px; display: flex; align-items: center; padding: 0 12px; background: {{r.bg}}; border-left: 2px solid {{r.bar}}; color: {{r.color}}">
+              <sc-for list="{{r.cells}}" as="c" hint-placeholder-count="8"><span role="gridcell" title="{{c.tip}}" style="width: {{c.w}}; flex: {{c.flex}}; text-align: {{c.align}}; padding-right: 14px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: {{c.color}}; font-style: {{c.italic}}; font-family: {{c.font}}">{{c.v}}</span></sc-for>
+            </div>
+          </sc-if>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isTracks}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid {{t.line}}">
+      <span style="font-weight: 600">{{progLabel}}</span>
+      <span style="color: {{t.tx3}}">{{s.tracksSum}}</span>
+      <div style="flex: 1"></div>
+      <span style="display: flex; align-items: center; gap: 10px; font-size: 11px; color: {{t.tx3}}"><span style="display: inline-flex; align-items: center; gap: 4px"><svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true"><path d="M1 6l4-3 4 2 4-4 4 3" fill="none" stroke="{{t.series}}" stroke-width="1.6"></path></svg>{{s.kbps}}</span><span style="display: inline-flex; align-items: center; gap: 4px"><span style="width: 3px; height: 10px; background: {{t.err}}"></span>{{s.lossKey}}</span></span>
+    </div>
+    <div role="list" aria-label="{{s.tracks}}" style="flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden">
+      <sc-for list="{{trackRows}}" as="tr" hint-placeholder-count="3">
+        <div role="listitem" aria-current="{{tr.curA}}" title="{{tr.tip}}" style="flex: none; height: {{trH}}px; display: flex; align-items: stretch; border-bottom: 1px solid {{t.line}}; border-left: 2px solid {{tr.bar}}; background: {{tr.bg}}">
+          <div style="width: {{labW}}px; flex: none; display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 0 12px; min-width: 0">
+            <span style="display: flex; align-items: center; gap: 6px; min-width: 0"><span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}">{{tr.pid}}</span><span style="font-weight: {{tr.weight}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: {{tr.italic}}; color: {{tr.color}}">{{tr.label}}</span><sc-if value="{{tr.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="err" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import></sc-if></span>
+            <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{tr.sub}}</span>
+          </div>
+          <div style="position: relative; flex: 1; min-width: 0; margin: 6px 12px 6px 0; border-left: 1px solid {{t.line2}}">
+            <sc-if value="{{tr.uncut}}" hint-placeholder-val="{{ false }}">
+              <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: repeating-linear-gradient(135deg, {{t.uncutHatch}} 0 1.5px, transparent 1.5px 6px); color: {{t.tx2}}; font-size: 11.5px">{{tr.why}}</div>
+            </sc-if>
+            <sc-if value="{{tr.graph}}" hint-placeholder-val="{{ true }}">
+              <svg role="img" aria-label="{{tr.alt}}" viewBox="0 0 1000 100" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible">
+                <line x1="0" y1="50" x2="1000" y2="50" stroke="{{t.line}}" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+                <polyline points="{{tr.pts}}" fill="none" stroke="{{tr.lineC}}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"></polyline>
+                <sc-for list="{{tr.losses}}" as="ls" hint-placeholder-count="0"><line x1="{{ls}}" y1="0" x2="{{ls}}" y2="100" stroke="{{t.err}}" stroke-width="3" vector-effect="non-scaling-stroke"></line></sc-for>
+                <line x1="{{cursorX}}" y1="0" x2="{{cursorX}}" y2="100" stroke="{{t.acc}}" stroke-width="1.5" vector-effect="non-scaling-stroke"></line>
+              </svg>
+              <span style="position: absolute; right: 4px; top: 0; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">{{tr.range}}</span>
+            </sc-if>
+          </div>
+        </div>
+      </sc-for>
+      <div aria-hidden="true" style="height: 18px; flex: none; position: relative; margin-left: {{labW}}px; margin-right: 12px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">
+        <sc-for list="{{xticks}}" as="xt" hint-placeholder-count="5"><span style="position: absolute; left: {{xt.x}}%; top: 3px; transform: translateX({{xt.tx}})">{{xt.label}}</span></sc-for>
+      </div>
+      <div style="flex: 1"></div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isSheet}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; position: relative">
+      <dc-import name="AudioSheet" lang="{{lang}}" theme="{{theme}}" ex="{{ex}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isReserved}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px">
+      <div style="display: flex; align-items: baseline; gap: 10px"><span style="font-size: 14px; font-weight: 600">{{resTitle}}</span><span style="padding: 0 6px; border-radius: 3px; background: {{t.bg3}}; color: {{t.tx3}}; font-size: 10.5px; line-height: 16px">{{resBadge}}</span></div>
+      <p style="margin: 0; color: {{t.tx2}}; max-width: 880px">{{resBody}}</p>
+      <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px">
+        <sc-for list="{{resZones}}" as="z" hint-placeholder-count="2">
+          <div style="flex: {{z.flex}}; min-height: 0; display: flex; align-items: center; justify-content: center; border: 1px dashed {{t.line2}}; border-radius: 6px; background: repeating-linear-gradient(135deg, {{t.bg2}} 0 6px, transparent 6px 12px); color: {{t.tx3}}; font-size: 11.5px; text-align: center; padding: 0 16px">{{z.label}}</div>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["radio","raw","tv","hls"],"default":"radio"},"q1":{"editor":"enum","options":["table","overview"],"default":"table"},"q3":{"editor":"enum","options":["syntax","audio"],"default":"syntax"},"view":{"editor":"enum","options":["main","sheet","wave","loud","tracks"],"default":"main"},"bare":{"editor":"boolean","default":false},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":560}}'>
+const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',err:'#FF6B61',gapBg:'rgba(255,107,97,0.16)',series:'#5AA9E6',computed:'#A3ADBB',uncutHatch:'rgba(143,163,181,0.22)'},
+  light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',err:'#C4232D',gapBg:'rgba(196,35,45,0.10)',series:'#1E6BB0',computed:'#4A5568',uncutHatch:'rgba(74,93,110,0.18)'}};
+const L={
+  fr:{subviews:'Vues audio',waveBand:'Forme d’onde par canal : place réservée pour M9b (passe 2). En attendant, la liste des trames ci-dessous.',waveTip:'Une bande par canal, axe de temps partagé avec la bande de trames',frames:'Trames de la piste',tracks:'Pistes du programme',notJudged:'non jugé (M9-0)',notJudgedTip:'En M9-0, rien de l’audio n’est jugé : pas de LED verte ni de « conforme ». Seules les pertes du transport et les en-têtes illisibles sont signalés.',
+    sub:{table:['Trames','Liste des trames de la piste courante : rang, temps, taille, en-tête, position, pertes (Alt+1)'],overview:['Pistes','Toutes les pistes du programme : débit et pertes dans le temps, sur un axe commun (Alt+1)'],sheet:['Fiche','Fiche en clair de la piste : format, canaux, débit, niveau annoncé, signalisation, compatibilité'],wave:['Forme d’onde · synchro','Forme d’onde par canal et synchro audio/vidéo'],loud:['Loudness','Loudness dans le temps']},
+    soon:'passe 2',onlyDefects:'Défauts seulement',csv:'Liste CSV',csvTip:'Exporter la liste des trames en CSV',tracksSum:'débit par piste et pertes, sur la durée du fichier',kbps:'débit (kb/s)',lossKey:'perte',
+    cols:[['Rang','Rang dans la piste, ordre du flux'],['Temps','PTS, ou temps calculé pour un fichier brut'],['Taille','Taille de la trame, en-tête compris'],['Durée','Durée d’une trame : échantillons / fréquence'],['Débit','Débit annoncé par l’en-tête'],['Canaux / mode','Canaux ou mode annoncés par l’en-tête'],['CRC','Présence d’un CRC dans l’en-tête (sa vérification vient avec M9a)'],['Position','Paquets TS, octets ou segment'],['Défaut','Pertes et en-têtes illisibles']],
+    gap:(a,b,w)=>'Perte de trames en nombre inconnu entre '+a+' et '+b+' — '+w,crcY:'présent',crcN:'absent',touched:'suit une perte',
+    res:{wave:['Forme d’onde par canal et synchro audio/vidéo','M9b · passe 2','Place réservée. Décodage de la piste, une bande de forme d’onde par canal sur l’axe de temps de la bande de trames, silences et saturations marqués ; avec une vidéo, l’écart audio/vidéo mesuré dans le temps.',[['Forme d’onde : une bande par canal (L, R, C, LFE, Ls, Rs), axe de temps partagé avec la bande de trames',3],['Synchro audio/vidéo : écart mesuré dans le temps (seulement avec une vidéo)',1]]],
+      loud:['Loudness dans le temps','M9c · passe 2','Place réservée. Loudness momentanée et court terme (LUFS) dans le temps, avec cible et tolérance ; mesures du programme : intégrée, LRA, true peak, et niveau annoncé (dialnorm) comparé au mesuré.',[['Courbe de loudness (LUFS) dans le temps, cible et tolérance',3],['Mesures du programme : intégrée · LRA · true peak · dialnorm annoncé ↔ mesuré',1]]]},
+    bytes:' o',ms:' ms'},
+  en:{subviews:'Audio views',waveBand:'Waveform per channel: place reserved for M9b (pass 2). Meanwhile, the frame list below.',waveTip:'One band per channel, time axis shared with the frame band',frames:'Track frames',tracks:'Program tracks',notJudged:'not judged (M9-0)',notJudgedTip:'In M9-0 nothing about the audio is judged: no green LED, no “compliant”. Only transport losses and unreadable headers are reported.',
+    sub:{table:['Frames','Frame list of the current track: rank, time, size, header, position, losses (Alt+1)'],overview:['Tracks','All tracks of the program: bitrate and losses over time, on a shared axis (Alt+1)'],sheet:['Sheet','Plain-language sheet of the track: format, channels, bitrate, announced level, signalling, compatibility'],wave:['Waveform · sync','Waveform per channel and audio/video sync'],loud:['Loudness','Loudness over time']},
+    soon:'pass 2',onlyDefects:'Defects only',csv:'CSV list',csvTip:'Export the frame list as CSV',tracksSum:'bitrate per track and losses, over the file duration',kbps:'bitrate (kb/s)',lossKey:'loss',
+    cols:[['Rank','Rank in the track, stream order'],['Time','PTS, or computed time for a raw file'],['Size','Frame size, header included'],['Duration','Frame duration: samples / rate'],['Bitrate','Bitrate announced by the header'],['Channels / mode','Channels or mode announced by the header'],['CRC','CRC present in the header (its check comes with M9a)'],['Position','TS packets, bytes or segment'],['Defect','Losses and unreadable headers']],
+    gap:(a,b,w)=>'Unknown number of frames lost between '+a+' and '+b+' — '+w,crcY:'present',crcN:'absent',touched:'follows a loss',
+    res:{wave:['Waveform per channel and audio/video sync','M9b · pass 2','Reserved place. Track decoding, one waveform band per channel on the frame band’s time axis, silences and clipping marked; with a video, the measured audio/video offset over time.',[['Waveform: one band per channel (L, R, C, LFE, Ls, Rs), time axis shared with the frame band',3],['Audio/video sync: measured offset over time (only with a video)',1]]],
+      loud:['Loudness over time','M9c · pass 2','Reserved place. Momentary and short-term loudness (LUFS) over time, with target and tolerance; program measures: integrated, LRA, true peak, and announced level (dialnorm) against measured.',[['Loudness curve (LUFS) over time, target and tolerance',3],['Program measures: integrated · LRA · true peak · announced dialnorm ↔ measured',1]]]},
+    bytes:' B',ms:' ms'}
+};
+const EX={
+  radio:{track:'Radio Démo 1 › 0x0101 · MPEG-1 L2 · fra',prog:['Radio Démo 1 · programme 1 sur 6','Radio Démo 1 · program 1 of 6'],total:12500,cur:4016,ms:24,size:576,br:'192',ch:['2.0 stéréo','2.0 stereo'],crc:true,computed:false,pos:n=>'pkt '+(41200+n*4-16)+' · 0x0101',end:'00:05:00',dur:300,
+    gaps:{4016:['CC attendu 7, reçu 9 · PID 0x0101','expected CC 7, received 9 · PID 0x0101']},bad:{},
+    tracks:[['0x0101','MPEG-1 L2 · fra · 2.0','12 500 trames · 1 perte','12,500 frames · 1 loss',192,0,[321],1],['0x0102','AAC LATM · fra · 2.0 · 96 kb/s','14 063 trames · 0 perte','14,063 frames · 0 loss',96,6,[],0]]},
+  raw:{track:'interview.ac3 · AC-3 · 2.0',prog:['interview.ac3 · fichier brut','interview.ac3 · raw file'],total:6000,cur:2001,ms:32,size:768,br:'192',ch:['2/0','2/0'],crc:true,computed:true,pos:n=>'0x'+((n-1)*768).toString(16).toUpperCase(),end:'00:03:12',dur:192,
+    gaps:{},bad:{2001:['CRC1 erroné','CRC1 mismatch']},tracks:[['—','AC-3 · 2.0 · 192 kb/s','6 000 trames · 1 abîmée','6,000 frames · 1 damaged',192,0,[333],1]]},
+  tv:{track:'0x0101 · AC-3 · fra · 5.1',prog:['Programme 1 « Chaîne Démo » · 4 pistes audio','Program 1 “Chaîne Démo” · 4 audio tracks'],total:225000,cur:22626,ms:32,size:1792,br:'448',ch:['3/2 + LFE','3/2 + LFE'],crc:true,computed:false,pos:n=>'pkt '+(9230000+n*10)+' · 0x0101',end:'02:00:00',dur:7200,
+    gaps:{22626:['CC attendu 4, reçu 6 · PID 0x0101','expected CC 4, received 6 · PID 0x0101']},bad:{},
+    tracks:[['0x0101','AC-3 · fra · 5.1 · 448 kb/s','225 000 trames · 1 perte','225,000 frames · 1 loss',448,0,[101],1],['0x0102','E-AC-3 · qaa · 2.0 · 1 sous-flux','225 000 trames · 0 perte','225,000 frames · 0 loss',128,0,[],0],['0x0103','MPEG-1 L2 · fra · audiodescription','300 000 trames · 0 perte','300,000 frames · 0 loss',128,0,[],0],['0x0104','AC-4 · fra','non découpée','not split',0,0,[],0,['Non découpée : AC-4 n’est pas encore pris en charge (M13). Transport et débits restent mesurés.','Not split: AC-4 is not supported yet (M13). Transport and bitrates are still measured.']]]},
+  hls:{track:'audio_fra · AAC-LC · fra · 2.0',prog:['Rendu audio_fra · 2 rendus','Rendition audio_fra · 2 renditions'],total:8438,cur:3102,ms:1024/48,size:342,vbr:1,br:'128',ch:['2.0','2.0'],crc:false,computed:false,pos:n=>'seg_00'+String(Math.floor((n-1)*1024/48000/6)).padStart(2,'0')+'.aac',end:'00:03:00',dur:180,
+    gaps:{},bad:{},tracks:[['fra','AAC-LC · fra · 2.0 · 128 kb/s','8 438 trames · 30 segments','8,438 frames · 30 segments',128,8,[],1],['eng','AAC-LC · eng · 2.0 · 128 kb/s','non ouvert','not open',0,0,[],0,['Autre rendu : un rendu à la fois. Le choisir rouvre le contenu sur ce rendu (règle de M8).','Other rendition: one at a time. Choosing it reopens the content on this rendition (M8 rule).']]]}
+};
+const nf=(n,l)=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':'\u202F');
+const tc=(sec)=>{const z=(n,w)=>String(n).padStart(w||2,'0');const ms=Math.round(sec*1000);return z(Math.floor(ms/3600000))+':'+z(Math.floor(ms%3600000/60000))+':'+z(Math.floor(ms%60000/1000))+'.'+z(ms%1000,3);};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const compact = !!this.props.compact;
+    const ex = this.props.ex ?? 'radio';
+    const E = EX[ex] || EX.radio;
+    const q1 = this.props.q1 ?? 'table';
+    const q3 = this.props.q3 ?? 'syntax';
+    const view = this.state.view ?? this.props.view ?? 'main';
+    const mainK = q1 === 'overview' ? 'overview' : 'table';
+    const keys = [['main', mainK], ...(q3 === 'audio' ? [['sheet', 'sheet']] : []), ['wave', 'wave'], ['loud', 'loud']];
+    const subs = keys.map(k => { const on = view === k[0], soon = k[0] === 'wave' || k[0] === 'loud';
+      return {label: s.sub[k[1]][0], tip: s.sub[k[1]][1] + (soon ? ' — ' + (en ? 'reserved place, pass 2' : 'place réservée, passe 2') : ''), sel: String(on), dis: 'false', soon, soonTxt: k[0] === 'wave' ? 'M9b' : 'M9c',
+        bar: on ? t.acc : 'transparent', color: on ? t.tx : (soon ? t.tx3 : t.tx2), weight: on ? 600 : 400, cursor: 'pointer', pick: () => this.setState({view: k[0]})}; });
+    const timeOf = n => (n - 1) * E.ms / 1000;
+    const sizeOf = n => E.vbr ? Math.round(E.size + 46 * Math.sin(n * 1.7) + 22 * Math.cos(n * 0.43)) : E.size;
+    const W = compact ? ['64px', '108px', '64px', '0', '0', '86px', '0', '0', ''] : ['78px', '118px', '76px', '68px', '76px', '110px', '70px', '170px', ''];
+    const cols = s.cols.map((c, i) => ({label: c[0], tip: c[1], w: W[i] || 'auto', flex: i === 8 ? '1' : 'none', align: i < 5 && i !== 1 ? 'right' : 'left'})).filter((c, i) => !(compact && W[i] === '0'));
+    const rows = [];
+    for (let n = E.cur - 7; n <= E.cur + 8; n++) {
+      if (E.gaps[n]) rows.push({isGap: true, isRow: false, text: s.gap(nf(n - 1, lang), nf(n, lang), E.gaps[n][en ? 1 : 0]), tip: s.gap(nf(n - 1, lang), nf(n, lang), E.gaps[n][en ? 1 : 0]), sel: 'false', bg: '', bar: '', color: '', cells: []});
+      const cur = n === E.cur, bad = E.bad[n], after = !!E.gaps[n];
+      const vals = [nf(n, lang), tc(timeOf(n)) + (E.computed ? ' c' : ''), nf(sizeOf(n), lang), (Math.round(E.ms * 100) / 100 + '').replace('.', en ? '.' : ',') + s.ms, E.br + ' kb/s', E.ch[en ? 1 : 0], E.crc ? s.crcY : s.crcN, E.pos(n), bad ? bad[en ? 1 : 0] : (after ? s.touched : '')];
+      const cells = vals.map((v, i) => ({v, w: W[i] || 'auto', flex: i === 8 ? '1' : 'none', align: i < 5 && i !== 1 ? 'right' : 'left',
+        color: i === 8 ? (bad ? t.err : t.tx2) : (i === 1 && E.computed ? t.computed : (i === 0 ? t.tx : t.tx2)), italic: i === 1 && E.computed ? 'italic' : 'normal', font: i === 8 ? 'IBM Plex Sans, system-ui, sans-serif' : 'inherit',
+        tip: i === 1 && E.computed ? (en ? 'Computed time (c): frames since the start × duration' : 'Temps calculé (c) : trames depuis le début × durée') : ''})).filter((c, i) => !(compact && W[i] === '0'));
+      rows.push({isGap: false, isRow: true, sel: String(cur), bg: cur ? t.sel : (bad ? t.gapBg : 'transparent'), bar: cur ? t.acc : (bad ? t.err : 'transparent'), color: t.tx, cells});
+    }
+    const pts = (base, vbr, seed) => Array.from({length: 61}, (_, i) => { const v = vbr ? base + vbr * Math.sin(i * 0.9 + seed) + vbr * 0.6 * Math.cos(i * 0.37) : base; return (i / 60 * 1000).toFixed(1) + ',' + (90 - v / 520 * 80).toFixed(1); }).join(' ');
+    const trackRows = E.tracks.map((r, i) => { const cur = i === 0 && ex !== 'hls' ? true : (ex === 'hls' && i === 0), uncut = !!r[8];
+      return {pid: r[0], label: r[1], sub: en ? r[3] : r[2], curA: String(cur), bar: cur ? t.acc : 'transparent', bg: cur ? t.sel : 'transparent', weight: cur ? 600 : 400,
+        italic: uncut ? 'italic' : 'normal', color: uncut ? t.tx3 : t.tx, hasLed: r[6].length > 0, uncut, graph: !uncut, why: uncut ? r[8][en ? 1 : 0] : '',
+        pts: uncut ? '' : pts(r[4], r[5], i), lineC: t.series, losses: r[6].map(x => String(x)), range: uncut ? '' : r[4] + ' kb/s', alt: r[1] + ' — ' + (en ? 'bitrate over time' : 'débit dans le temps'),
+        tip: r[1] + ' — ' + (en ? r[3] : r[2]) + (uncut ? '' : (en ? ' · double-click: choose this track' : ' · double-clic : choisir cette piste'))}; });
+    const ticksN = compact ? 3 : 5;
+    const bare = !!this.props.bare;
+    const R = (view === 'wave' && !bare) || view === 'loud' ? s.res[view] : null;
+    return {
+      t, s, theme, lang, ex, compact, subs, notJudged: view === 'sheet' ? '' : s.notJudged,
+      hasSubs: !bare, waveBand: bare && view === 'wave', isTable: (view === 'main' && mainK === 'table') || (bare && view === 'wave'), isTracks: (view === 'main' && mainK === 'overview') || view === 'tracks', isSheet: view === 'sheet', isReserved: !!R,
+      trackLabel: E.track, tableSum: nf(E.total, lang) + (en ? ' frames · ' : ' trames · ') + E.end + (E.computed ? (en ? ' · computed times' : ' · temps calculés') : ''),
+      cols, rows, progLabel: E.prog[en ? 1 : 0], trackRows, trH: compact ? 56 : 64, labW: compact ? 200 : 280, cursorX: (E.cur / E.total * 1000).toFixed(1),
+      xticks: Array.from({length: ticksN}, (_, i) => ({x: (i / (ticksN - 1) * 100).toFixed(1), tx: i === 0 ? '0' : (i === ticksN - 1 ? '-100%' : '-50%'), label: tc(E.dur * i / (ticksN - 1)).slice(0, 8)})),
+      resTitle: R ? R[0] : '', resBadge: R ? R[1] : '', resBody: R ? R[2] : '', resZones: R ? R[3].map(z => ({label: z[0], flex: String(z[1])})) : []
+    };
+  }
+}
+</script>
+</body>
+</html>

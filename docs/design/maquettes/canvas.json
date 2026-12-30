@@ -7,7 +7,7 @@
  "title": "Media Analyzer — maquettes MVP",
  "launch": {
   "view": "canvas",
-  "page": "timing"
+  "page": "m9q"
  },
  "pages": [
   {
@@ -37,6 +37,18 @@
   {
    "id": "timing",
    "name": "7 · M8f — timing et buffers"
+  },
+  {
+   "id": "m9-0",
+   "name": "8 · M9-0 — audio : ouvrir et naviguer"
+  },
+  {
+   "id": "m9a",
+   "name": "9 · M9a — audio : syntaxe et conformité"
+  },
+  {
+   "id": "m9q",
+   "name": "10 · Navigation — la sélection de l’arbre pilote la fenêtre"
   }
  ],
  "boards": {
@@ -937,6 +949,506 @@
    "title": "Décisions (Q1 à Q3, 2026-12-25)",
    "page": "timing",
    "is_interactive": true
+  },
+  "M9Radio.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — bouquet radio (TS, 6 programmes, sans vidéo) : onglet Audio (FR sombre)",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9RadioClair.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — bouquet radio (FR clair)",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9RadioEN.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Example 1 — radio multiplex (EN dark)",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9RadioPortable.dc.html": {
+   "x": 6000,
+   "y": 0,
+   "w": 1366,
+   "h": 768,
+   "title": "Exemple 1 — portable 1366 × 768",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9Brut.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 2 — fichier brut interview.ac3 : temps calculés, trame 2 001 abîmée",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9BrutPortable.dc.html": {
+   "x": 2000,
+   "y": 1480,
+   "w": 1366,
+   "h": 768,
+   "title": "Exemple 2 — portable 1366 × 768",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9TV.dc.html": {
+   "x": 3446,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — chaîne TV, piste AC-3 choisie : bande de trames, image la plus proche affichée",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9TVPortable.dc.html": {
+   "x": 5446,
+   "y": 1480,
+   "w": 1366,
+   "h": 768,
+   "title": "Exemple 3 — portable 1366 × 768",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9HLS.dc.html": {
+   "x": 0,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 4 — HLS audio seul, rendu audio_fra (segments de 6 s)",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9HLSPortable.dc.html": {
+   "x": 2000,
+   "y": 2960,
+   "w": 1366,
+   "h": 768,
+   "title": "Exemple 4 — portable 1366 × 768",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9Accueil.dc.html": {
+   "x": 5446,
+   "y": 2960,
+   "w": 1366,
+   "h": 768,
+   "title": "Accueil — formats audio ajoutés (1366 × 768)",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9FrameStrip.dc.html": {
+   "x": 0,
+   "y": 4440,
+   "w": 1600,
+   "h": 150,
+   "title": "Composant — FrameStrip (bande de trames, exemple 1)",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9FrameStripClair.dc.html": {
+   "x": 1680,
+   "y": 4440,
+   "w": 1600,
+   "h": 150,
+   "title": "FrameStrip — exemple 3, clair",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9FrameStripCompact.dc.html": {
+   "x": 3360,
+   "y": 4440,
+   "w": 1100,
+   "h": 130,
+   "title": "FrameStrip — compact (portable), exemple 4, EN",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9DataRadio.dc.html": {
+   "x": 4540,
+   "y": 4440,
+   "w": 308,
+   "h": 648,
+   "title": "DataPanel — trame audio (exemple 1)",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9DataBrut.dc.html": {
+   "x": 4928,
+   "y": 4440,
+   "w": 308,
+   "h": 648,
+   "title": "DataPanel — trame audio, temps calculé (exemple 2)",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9DataTVClair.dc.html": {
+   "x": 5316,
+   "y": 4440,
+   "w": 308,
+   "h": 648,
+   "title": "DataPanel — trame audio et image la plus proche (exemple 3, clair)",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9TableAudio.dc.html": {
+   "x": 0,
+   "y": 4740,
+   "w": 1330,
+   "h": 560,
+   "title": "Composant — AudioView, Forme d’onde (en attendant M9b : liste des trames), exemple 3",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9TableAudioEN.dc.html": {
+   "x": 1410,
+   "y": 4740,
+   "w": 1330,
+   "h": 560,
+   "title": "AudioView — Waveform (meanwhile frame list), example 2, EN light",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "EtatsM9.dc.html": {
+   "x": 0,
+   "y": 5480,
+   "w": 3280,
+   "h": 1000,
+   "title": "États M9 — audio (M9-0)",
+   "page": "m9-0",
+   "is_interactive": true
+  },
+  "M9aSyntaxe.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Syntaxe d’une trame audio : fiche audio + vue brute + hexadécimale (exemple 3, FR sombre)",
+   "page": "m9a",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9aSyntaxeRadio.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Syntaxe — MPEG-1 couche II (exemple 1)",
+   "page": "m9a",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9aSyntaxeEN.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Syntax — raw AC-3, damaged frame (example 2, EN light)",
+   "page": "m9a",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9aSyntaxePortable.dc.html": {
+   "x": 6000,
+   "y": 0,
+   "w": 1366,
+   "h": 768,
+   "title": "Syntaxe — portable 1366 × 768 (exemple 3)",
+   "page": "m9a",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9aFicheTV.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1330,
+   "h": 616,
+   "title": "FicheView — fiche audio AC-3 5.1 (exemple 3)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9aFicheRadio.dc.html": {
+   "x": 1410,
+   "y": 1480,
+   "w": 1330,
+   "h": 616,
+   "title": "FicheView — MPEG-1 couche II (exemple 1)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9aFicheBrut.dc.html": {
+   "x": 2820,
+   "y": 1480,
+   "w": 1330,
+   "h": 616,
+   "title": "FicheView — AC-3 brut : conteneur sans objet (exemple 2)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9aFicheHLS.dc.html": {
+   "x": 4230,
+   "y": 1480,
+   "w": 1330,
+   "h": 616,
+   "title": "FicheView — AAC-LC packed audio (example 4, EN light)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9aSyntaxeBrute.dc.html": {
+   "x": 0,
+   "y": 2216,
+   "w": 1330,
+   "h": 616,
+   "title": "SyntaxView — vue brute seule : signalisation de la piste + trame (exemple 2)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9aReglages.dc.html": {
+   "x": 1410,
+   "y": 2216,
+   "w": 1100,
+   "h": 720,
+   "title": "Réglages — Conformité audio (M9a)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9aReportTV.dc.html": {
+   "x": 0,
+   "y": 3056,
+   "w": 1920,
+   "h": 360,
+   "title": "Report — messages audio situés sur leur trame (exemple 3)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9aReportSubs.dc.html": {
+   "x": 2000,
+   "y": 3056,
+   "w": 1920,
+   "h": 360,
+   "title": "Report — sous-familles Audio (exemple 2, menu ouvert)",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "M9PlaceLoudness.dc.html": {
+   "x": 2892,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Place réservée M9c — onglet Loudness d’une piste audio (passe 2)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9Notes.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 900,
+   "h": 1000,
+   "title": "Décisions (2026-12-30)",
+   "page": "m9q",
+   "is_interactive": true
+  },
+  "M9TVVideo.dc.html": {
+   "x": 6892,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — piste vidéo sélectionnée dans l’arbre : écran vidéo d’aujourd’hui",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9ProgRadio.dc.html": {
+   "x": 3446,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — programme « Radio Démo 1 » sélectionné : onglet Pistes",
+   "page": "m9-0",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M9aReportFiltre.dc.html": {
+   "x": 0,
+   "y": 3496,
+   "w": 1920,
+   "h": 360,
+   "title": "Report — filtré sur la piste sélectionnée (0x0101), messages hors sélection comptés",
+   "page": "m9a",
+   "is_interactive": true
+  },
+  "NavMatrice.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Matrice : niveau sélectionné → onglets, données, bande du bas, rapport",
+   "page": "m9q",
+   "is_interactive": true
+  },
+  "NavTV_ts.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — racine sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTV_prog.dc.html": {
+   "x": 2000,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — programme sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTV_v.dc.html": {
+   "x": 4000,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — piste vidéo sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTV_a1.dc.html": {
+   "x": 6000,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — piste audio sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTV_a4.dc.html": {
+   "x": 8000,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — piste non découpée (AC-4) sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavRadio_ts.dc.html": {
+   "x": 0,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — racine sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavRadio_p1.dc.html": {
+   "x": 2000,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — programme « Radio Démo 1 » sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavRadio_pat.dc.html": {
+   "x": 4000,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — table PAT sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavRadio_a11.dc.html": {
+   "x": 6000,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — piste audio 0x0101 sélectionné(e)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavHLS_eng.dc.html": {
+   "x": 8000,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 4 — rendu non ouvert sélectionné",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavRadioPortable.dc.html": {
+   "x": 0,
+   "y": 4440,
+   "w": 1366,
+   "h": 768,
+   "title": "Portable — programme sélectionné",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTVPortableEN.dc.html": {
+   "x": 1446,
+   "y": 4440,
+   "w": 1366,
+   "h": 768,
+   "title": "Laptop — root selected (EN light)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTV_a1_debit.dc.html": {
+   "x": 4892,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — piste audio : onglet Débits (débit de la piste, perte à 00:12:04)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "NavTV_v_debit.dc.html": {
+   "x": 6892,
+   "y": 4440,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — piste vidéo : onglet Débits (débit de la piste)",
+   "page": "m9q",
+   "is_interactive": true,
+   "expand": "fill"
   }
  },
  "order": [
@@ -1036,7 +1548,59 @@
   "ReportTiming.dc.html",
   "ReglagesTiming.dc.html",
   "DataPanelTiming.dc.html",
-  "M8fNotes.dc.html"
+  "M8fNotes.dc.html",
+  "M9Radio.dc.html",
+  "M9RadioClair.dc.html",
+  "M9RadioEN.dc.html",
+  "M9RadioPortable.dc.html",
+  "M9Brut.dc.html",
+  "M9BrutPortable.dc.html",
+  "M9TV.dc.html",
+  "M9TVPortable.dc.html",
+  "M9HLS.dc.html",
+  "M9HLSPortable.dc.html",
+  "M9Accueil.dc.html",
+  "M9FrameStrip.dc.html",
+  "M9FrameStripClair.dc.html",
+  "M9FrameStripCompact.dc.html",
+  "M9DataRadio.dc.html",
+  "M9DataBrut.dc.html",
+  "M9DataTVClair.dc.html",
+  "M9TableAudio.dc.html",
+  "M9TableAudioEN.dc.html",
+  "EtatsM9.dc.html",
+  "M9aSyntaxe.dc.html",
+  "M9aSyntaxeRadio.dc.html",
+  "M9aSyntaxeEN.dc.html",
+  "M9aSyntaxePortable.dc.html",
+  "M9aFicheTV.dc.html",
+  "M9aFicheRadio.dc.html",
+  "M9aFicheBrut.dc.html",
+  "M9aFicheHLS.dc.html",
+  "M9aSyntaxeBrute.dc.html",
+  "M9aReglages.dc.html",
+  "M9aReportTV.dc.html",
+  "M9aReportSubs.dc.html",
+  "M9PlaceLoudness.dc.html",
+  "M9Notes.dc.html",
+  "M9TVVideo.dc.html",
+  "M9ProgRadio.dc.html",
+  "M9aReportFiltre.dc.html",
+  "NavMatrice.dc.html",
+  "NavTV_ts.dc.html",
+  "NavTV_prog.dc.html",
+  "NavTV_v.dc.html",
+  "NavTV_a1.dc.html",
+  "NavTV_a4.dc.html",
+  "NavRadio_ts.dc.html",
+  "NavRadio_p1.dc.html",
+  "NavRadio_pat.dc.html",
+  "NavRadio_a11.dc.html",
+  "NavHLS_eng.dc.html",
+  "NavRadioPortable.dc.html",
+  "NavTVPortableEN.dc.html",
+  "NavTV_a1_debit.dc.html",
+  "NavTV_v_debit.dc.html"
  ],
  "notes": {
   "ecrans-mvp0": {
@@ -1254,6 +1818,102 @@
    "kind": "title1",
    "maxW": 3488,
    "page": "timing"
+  },
+  "m90a": {
+   "x": 0,
+   "y": -120,
+   "text": "Exemple 1 — bouquet radio sans vidéo (écran principal)",
+   "kind": "title1",
+   "maxW": 7366,
+   "page": "m9-0"
+  },
+  "m90b": {
+   "x": 0,
+   "y": 1360,
+   "text": "Exemples 2 et 3 — fichier AC-3 brut, chaîne TV avec piste audio choisie",
+   "kind": "title1",
+   "maxW": 8812,
+   "page": "m9-0"
+  },
+  "m90c": {
+   "x": 0,
+   "y": 2840,
+   "text": "Exemple 4 — HLS audio seul · onglet Audio · accueil",
+   "kind": "title1",
+   "maxW": 6812,
+   "page": "m9-0"
+  },
+  "m90d": {
+   "x": 0,
+   "y": 4320,
+   "text": "Composants : bande de trames, liste des trames, données de trame",
+   "kind": "title1",
+   "maxW": 5624,
+   "page": "m9-0"
+  },
+  "m90e": {
+   "x": 0,
+   "y": 5360,
+   "text": "États M9 — audio",
+   "kind": "title1",
+   "maxW": 3280,
+   "page": "m9-0"
+  },
+  "m9aa": {
+   "x": 0,
+   "y": -120,
+   "text": "Syntaxe d’une trame audio (fiche audio en vue principale, Q3 · A)",
+   "kind": "title1",
+   "maxW": 7366,
+   "page": "m9a"
+  },
+  "m9ab": {
+   "x": 0,
+   "y": 1360,
+   "text": "Fiche audio par codec · vue brute · réglages",
+   "kind": "title1",
+   "maxW": 5560,
+   "page": "m9a"
+  },
+  "m9ac": {
+   "x": 0,
+   "y": 2936,
+   "text": "Rapport : sous-familles Audio, message situé sur sa trame",
+   "kind": "title1",
+   "maxW": 3920,
+   "page": "m9a"
+  },
+  "navA": {
+   "x": 0,
+   "y": -120,
+   "text": "La sélection dans l’arbre pilote la fenêtre",
+   "kind": "title1",
+   "maxW": 2900,
+   "page": "m9q"
+  },
+  "navB": {
+   "x": 0,
+   "y": 1360,
+   "text": "Exemple 3 (chaîne TV) : un écran par niveau",
+   "kind": "title1",
+   "maxW": 9920,
+   "page": "m9q"
+  },
+  "navC": {
+   "x": 0,
+   "y": 2840,
+   "text": "Exemple 1 (bouquet radio) et exemple 4 (HLS audio)",
+   "kind": "title1",
+   "maxW": 9920,
+   "page": "m9q"
+  },
+  "navD": {
+   "x": 0,
+   "y": 4320,
+   "text": "Portable · place réservée Loudness · Débits d’une piste",
+   "kind": "title1",
+   "maxW": 8812,
+   "page": "m9q"
   }
  },
  "designSystems": []

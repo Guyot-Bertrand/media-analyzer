@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Bande de trames audio</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; background: {{t.bg2}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <sc-if value="{{menuOpen}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; position: relative">
+      <div role="listbox" aria-label="{{s.trackList}}" style="position: absolute; left: 10px; bottom: 4px; width: {{menuW}}px; max-height: calc(100% - 8px); overflow: auto; padding: 4px 0; border: 1px solid {{t.line2}}; border-radius: 6px; background: {{t.bg1}}; box-shadow: 0 8px 24px rgba(0,0,0,0.35)">
+        <sc-for list="{{menuRows}}" as="m" hint-placeholder-count="6">
+          <sc-if value="{{m.isHead}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px 2px; font-size: 11px; font-weight: 600; color: {{t.tx3}}; text-transform: uppercase; letter-spacing: 0.04em">{{m.label}}</div>
+          </sc-if>
+          <sc-if value="{{m.isItem}}" hint-placeholder-val="{{ true }}">
+            <button role="option" aria-selected="{{m.sel}}" aria-disabled="{{m.dis}}" title="{{m.tip}}" style="width: 100%; min-height: 30px; display: flex; align-items: center; gap: 8px; padding: 3px 12px; border: 0; border-left: 2px solid {{m.bar}}; background: {{m.bg}}; color: {{m.color}}; font: inherit; text-align: left; cursor: {{m.cursor}}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="{{m.icon}}"></path></svg>
+              <span style="width: 52px; flex: none; font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{m.pidColor}}">{{m.pid}}</span>
+              <span style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+                <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: {{m.italic}}">{{m.label}}</span>
+                <sc-if value="{{m.hasWhy}}" hint-placeholder-val="{{ false }}"><span style="font-size: 11px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{m.why}}</span></sc-if>
+              </span>
+              <sc-if value="{{m.sel}}" hint-placeholder-val="{{ false }}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.acc}}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{s.current}}" style="flex: none"><path d="M5 12l5 5 9-10"></path></svg></sc-if>
+            </button>
+          </sc-if>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{hasStrip}}" hint-placeholder-val="{{ false }}">
+    <div role="tablist" aria-label="{{s.stations}}" style="height: 28px; flex: none; display: flex; align-items: center; gap: 4px; padding: 4px 10px 0; overflow: hidden">
+      <span style="flex: none; margin-right: 4px; font-size: 11px; color: {{t.tx3}}">{{s.stationsShort}}</span>
+      <sc-for list="{{stations}}" as="st" hint-placeholder-count="6">
+        <button role="tab" aria-selected="{{st.sel}}" title="{{st.tip}}" style="height: 22px; flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid {{st.border}}; border-radius: 11px; background: {{st.bg}}; color: {{st.color}}; font: inherit; font-size: 11.5px; font-weight: {{st.weight}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer">
+          <span style="font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">{{st.n}}</span>{{st.label}}
+          <sc-if value="{{st.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="err" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import></sc-if>
+        </button>
+      </sc-for>
+      <span style="flex: none; margin-left: 4px; font-size: 11px; color: {{t.tx3}}; white-space: nowrap">{{s.stationsKeys}}</span>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isBar}}" hint-placeholder-val="{{ false }}">
+    <div style="height: 16px; flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 10px 0; font-size: 11px; color: {{t.tx3}}; white-space: nowrap"><span>{{s.barLabel}}</span><span style="font-family: IBM Plex Mono, monospace">{{barTime}}</span></div>
+  </sc-if>
+  <sc-if value="{{notBar}}" hint-placeholder-val="{{ true }}">
+  <div style="height: 30px; flex: none; display: flex; align-items: center; gap: 10px; padding: 4px 10px 0; min-width: 0">
+    <sc-if value="{{selButton}}" hint-placeholder-val="{{ true }}">
+      <sc-if value="{{hasStationNav}}" hint-placeholder-val="{{ false }}">
+        <span role="group" aria-label="{{s.stations}}" style="flex: none; display: flex; gap: 2px">
+          <button title="{{s.prevSt}}" aria-label="{{s.prevSt}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.bg1}}; color: {{t.tx2}}; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></button>
+          <button title="{{s.nextSt}}" aria-label="{{s.nextSt}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.bg1}}; color: {{t.tx2}}; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></button>
+        </span>
+      </sc-if>
+      <button aria-haspopup="listbox" aria-expanded="{{menuOpenS}}" title="{{s.trackTip}}" style="height: 24px; flex: 0 1 auto; min-width: 0; max-width: {{selMaxW}}px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{selBorder}}; border-radius: 4px; background: {{t.field}}; color: {{t.tx}}; font: inherit; cursor: pointer">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"></path></svg>
+        <span style="flex: none; color: {{t.tx3}}">{{s.track}}</span>
+        <sc-if value="{{hasProg}}" hint-placeholder-val="{{ false }}"><span style="flex: none; font-weight: 600">{{progLabel}}</span><span style="flex: none; color: {{t.tx3}}">›</span></sc-if>
+        <span style="min-width: 0; font-family: IBM Plex Mono, monospace; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{trackLabel}}</span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M6 9l6 6 6-6"></path></svg>
+      </button>
+    </sc-if>
+    <sc-if value="{{selTree}}" hint-placeholder-val="{{ false }}">
+      <span title="{{s.treeTip}}" style="flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"></path></svg>
+        <sc-if value="{{hasProg}}" hint-placeholder-val="{{ false }}"><span style="font-weight: 600">{{progLabel}}</span><span style="color: {{t.tx3}}">›</span></sc-if>
+        <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis">{{trackLabel}}</span>
+        <span style="color: {{t.tx3}}; font-size: 11px">{{fromTxt}}</span>
+      </span>
+    </sc-if>
+
+    <div role="status" aria-label="{{s.cursor}}" style="flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 12px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden">
+      <span title="{{s.rankTip}}"><span style="font-family: IBM Plex Sans, system-ui, sans-serif; color: {{t.tx3}}">{{s.frame}}</span> <span style="font-weight: 600">{{rankTxt}}</span><span style="color: {{t.tx3}}"> / {{totalTxt}}</span></span>
+      <span title="{{timeTip}}" style="display: inline-flex; align-items: center; gap: 5px; color: {{timeColor}}; font-style: {{timeItalic}}">{{timeTxt}}<sc-if value="{{computed}}" hint-placeholder-val="{{ false }}"><span style="padding: 0 4px; border: 1px dashed {{t.tx3}}; border-radius: 3px; font-family: IBM Plex Sans, system-ui, sans-serif; font-style: normal; font-size: 10.5px; line-height: 14px; color: {{t.tx2}}">{{s.computed}}</span></sc-if></span>
+      <sc-for list="{{facts}}" as="f" hint-placeholder-count="4"><span title="{{f.tip}}" style="color: {{t.tx2}}; display: {{f.disp}}">{{f.v}}</span></sc-for>
+      <sc-if value="{{hasNear}}" hint-placeholder-val="{{ false }}"><span title="{{s.nearTip}}" style="font-family: IBM Plex Sans, system-ui, sans-serif; color: {{t.tx3}}">{{nearTxt}}</span></sc-if>
+    </div>
+
+    <span role="group" aria-label="{{s.actions}}" style="flex: none; display: flex; gap: 4px">
+      <sc-for list="{{acts}}" as="a" hint-placeholder-count="3">
+        <button title="{{a.tip}}" aria-label="{{a.label}}" aria-disabled="{{a.dis}}" style="height: 24px; display: inline-flex; align-items: center; gap: 5px; padding: 0 7px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{a.color}}; font: inherit; font-size: 11.5px; cursor: {{a.cursor}}; white-space: nowrap">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{a.icon}}"></path></svg><span style="display: {{a.labelDisp}}">{{a.label}}</span>
+          <sc-if value="{{a.soon}}" hint-placeholder-val="{{ false }}"><span style="padding: 0 4px; border-radius: 3px; background: {{t.bg3}}; color: {{t.tx3}}; font-size: 10px; line-height: 14px">{{a.soonTxt}}</span></sc-if>
+        </button>
+      </sc-for>
+    </span>
+  </div>
+
+  <sc-if value="{{hasMsg}}" hint-placeholder-val="{{ false }}">
+    <div role="status" style="height: {{rowH}}px; flex: none; display: flex; align-items: center; gap: 12px; padding: 4px 14px">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.6 5.6l12.8 12.8"></path></svg>
+      <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">{{msgTitle}}</span><span style="color: {{t.tx2}}">{{msgBody}}</span></span>
+      <sc-for list="{{msgBtns}}" as="mb" hint-placeholder-count="1"><button title="{{mb.tip}}" style="height: 26px; flex: none; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap">{{mb.label}}</button></sc-for>
+    </div>
+  </sc-if>
+  <sc-if value="{{hasCells}}" hint-placeholder-val="{{ true }}">
+  <div style="height: {{rowH}}px; flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 10px">
+    <div role="group" aria-label="{{s.navBack}}" style="display: flex; gap: 2px; flex: none">
+      <sc-for list="{{navL}}" as="b" hint-placeholder-count="3">
+        <button title="{{b.tip}}" aria-label="{{b.label}}" style="width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg1}}; color: {{t.tx2}}; cursor: pointer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.icon}}"></path></svg></button>
+      </sc-for>
+    </div>
+
+    <div role="listbox" aria-label="{{s.frames}}" style="flex: 1; min-width: 0; height: 100%; display: flex; gap: 3px; align-items: stretch">
+      <sc-for list="{{cells}}" as="c" hint-placeholder-count="21">
+        <sc-if value="{{c.isGap}}" hint-placeholder-val="{{ false }}">
+          <span role="img" aria-label="{{c.tip}}" title="{{c.tip}}" style="flex: none; width: 16px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px">
+            <span style="width: 100%; flex: 1; border-radius: 2px; border: 1px dashed {{t.err}}; box-sizing: border-box; background: repeating-linear-gradient(135deg, {{t.gapBg}} 0 3px, transparent 3px 6px); display: flex; align-items: center; justify-content: center; color: {{t.err}}; font-family: IBM Plex Mono, monospace; font-size: 11px; font-weight: 600">?</span>
+            <span style="height: 14px"></span>
+          </span>
+        </sc-if>
+        <sc-if value="{{c.isBreak}}" hint-placeholder-val="{{ false }}">
+          <span role="img" aria-label="{{c.tip}}" title="{{c.tip}}" style="flex: none; width: 18px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px">
+            <span style="flex: 1; width: 0; border-left: 2px dotted {{t.tx2}}"></span>
+            <span style="height: 14px; font-size: 11px; line-height: 14px; color: {{t.tx2}}">↺</span>
+          </span>
+        </sc-if>
+        <sc-if value="{{c.isFrame}}" hint-placeholder-val="{{ true }}">
+          <button role="option" aria-selected="{{c.cur}}" title="{{c.tip}}" style="flex: 1 1 0; min-width: 0; max-width: 72px; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; padding: 3px 2px 2px; border: {{c.bw}}px solid {{c.border}}; border-radius: 4px; background: {{c.bg}}; cursor: pointer">
+            <span style="position: relative; flex: 1; min-height: 0; display: flex; align-items: flex-end; justify-content: center">
+              <span style="width: 70%; height: {{c.h}}%; border-radius: 2px 2px 0 0; background: {{c.fill}}"></span>
+              <sc-if value="{{c.bad}}" hint-placeholder-val="{{ false }}"><span style="position: absolute; top: 0; left: 50%; transform: translateX(-50%); line-height: 0"><dc-import name="Led" state="err" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></span></sc-if>
+            </span>
+            <span style="font-family: IBM Plex Mono, monospace; font-size: 10.5px; line-height: 14px; font-variant-numeric: tabular-nums; text-align: center; color: {{c.numColor}}; font-weight: {{c.weight}}; white-space: nowrap; overflow: hidden">{{c.label}}</span>
+          </button>
+        </sc-if>
+      </sc-for>
+    </div>
+
+    <div role="group" aria-label="{{s.navFwd}}" style="display: flex; gap: 2px; flex: none">
+      <sc-for list="{{navR}}" as="b" hint-placeholder-count="3">
+        <button title="{{b.tip}}" aria-label="{{b.label}}" style="width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg1}}; color: {{t.tx2}}; cursor: pointer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.icon}}"></path></svg></button>
+      </sc-for>
+    </div>
+
+    <div style="flex: none; display: flex; flex-direction: column; gap: 5px; width: {{sideW}}px">
+      <label title="{{s.gotoTip}}" style="display: flex; align-items: center; gap: 6px; color: {{t.tx3}}; font-size: 11px; white-space: nowrap">{{s.goto}}
+        <input type="text" value="{{rankRaw}}" aria-label="{{s.gotoAria}}" style="flex: 1; min-width: 0; height: 24px; box-sizing: border-box; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
+      </label>
+      <div role="radiogroup" aria-label="{{s.mode}}" title="{{s.modeTip}}" style="display: flex; padding: 2px; gap: 2px; border: 1px solid {{t.line}}; border-radius: 6px">
+        <sc-for list="{{modes}}" as="m" hint-placeholder-count="2">
+          <button role="radio" aria-checked="{{m.on}}" title="{{m.tip}}" onClick="{{m.pick}}" style="flex: 1; height: 20px; padding: 0 4px; border: 0; border-radius: 4px; background: {{m.bg}}; color: {{m.color}}; font: inherit; font-size: 11px; cursor: pointer">{{m.label}}</button>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+
+  </sc-if>
+  </sc-if>
+  <div style="height: 24px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 10px 5px">
+    <span style="font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">00:00:00</span>
+    <div title="{{s.barTip}}" style="position: relative; flex: 1; height: 14px; border-radius: 3px; background: {{t.bg1}}; border: 1px solid {{t.line}}; overflow: hidden">
+      <div style="position: absolute; left: 0; top: 0; bottom: 0; width: {{idx}}%; background: {{t.bg3}}"></div>
+      <sc-if value="{{busy}}" hint-placeholder-val="{{ false }}">
+        <div title="{{s.notIndexed}}" style="position: absolute; left: {{idx}}%; right: 0; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 4px, {{t.line}} 4px 5px)"></div>
+      </sc-if>
+      <sc-for list="{{marks}}" as="mk" hint-placeholder-count="2">
+        <button title="{{mk.tip}}" aria-label="{{mk.tip}}" style="position: absolute; left: {{mk.left}}%; top: 0; bottom: 0; width: 7px; margin-left: -3px; padding: 0; border: 0; background: transparent; cursor: pointer"><span style="display: block; width: 3px; height: 100%; margin: 0 auto; background: {{mk.color}}"></span></button>
+      </sc-for>
+      <sc-for list="{{breaks}}" as="bk" hint-placeholder-count="0">
+        <span title="{{bk.tip}}" style="position: absolute; left: {{bk.left}}%; top: 0; bottom: 0; width: 0; border-left: 2px dotted {{t.tx2}}"></span>
+      </sc-for>
+      <div aria-hidden="true" style="position: absolute; left: {{curPos}}%; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: {{t.tx}}"></div>
+    </div>
+    <span style="font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">{{endTime}}</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["radio","raw","tv","hls"],"default":"radio"},"selector":{"editor":"enum","options":["tree","above"],"default":"tree"},"stations":{"editor":"enum","options":["menu","strip"],"default":"menu"},"menu":{"editor":"boolean","default":false},"mode":{"editor":"enum","options":["strip","ref","bar"],"default":"strip"},"state":{"editor":"enum","options":["ok","uncut","onlyuncut","discont"],"default":"ok"},"compact":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"$preview":{"width":1600,"height":150}}'>
+const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#2A3140',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',field:'#0E1218',err:'#FF6B61',warn:'#F0883E',gapBg:'rgba(255,107,97,0.35)',frame:'#6F8299',frameCur:'#A994FF',frameBad:'#FF6B61',computed:'#A3ADBB'},
+  light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',field:'#FFFFFF',err:'#C4232D',warn:'#B54708',gapBg:'rgba(196,35,45,0.28)',frame:'#71839A',frameCur:'#6440D8',frameBad:'#C4232D',computed:'#4A5568'}};
+const IC={first:'M6 5v14M18 6l-7 6 7 6',prevD:'M11 6l-6 6 6 6M19 6l-6 6 6 6',prev:'M15 6l-6 6 6 6',next:'M9 6l6 6-6 6',nextD:'M5 6l6 6-6 6M13 6l6 6-6 6',last:'M18 5v14M6 6l7 6-7 6',
+  csv:'M12 4v11M7 10l5 5 5-5M5 20h14',play:'M7 5l12 7-12 7z',cut:'M6 6a2.5 2.5 0 1 0 0 .1M6 18a2.5 2.5 0 1 0 0 .1M8 7l12 10M8 17L20 7',audio:'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',video:'M3 6h13v12H3zM16 10l5-3v10l-5-3'};
+const L={
+  fr:{track:'Piste',trackTip:'Choisir la piste audio examinée trame par trame (Alt+A) ; la vidéo reprend le repère image',trackList:'Pistes du flux',current:'Piste courante',
+    stations:'Stations du bouquet',stationsShort:'Station',stationsKeys:'Ctrl+Page↑ / Page↓',prevSt:'Station précédente : même rang de piste dans le programme précédent (Ctrl+Page↑)',nextSt:'Station suivante : même rang de piste dans le programme suivant (Ctrl+Page↓)',
+    fromTree:'',refTxt:'· piste de référence du programme : choisir une piste dans l’arbre pour l’examiner',barLabel:'Position dans le contenu',treeTip:'La piste se choisit dans l’arbre de structure (double-clic) ; la barre affiche la piste courante',
+    cursor:'Trame courante',frame:'trame',rankTip:'Rang de la trame dans la piste, dans l’ordre du flux ; une trame abîmée garde son rang, des trames perdues ne sont pas numérotées',
+    computed:'calculé',timeStamp:'Horodatage : PTS de la trame (horloge du flux)',timeComp:'Temps calculé : nombre de trames depuis le début × durée d’une trame. Le fichier brut n’a pas d’horodatage.',timeDerived:'Temps déduit : PTS du paquet PES précédent + durée des trames qui le suivent',
+    nearTip:'Image vidéo la plus proche de cette trame : elle reste affichée dans la vue Vidéo',
+    actions:'Actions sur la piste',csv:['Liste CSV','Exporter la liste des trames de la piste en CSV (rang, temps, taille, en-tête, pertes)'],listen:['Écouter','Écoute à partir de la trame courante'],extract:['Extrait','Exporter un extrait audio'],soon:'M9d',soonTip:' — prévu avec M9d (passe 2)',
+    navBack:'Navigation arrière',navFwd:'Navigation avant',frames:'Trames audio',
+    nav:{first:['Début','Première trame (Début)'],prevD:['Défaut précédent','Trame à défaut ou perte précédente (Ctrl+←)'],prev:['Trame précédente','Trame précédente (←)'],next:['Trame suivante','Trame suivante (→)'],nextD:['Défaut suivant','Trame à défaut ou perte suivante (Ctrl+→)'],last:['Fin','Dernière trame (Fin)']},
+    goto:'Aller à',gotoAria:'Aller à la trame n°',gotoTip:'Rang de trame, temps hh:mm:ss.ms, ou « s12 » pour un segment (Ctrl+G)',mode:'Navigation',modeTip:'Trames parcourues par ← → et Ctrl+← →',modes:[['Toutes','Toutes les trames'],['Défauts','Seulement les trames à défaut d’en-tête ou touchées par une perte']],
+    barTip:'Position dans la piste — cliquer pour y aller ; repères : pertes et en-têtes abîmés (rouge)',notIndexed:'Partie non encore indexée : la liste est lue par fenêtres pendant l’indexation',
+    gap:(a,b,w)=>'Perte de trames en nombre inconnu entre les trames '+a+' et '+b+' — '+w,
+    cell:(n,tm,sz,x)=>'Trame '+n+' · '+tm+' · '+sz+(x?' · '+x:'')+' — clic : y aller',bytes:' o',
+    size:'Taille de la trame (en-tête compris)',rate:'Fréquence d’échantillonnage (en-tête)',ch:'Canaux ou mode (en-tête)',br:'Débit annoncé par l’en-tête',seg:'Segment qui contient la trame',
+    near:'image la plus proche',brk:'Discontinuité : nouvelle base de temps'},
+  en:{track:'Track',trackTip:'Choose the audio track examined frame by frame (Alt+A); the video returns to the picture cursor',trackList:'Stream tracks',current:'Current track',
+    stations:'Multiplex stations',stationsShort:'Station',stationsKeys:'Ctrl+Page↑ / Page↓',prevSt:'Previous station: same track rank in the previous program (Ctrl+Page↑)',nextSt:'Next station: same track rank in the next program (Ctrl+Page↓)',
+    fromTree:'',refTxt:'· reference track of the program: pick a track in the tree to examine it',barLabel:'Position in the content',treeTip:'The track is chosen in the structure tree (double-click); the bar shows the current track',
+    cursor:'Current frame',frame:'frame',rankTip:'Rank of the frame in the track, in stream order; a damaged frame keeps its rank, lost frames are not numbered',
+    computed:'computed',timeStamp:'Timestamp: the frame’s PTS (stream clock)',timeComp:'Computed time: number of frames since the start × frame duration. The raw file has no timestamps.',timeDerived:'Derived time: PTS of the previous PES packet + duration of the frames after it',
+    nearTip:'Video picture closest to this frame: it stays displayed in the Video view',
+    actions:'Track actions',csv:['CSV list','Export the track’s frame list as CSV (rank, time, size, header, losses)'],listen:['Listen','Listen from the current frame'],extract:['Excerpt','Export an audio excerpt'],soon:'M9d',soonTip:' — planned with M9d (pass 2)',
+    navBack:'Backward navigation',navFwd:'Forward navigation',frames:'Audio frames',
+    nav:{first:['First','First frame (Home)'],prevD:['Previous defect','Previous frame with a defect or loss (Ctrl+←)'],prev:['Previous frame','Previous frame (←)'],next:['Next frame','Next frame (→)'],nextD:['Next defect','Next frame with a defect or loss (Ctrl+→)'],last:['Last','Last frame (End)']},
+    goto:'Go to',gotoAria:'Go to frame number',gotoTip:'Frame rank, time hh:mm:ss.ms, or “s12” for a segment (Ctrl+G)',mode:'Navigation',modeTip:'Frames visited by ← → and Ctrl+← →',modes:[['All','All frames'],['Defects','Only frames with a header defect or hit by a loss']],
+    barTip:'Position in the track — click to jump; markers: losses and damaged headers (red)',notIndexed:'Not indexed yet: the list is read in windows while indexing',
+    gap:(a,b,w)=>'Unknown number of frames lost between frames '+a+' and '+b+' — '+w,
+    cell:(n,tm,sz,x)=>'Frame '+n+' · '+tm+' · '+sz+(x?' · '+x:'')+' — click: go there',bytes:' B',
+    size:'Frame size (header included)',rate:'Sampling rate (header)',ch:'Channels or mode (header)',br:'Bitrate announced by the header',seg:'Segment holding the frame',
+    near:'nearest picture',brk:'Discontinuity: new time base'}
+};
+/* Exemples du brief §6. ms = durée d'une trame ; t0 = temps de la trame 1 (s) */
+const EX={
+  radio:{prog:['Radio Démo 1','Radio Démo 1'],track:'0x0101 · MPEG-1 L2 · fra · 2.0',total:12500,cur:4016,ms:24,size:576,vbr:0,rate:'48 kHz',ch:['2.0 stéréo','2.0 stereo'],br:'192 kb/s',end:'00:05:00',computed:false,
+    gaps:{4016:['CC attendu 7, reçu 9 · PID 0x0101','expected CC 7, received 9 · PID 0x0101']},bad:{},marks:[[32.12,'gap']]},
+  raw:{prog:null,track:'interview.ac3 · AC-3 · 2.0',total:6000,cur:2001,ms:32,size:768,vbr:0,rate:'48 kHz',ch:['2/0 (acmod 2)','2/0 (acmod 2)'],br:'192 kb/s',end:'00:03:12',computed:true,
+    gaps:{},bad:{2001:['CRC1 erroné : en-tête lu, contenu abîmé','CRC1 mismatch: header read, payload damaged']},marks:[[33.35,'bad']]},
+  tv:{prog:null,track:'0x0101 · AC-3 · fra · 5.1',total:225000,cur:22626,ms:32,size:1792,vbr:0,rate:'48 kHz',ch:['3/2 + LFE (5.1)','3/2 + LFE (5.1)'],br:'448 kb/s',end:'02:00:00',computed:false,near:18101,
+    gaps:{22626:['CC attendu 4, reçu 6 · PID 0x0101 · 00:12:04','expected CC 4, received 6 · PID 0x0101 · 00:12:04']},bad:{},marks:[[10.06,'gap']]},
+  hls:{prog:null,track:'audio_fra · AAC-LC · fra · 2.0',total:8438,cur:3102,ms:1024/48,size:342,vbr:1,rate:'48 kHz',ch:['2.0 stéréo','2.0 stereo'],br:'128 kb/s',end:'00:03:00',computed:false,seg:'seg_0011.aac · 12 / 30',
+    gaps:{},bad:{},marks:[],brk:[]}
+};
+const MENU={
+  tv:[['h','Programme 1 « Chaîne Démo »','Program 1 “Chaîne Démo”'],['i','0x0100','video','H.264 · vidéo 1920 × 1080i25','H.264 · video 1920 × 1080i25','repère image','picture cursor',0],['i','0x0101','audio','AC-3 · fra · 5.1 · 448 kb/s','AC-3 · fra · 5.1 · 448 kb/s','','',1],['i','0x0102','audio','E-AC-3 · qaa · 2.0 · 1 sous-flux','E-AC-3 · qaa · 2.0 · 1 substream','','',0],['i','0x0103','audio','MPEG-1 L2 · fra · audiodescription','MPEG-1 L2 · fra · audio description','','',0],['d','0x0104','audio','AC-4 · fra','AC-4 · fra','non découpée : AC-4 n’est pas encore pris en charge (M13)','not split: AC-4 is not supported yet (M13)',0]],
+  radio:[['h','Radio Démo 1','Radio Démo 1'],['i','0x0101','audio','MPEG-1 L2 · fra · 2.0 · 192 kb/s','MPEG-1 L2 · fra · 2.0 · 192 kb/s','','',1],['i','0x0102','audio','AAC LATM · fra · 2.0 · 96 kb/s','AAC LATM · fra · 2.0 · 96 kb/s','','',0],['h','Radio Démo 2','Radio Démo 2'],['i','0x0201','audio','MPEG-1 L2 · fra · 2.0 · 192 kb/s','MPEG-1 L2 · fra · 2.0 · 192 kb/s','','',0],['i','0x0202','audio','AAC LATM · fra · 2.0 · 96 kb/s','AAC LATM · fra · 2.0 · 96 kb/s','','',0],['h','Radio Démo 3 … 6','Radio Démo 3 … 6'],['i','','audio','8 pistes de plus','8 more tracks','','',0]],
+  raw:[['h','interview.ac3','interview.ac3'],['i','','audio','AC-3 · 2.0 · 192 kb/s','AC-3 · 2.0 · 192 kb/s','','',1]],
+  hls:[['h','Rendus audio','Audio renditions'],['i','fra','audio','AAC-LC · fra · 2.0 · 128 kb/s','AAC-LC · fra · 2.0 · 128 kb/s','','',1],['i','eng','audio','AAC-LC · eng · 2.0 · 128 kb/s','AAC-LC · eng · 2.0 · 128 kb/s','rouvre le contenu sur ce rendu','reopens the content on this rendition',0]]
+};
+const nf=(n,l)=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':'\u202F');
+const tc=(sec)=>{const z=(n,w)=>String(n).padStart(w||2,'0');const ms=Math.round(sec*1000);return z(Math.floor(ms/3600000))+':'+z(Math.floor(ms%3600000/60000))+':'+z(Math.floor(ms%60000/1000))+'.'+z(ms%1000,3);};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const compact = !!this.props.compact;
+    const exK = this.props.ex ?? 'radio';
+    const E = EX[exK] || EX.radio;
+    const sel = this.props.selector ?? 'tree';
+    const strip = (this.props.stations ?? 'menu') === 'strip' && !!E.prog;
+    const cur = this.state.cur ?? E.cur;
+    const half = compact ? 6 : 10;
+    const sizeOf = n => E.vbr ? Math.round(E.size + 46 * Math.sin(n * 1.7) + 22 * Math.cos(n * 0.43)) : E.size;
+    const maxS = E.vbr ? E.size + 70 : E.size;
+    const timeOf = n => (n - 1) * E.ms / 1000;
+    const state = this.props.state ?? 'ok';
+    const disc = state === 'discont' ? cur + 4 : -1;
+    const cells = [];
+    for (let n = cur - half; n <= cur + half; n++) {
+      if (n === disc) cells.push({isGap: false, isFrame: false, isBreak: true, tip: s.brk + (en ? ' (PCR discontinuity_indicator, packet 61 004) — times restart from the new PTS' : ' (discontinuity_indicator du PCR, paquet 61 004) — les temps repartent du nouveau PTS')});
+      if (E.gaps[n]) cells.push({isGap: true, isFrame: false, isBreak: false, tip: s.gap(nf(n - 1, lang), nf(n, lang), E.gaps[n][en ? 1 : 0])});
+      const isCur = n === cur, bad = !!E.bad[n], sz = sizeOf(n);
+      cells.push({isGap: false, isFrame: true, isBreak: false, cur: String(isCur), bad, h: Math.round(sz / maxS * 92), fill: bad ? t.frameBad : (isCur ? t.frameCur : t.frame),
+        border: isCur ? t.acc : (bad ? t.err : t.line), bw: isCur ? 2 : 1, bg: isCur ? t.sel : t.bg1, numColor: isCur ? t.tx : t.tx2, weight: isCur ? 600 : 400,
+        label: nf(n, lang), tip: s.cell(nf(n, lang), tc(timeOf(n)) + (E.computed ? ' (' + s.computed + ')' : ''), nf(sz, lang) + s.bytes, bad ? E.bad[n][en ? 1 : 0] : '')});
+    }
+    const nb = k => ({label: s.nav[k][0], tip: s.nav[k][1], icon: IC[k]});
+    const facts = [[nf(sizeOf(cur), lang) + s.bytes, s.size], [E.rate, s.rate], [E.ch[en ? 1 : 0], s.ch], [E.br, s.br]].map((f, i) => ({v: f[0], tip: f[1], disp: compact && i === 2 ? 'none' : 'inline'}));
+    if (E.seg && !compact) facts.push({v: E.seg, tip: s.seg, disp: 'inline'});
+    const soon = (k, icon) => ({label: s[k][0], tip: s[k][1] + s.soonTip, icon, dis: 'true', soon: true, soonTxt: s.soon, color: t.dis, cursor: 'not-allowed', labelDisp: compact ? 'none' : 'inline'});
+    const acts = [{label: s.csv[0], tip: s.csv[1], icon: IC.csv, dis: 'false', soon: false, soonTxt: '', color: t.tx, cursor: 'pointer', labelDisp: compact ? 'none' : 'inline'}, soon('listen', IC.play), soon('extract', IC.cut)];
+    const menuOpen = !!this.props.menu;
+    const menuRows = (MENU[exK] || []).map(m => m[0] === 'h' ? {isHead: true, isItem: false, label: en ? m[2] : m[1]} : (() => { const on = !!m[7], dis = m[0] === 'd';
+      return {isHead: false, isItem: true, sel: on, dis: String(dis), pid: m[1], icon: IC[m[2]], label: en ? m[4] : m[3], hasWhy: !!(en ? m[6] : m[5]), why: en ? m[6] : m[5], tip: (en ? m[4] : m[3]) + ((en ? m[6] : m[5]) ? ' — ' + (en ? m[6] : m[5]) : ''),
+        bg: on ? t.sel : 'transparent', bar: on ? t.acc : 'transparent', color: dis ? t.tx3 : t.tx, italic: dis ? 'italic' : 'normal', pidColor: dis ? t.tx3 : t.tx2, cursor: dis ? 'not-allowed' : 'pointer'}; })());
+    const idx = Number(this.props.indexing ?? 100);
+    const stations = strip ? [1, 2, 3, 4, 5, 6].map(i => ({n: String(i), label: compact ? 'Démo ' + i : 'Radio Démo ' + i, sel: String(i === 1), tip: 'Radio Démo ' + i + ' — ' + (en ? 'program ' : 'programme ') + i + (i === 3 ? (en ? ' · 1 loss' : ' · 1 perte') : ''), hasLed: i === 3,
+      border: i === 1 ? t.acc : t.line2, bg: i === 1 ? t.sel : t.bg1, color: i === 1 ? t.tx : t.tx2, weight: i === 1 ? 600 : 400})) : [];
+    const uncut = state === 'uncut' || state === 'onlyuncut';
+    const MS = en ? {uncut: ['Track not split: AC-4', 'AC-4 is not supported yet (M13): no frame navigation for this track. Its transport and bitrate are still measured.', [['Choose another track', 'Open the track list (Alt+A)']]],
+        onlyuncut: ['No navigable audio track', 'This TS only carries tracks that are not split (AC-4, DTS, encrypted). It opens for Transport and Bitrates only.', [['Open Transport', 'Go to the Transport tab (Alt+2)']]]}
+      : {uncut: ['Piste non découpée : AC-4', 'AC-4 n’est pas encore pris en charge (M13) : pas de navigation par trame sur cette piste. Son transport et son débit restent mesurés.', [['Choisir une autre piste', 'Ouvrir la liste des pistes (Alt+A)']]],
+        onlyuncut: ['Aucune piste audio navigable', 'Ce TS ne porte que des pistes non découpées (AC-4, DTS, chiffrées). Il s’ouvre pour Transport et Débits seulement.', [['Ouvrir Transport', 'Aller à l’onglet Transport (Alt+2)']]]};
+    const M = uncut ? MS[state] : null;
+    return {
+      isBar: (this.props.mode ?? 'strip') === 'bar', notBar: (this.props.mode ?? 'strip') !== 'bar', fromTxt: (this.props.mode ?? 'strip') === 'ref' ? s.refTxt : '', barTime: tc(timeOf(cur)) + ' / ' + E.end,
+      hasMsg: uncut, hasCells: !uncut, msgTitle: M ? M[0] : '', msgBody: M ? M[1] : '', msgBtns: M ? M[2].map(b => ({label: b[0], tip: b[1]})) : [],
+      t, s, theme, cells, facts: uncut ? [] : facts, acts: uncut ? [] : acts, menuOpen, menuOpenS: String(menuOpen), menuRows, menuW: compact ? 420 : 520,
+      hasStrip: strip, stations,
+      selButton: sel === 'above', selTree: sel === 'tree', hasStationNav: !!E.prog && !strip && sel === 'above', hasProg: !!E.prog && !strip, progLabel: E.prog ? E.prog[en ? 1 : 0] : '',
+      trackLabel: state === 'uncut' ? '0x0104 · AC-4 · fra' : (state === 'onlyuncut' ? '0x0101 · AC-4 · fra' : E.track), selMaxW: compact ? 300 : 440, selBorder: menuOpen ? t.acc : t.line2,
+      rankTxt: uncut ? '—' : nf(cur, lang), rankRaw: String(cur), totalTxt: uncut ? '—' : nf(E.total, lang), computed: E.computed,
+      timeTxt: uncut ? '' : tc(timeOf(cur)), timeTip: E.computed ? s.timeComp : (exK === 'radio' && cur % 3 ? s.timeDerived : s.timeStamp), timeColor: E.computed ? t.computed : t.tx, timeItalic: E.computed ? 'italic' : 'normal',
+      hasNear: !!E.near && !compact && !uncut, nearTxt: E.near ? s.near + ' ' + nf(E.near, lang) : '',
+      navL: [nb('first'), nb('prevD'), nb('prev')], navR: [nb('next'), nb('nextD'), nb('last')],
+      rowH: compact ? 62 : 74, sideW: compact ? 132 : 170,
+      modes: s.modes.map((m, i) => { const on = (this.state.mode ?? 0) === i; return {label: m[0], tip: m[1], on: String(on), bg: on ? t.accBg : 'transparent', color: on ? t.tx : t.tx3, pick: () => this.setState({mode: i})}; }),
+      idx, busy: idx < 100, endTime: E.end, curPos: (cur / E.total * 100).toFixed(2),
+      marks: uncut ? [] : E.marks.filter(m => m[0] <= idx).map(m => ({left: m[0], color: t.err, tip: m[1] === 'gap' ? s.gap(nf(E.cur - 1, lang), nf(E.cur, lang), (E.gaps[E.cur] || ['', ''])[en ? 1 : 0]) : (E.bad[E.cur] || ['', ''])[en ? 1 : 0]})),
+      breaks: state === 'discont' ? [{left: ((cur + 4) / E.total * 100).toFixed(2), tip: s.brk}] : []
+    };
+  }
+}
+</script>
+</body>
+</html>

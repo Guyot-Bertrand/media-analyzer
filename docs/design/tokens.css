@@ -61,6 +61,11 @@
   --estimate: #B4BCC8;                             /* courbe estimée : pointillé 1,5/4, jamais de rouge — 9,5:1 */
   --estimate-bg: rgba(180, 188, 200, 0.07);        /* bandeau des hypothèses */
   --timing-defect-zone: rgba(255, 107, 97, 0.14);  /* épisode de défaut sous la courbe (jamais pour un estimé) */
+  /* M9 — audio : bande de trames et temps calculés (jamais une couleur d'état ni le violet pour une trame normale) */
+  --audio-frame: #6F8299;                          /* barre d'une trame (hauteur = taille) — 4,6:1 sur --bg-1, 4,3:1 sur --bg-2 */
+  --audio-gap-hatch: rgba(255, 107, 97, 0.35);     /* hachures d'une perte entre deux trames, bordée en --err pointillé, avec « ? » */
+  --time-computed: #A3ADBB;                        /* temps calculé (fichier brut) : italique + mot « calculé » — 7,5:1 sur --bg-2 */
+  --track-uncut-hatch: rgba(143, 163, 181, 0.22);  /* piste non découpée (AC-4, DTS, LPCM, chiffrée) : fond hachuré neutre */
 }
 
 :root[data-theme="light"] {
@@ -121,6 +126,11 @@
   --estimate: #3B4655;          /* 9,6:1 */
   --estimate-bg: rgba(59, 70, 85, 0.05);
   --timing-defect-zone: rgba(196, 35, 45, 0.10);
+  /* M9 — audio, thème clair */
+  --audio-frame: #71839A;                          /* 3,9:1 sur --bg-1, 3,6:1 sur --bg-2 */
+  --audio-gap-hatch: rgba(196, 35, 45, 0.28);
+  --time-computed: #4A5568;                        /* 7,0:1 sur --bg-2 */
+  --track-uncut-hatch: rgba(74, 93, 110, 0.18);
   /* Séries du graphe de débits, thème clair (BitrateView.dc.html) */
   --series-1: #4A5FD6; --series-2: #A8771A; --series-3: #14897C;
   --series-4: #9A48B8; --series-5: #5C6878; --series-6: #B4BCC8;
@@ -198,3 +208,10 @@
 .timing-line--4 { stroke: var(--timing-series-4); stroke-dasharray: 3 3; }
 .timing-line--estimate { stroke: var(--estimate); stroke-dasharray: 1.5 4; stroke-linecap: round; }
 .timing-break { stroke: var(--text-2); stroke-dasharray: 2 2; } /* repère de rupture : la courbe s'arrête, rien ne relie les deux côtés */
+
+/* M9 — bande de trames audio */
+.audio-frame { background: var(--audio-frame); }                    /* trame courante : var(--accent), comme la sélection */
+.audio-frame--damaged { background: var(--err); }                   /* en-tête lu, contenu abîmé (+ LED erreur au-dessus) */
+.audio-gap { border: 1px dashed var(--err); background: repeating-linear-gradient(135deg, var(--audio-gap-hatch) 0 3px, transparent 3px 6px); }
+.audio-time--computed { color: var(--time-computed); font-style: italic; } /* toujours suivi du badge « calculé » */
+.audio-break { border-left: 2px dotted var(--text-2); }             /* nouvelle base de temps : neutre, pas une erreur */

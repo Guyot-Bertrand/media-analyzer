@@ -14,6 +14,11 @@ body{margin:0}
 </style>
 </helmet>
 <div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg2}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <sc-if value="{{isAudio}}" hint-placeholder-val="{{ false }}">
+    <div style="position: absolute; inset: 0; z-index: 2">
+      <dc-import name="FrameStrip" lang="{{lang}}" theme="{{theme}}" mode="{{stripMode}}" ex="{{audioEx}}" selector="{{audioSel}}" stations="{{audioSt}}" compact="{{compactB}}" indexing="{{idx}}" hint-size="100%,100%"></dc-import>
+    </div>
+  </sc-if>
   <sc-if value="{{hasFrames}}" hint-placeholder-val="{{ true }}">
   <div style="flex: 1; min-height: 0; display: flex; align-items: center; gap: 8px; padding: 6px 10px 4px">
     <div role="group" aria-label="{{s.navBack}}" style="display: flex; gap: 2px; flex: none">
@@ -136,7 +141,7 @@ body{margin:0}
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"showRange":{"editor":"boolean","default":false},"corrupt":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"frames":{"editor":null},"current":{"editor":null},"onPick":{"editor":null},"$preview":{"width":1920,"height":132}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"stripMode":{"editor":"enum","options":["strip","ref","bar"],"default":"strip"},"audio":{"editor":"enum","options":["none","radio","raw","tv","hls"],"default":"none"},"selector":{"editor":"enum","options":["above","tree"],"default":"above"},"stations":{"editor":"enum","options":["menu","strip"],"default":"menu"},"showRange":{"editor":"boolean","default":false},"corrupt":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"frames":{"editor":null},"current":{"editor":null},"onPick":{"editor":null},"$preview":{"width":1920,"height":132}}'>
 const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#2A3140',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',field:'#0E1218',ok:'#3FB950',warn:'#F0883E',err:'#FF6B61',errBg:'rgba(255,107,97,0.25)',orig:'#8FA3B5',origBg:'rgba(143,163,181,0.10)',origHatch:'rgba(143,163,181,0.30)',evt:'#C3CAD6'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#DDE3EC',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',field:'#FFFFFF',ok:'#1A7F37',warn:'#B54708',err:'#C4232D',errBg:'rgba(196,35,45,0.18)',orig:'#5E7487',origBg:'rgba(94,116,135,0.10)',origHatch:'rgba(94,116,135,0.28)',evt:'#4A5568'}};
 const TYPE={I:'#C8323A',P:'#237A35',B:'#2563D6'};
 const DEF=[[12445,12444,'B'],[12446,12445,'B'],[12447,12449,'P'],[12448,12447,'B'],[12449,12448,'B'],[12450,12452,'I'],[12451,12450,'B'],[12452,12451,'B'],[12453,12455,'P'],[12454,12453,'B'],[12455,12454,'B']].map(function(r,i){var pkt=4140593+(r[0]-12450)*332+((i*37)%23);return {d:r[0],p:r[1],type:r[2],pts:3600000+r[1]*1800,pkt:pkt,byte:pkt*188,tags:r[2]==='I'?['VPS','SPS','PPS','SEI']:(i===8?['SEI']:[]),msg:r[0]===12450?'warn':''};});
@@ -219,11 +224,12 @@ class Component extends DCLogic {
     const zone = (left, w, tip) => ({left, w, tip, bg: origin === 'a' ? 'repeating-linear-gradient(135deg, ' + t.origHatch + ' 0 1.5px, transparent 1.5px 5px)' : t.origBg, edge: origin === 'a' ? '0' : '2px dashed ' + t.orig});
     const curF = all[idxCur] || {p: otty ? 7200 : 12452};
     return {
+      lang: this.props.lang ?? 'fr', isAudio: (this.props.audio ?? 'none') !== 'none', audioEx: this.props.audio ?? 'radio', audioSel: this.props.selector ?? 'above', audioSt: this.props.stations ?? 'menu', stripMode: this.props.stripMode ?? 'strip', compactB: compact,
       t, s, theme, cards, marks, idx, busy: idx < 100, showRange, corrupt: !!this.props.corrupt, ott,
       hasFrames: !emptyNoVariant && !emptyFragment, emptyNoVariant, emptyFragment,
       bounds, events: ott ? s.evts.map(e => ({left: e[0], tip: e[1]})) : [], recon: ott ? [zone(0, 77.59, s.recon[0]), zone(94.83, 5.17, s.recon[1])] : [],
       imgH: compact ? 40 : 56, sideW: compact ? 150 : 196, barRowH: ott ? 34 : 26,
-      endTime: source === 'ts264' ? '01:00:00' : (otty ? (source === 'mp4' ? '00:30:00' : '00:05:48') : '00:23:01'),
+      endTime: source === 'tv' ? '02:00:00' : source === 'ts264' ? '01:00:00' : (otty ? (source === 'mp4' ? '00:30:00' : '00:05:48') : '00:23:01'),
       navL: [nb('first', ''), nb('prevI', 'I'), nb('prev', '')],
       navR: [nb('next', ''), nb('nextI', 'I'), nb('last', '')],
       gotoVal: String(curF.p), curPos: emptyNoVariant || emptyFragment ? 0 : (otty ? (curF.p / 8700 * 100) : (curF.p / 69092 * 100)).toFixed(2),

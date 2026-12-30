@@ -15,20 +15,20 @@ body{margin:0}
 </helmet>
 <div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
   <div role="toolbar" aria-label="{{s.head}}" style="min-height: 38px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 10px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
-    <button title="{{s.videoTip}}" aria-haspopup="listbox" style="height: 26px; max-width: {{videoW}}px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap; overflow: hidden">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M3 6h13v12H3zM16 10l5-3v10l-5-3"></path></svg>
+    <button title="{{d.selTip}}" aria-haspopup="listbox" style="height: 26px; max-width: {{videoW}}px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap; overflow: hidden">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="{{d.icon}}"></path></svg>
       <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}">{{d.pid}}</span>
       <span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis">{{d.codec}}</span>
       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M6 9l6 6 6-6"></path></svg>
     </button>
     <div role="group" aria-label="{{s.seq}}" style="display: inline-flex; align-items: center; gap: 4px">
       <button title="{{s.prevSeq}}" aria-label="{{s.prevSeq}}" disabled="{{d.firstSeq}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg></button>
-      <span title="{{s.seqTip}}" style="white-space: nowrap"><span style="color: {{t.tx3}}">{{s.seq}}</span> <span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{d.seqTxt}}</span></span>
+      <span title="{{d.seqTip}}" style="white-space: nowrap"><span style="color: {{t.tx3}}">{{d.seqLabel}}</span> <span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{d.seqTxt}}</span></span>
       <button title="{{s.nextSeq}}" aria-label="{{s.nextSeq}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></button>
       <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap; display: {{rangeD}}">{{d.range}}</span>
     </div>
     <div style="flex: 1"></div>
-    <span title="{{s.dvbTip}}" style="display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border: 1px solid {{t.line2}}; border-radius: 10px; font-size: 11px; color: {{t.tx2}}; white-space: nowrap">{{d.dvb}}</span>
+    <span title="{{d.dvbTip}}" style="display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border: 1px solid {{t.line2}}; border-radius: 10px; font-size: 11px; color: {{t.tx2}}; white-space: nowrap">{{d.dvb}}</span>
     <div role="group" aria-label="{{s.summary}}" title="{{s.summaryTip}}" style="display: inline-flex; align-items: center; gap: 10px; white-space: nowrap">
       <sc-for list="{{summary}}" as="sm" hint-placeholder-count="3">
         <span style="display: inline-flex; align-items: center; gap: 5px; color: {{sm.color}}"><sc-if value="{{sm.isLed}}" hint-placeholder-val="{{ true }}"><dc-import name="Led" state="{{sm.k}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if><sc-if value="{{sm.isPend}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.pend}}" stroke-width="1.4"></circle><path d="M6 3.4V6l1.8 1.2" fill="none" stroke="{{t.pend}}" stroke-width="1.4" stroke-linecap="round"></path></svg></sc-if><span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{sm.n}}</span>{{sm.label}}</span>
@@ -118,7 +118,7 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["hevc","h264","mpeg2"],"default":"hevc"},"state":{"editor":"enum","options":["ok","running","cancelled","none","noparams"],"default":"ok"},"raw":{"editor":"enum","options":["auto","hover","column"],"default":"auto"},"compact":{"editor":"boolean","default":false},"narrow":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["hevc","h264","mpeg2","ac3tv","ac3raw","mp2radio","aachls"],"default":"hevc"},"state":{"editor":"enum","options":["ok","running","cancelled","none","noparams"],"default":"ok"},"raw":{"editor":"enum","options":["auto","hover","column"],"default":"auto"},"compact":{"editor":"boolean","default":false},"narrow":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
 const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',field:'#0E1218',ok:'#3FB950',warn:'#F0883E',err:'#FF6B61',warnBg:'rgba(240,136,62,0.10)',errBg:'rgba(255,107,97,0.10)',pend:'#B4BCC8',na:'#8792A2',und:'#A3ADBB'},
   light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',field:'#FFFFFF',ok:'#1A7F37',warn:'#B54708',err:'#C4232D',warnBg:'rgba(181,71,8,0.07)',errBg:'rgba(196,35,45,0.07)',pend:'#3B4655',na:'#576274',und:'#4A5568'}};
 const L={
@@ -128,7 +128,8 @@ const L={
     msg:'Message',field:'Champ',msgTip:'Aller au message du rapport',noMsgTip:'Aucun message pour cette ligne',fieldTip:'Aller au champ dans la vue Syntaxe',
     v:{ok:'conforme',warn:'avertissement',err:'erreur',pend:'en attente',na:'sans objet',und:'non déclaré'},
     sumL:{err:['erreur','erreurs'],warn:['avertissement','avertissements'],pend:['en attente','en attente']},
-    themes:{image:'Image',rate:'Cadence',coding:'Codage',colour:'Couleur',hdr:'HDR',access:'Accès',bitrate:'Débit'},
+    themes:{image:'Image',rate:'Cadence',coding:'Codage',colour:'Couleur',hdr:'HDR',access:'Accès',bitrate:'Débit',aformat:'Format',achan:'Canaux',arate:'Débit',alevel:'Niveau annoncé',asig:'Signalisation (conteneur ↔ flux)',acompat:'Compatibilité'},
+    aseq:'Plage',aseqTip:'Les paramètres audio peuvent changer en cours de flux (changement de programme) : chaque plage de paramètres constants a sa fiche. La fiche suit la trame courante.',atrackTip:'Piste audio analysée : choisir une autre piste du contenu',advbTip:'Les règles DVB (ETSI TS 101 154) s’activent dans Réglages › Conformité audio',
     rows:'lignes',foot:'Valeur brute au survol d’une ligne · Entrée : aller au champ · Ctrl+Entrée : aller au message',footCol:'Entrée : aller au champ · Ctrl+Entrée : aller au message',
     st:{none:['Aucune vidéo dans ce contenu','Le contenu ouvert n’a pas de flux vidéo reconnu (H.264, HEVC, MPEG-2). La fiche s’applique aux flux vidéo seulement.','Voir la structure'],
       noparams:['Paramètres actifs illisibles','Aucun SPS valide n’a été trouvé pour la séquence courante : la fiche ne peut pas être établie. Le rapport donne la cause (Vidéo › Ordre des unités).','Aller au message'],
@@ -139,7 +140,8 @@ const L={
     msg:'Message',field:'Field',msgTip:'Go to the report message',noMsgTip:'No message for this row',fieldTip:'Go to the field in the Syntax view',
     v:{ok:'compliant',warn:'warning',err:'error',pend:'pending',na:'not applicable',und:'not declared'},
     sumL:{err:['error','errors'],warn:['warning','warnings'],pend:['pending','pending']},
-    themes:{image:'Picture',rate:'Frame rate',coding:'Coding',colour:'Colour',hdr:'HDR',access:'Access',bitrate:'Bitrate'},
+    themes:{image:'Picture',rate:'Frame rate',coding:'Coding',colour:'Colour',hdr:'HDR',access:'Access',bitrate:'Bitrate',aformat:'Format',achan:'Channels',arate:'Bitrate',alevel:'Announced level',asig:'Signalling (container ↔ stream)',acompat:'Compatibility'},
+    aseq:'Range',aseqTip:'Audio parameters can change mid-stream (program change): each range of constant parameters has its own sheet. The sheet follows the current frame.',atrackTip:'Analyzed audio track: choose another track of the content',advbTip:'DVB rules (ETSI TS 101 154) are enabled in Settings › Audio compliance',
     rows:'rows',foot:'Raw value on row hover · Enter: go to field · Ctrl+Enter: go to message',footCol:'Enter: go to field · Ctrl+Enter: go to message',
     st:{none:['No video in this content','The open content has no recognized video stream (H.264, HEVC, MPEG-2). The sheet applies to video streams only.','Show structure'],
       noparams:['Active parameters unreadable','No valid SPS was found for the current sequence: the sheet cannot be built. The report gives the cause (Video › Unit order).','Go to message'],
@@ -211,6 +213,59 @@ const EX={
     R('bitrate','Débit','Bitrate','déclaré 6 Mb/s · VBV 224 Kio · mesuré : en attente','declared 6 Mb/s · VBV 224 KiB · measured: pending','bit_rate_value = 15000 · vbv_buffer_size_value = 112','pend','passe en cours','pass running')]}
 };
 const ORD=['image','rate','coding','colour','hdr','access','bitrate'];
+/* M9a — fiches audio (exemples du brief M9 §6) */
+const AEX={
+  ac3tv:{audio:true,msgs:{err:1,warn:1},pid:'0x0101',codec:'AC-3 · fra · 5.1',seq:'1 / 1',first:true,range:['trames 1 – 225 000','frames 1 – 225,000'],dvb:['Règles DVB activées','DVB rules on'],rows:[
+    R('aformat','Codec','Codec','AC-3 (Dolby Digital)','AC-3 (Dolby Digital)','bsid = 8','ok'),
+    R('aformat','Service','Service','programme principal complet','complete main','bsmod = 0','ok'),
+    R('aformat','Fréquence','Sampling rate','48 kHz','48 kHz','fscod = 0','ok'),
+    R('achan','Canaux','Channels','3/2 + LFE (5.1)','3/2 + LFE (5.1)','acmod = 7 · lfeon = 1','ok'),
+    R('achan','Mixage réduit','Downmix','centre −3 dB · surround −3 dB','centre −3 dB · surround −3 dB','cmixlev = 0 · surmixlev = 0','ok'),
+    R('arate','Débit','Bitrate','448 kb/s · trame de 1 792 o constante','448 kb/s · constant 1,792-byte frame','frmsizecod = 28','ok'),
+    R('arate','Intégrité','Integrity','0 trame abîmée · 1 perte (00:12:04)','0 damaged frame · 1 loss (00:12:04)','crc1 · crc2 · CC du PID 0x0101','err','perte au transport','transport loss',1,'crc1'),
+    R('alevel','Niveau de dialogue','Dialogue level','−24 dB','−24 dB','dialnorm = 24','ok'),
+    R('alevel','Compression','Compression','non déclarée','not declared','compre = 0','und','','',0,'compre'),
+    R('asig','Langue','Language','fra (descripteur ISO 639) · flux : sans objet','fra (ISO 639 descriptor) · stream: n/a','ISO_639_language_code = fra','ok'),
+    R('asig','Canaux','Channels','descripteur 5.1 ↔ flux 5.1','descriptor 5.1 ↔ stream 5.1','AC-3_descriptor.num_channels = 5','ok'),
+    R('asig','Débit','Bitrate','descripteur 384 kb/s ↔ flux 448 kb/s','descriptor 384 kb/s ↔ stream 448 kb/s','AC-3_descriptor.bit_rate_code = 14','warn','le conteneur annonce un autre débit','the container announces another bitrate',1,'bit_rate_code'),
+    R('acompat','DVB (ETSI TS 101 154)','DVB (ETSI TS 101 154)','AC-3 dans un descripteur DVB, 48 kHz','AC-3 in a DVB descriptor, 48 kHz','stream_type 0x06 · descriptor_tag 0x6A','ok'),
+    R('acompat','Décodeur stéréo','Stereo decoder','mixage Lo/Ro non précisé','Lo/Ro downmix not specified','xbsi1e = 0','und','','',0,'xbsi1e')]},
+  ac3raw:{audio:true,raw:true,msgs:{err:1,warn:1},pid:'—',codec:'interview.ac3 · AC-3 · 2.0',seq:'1 / 1',first:true,range:['trames 1 – 6 000 · temps calculés','frames 1 – 6,000 · computed times'],dvb:['Sans conteneur','No container'],rows:[
+    R('aformat','Codec','Codec','AC-3 (Dolby Digital)','AC-3 (Dolby Digital)','bsid = 8','ok'),
+    R('aformat','Fréquence','Sampling rate','48 kHz','48 kHz','fscod = 0','ok'),
+    R('achan','Canaux','Channels','2/0 (stéréo)','2/0 (stereo)','acmod = 2 · lfeon = 0','ok'),
+    R('achan','Mode surround','Surround mode','non indiqué','not indicated','dsurmod = 0','und','','',0,'dsurmod'),
+    R('arate','Débit','Bitrate','192 kb/s · trame de 768 o','192 kb/s · 768-byte frame','frmsizecod = 20','ok'),
+    R('arate','Intégrité','Integrity','1 trame abîmée (trame 2 001, 00:01:04 calculé)','1 damaged frame (frame 2,001, 00:01:04 computed)','crc1','err','CRC1 erroné','CRC1 mismatch',1,'crc1'),
+    R('alevel','Niveau de dialogue','Dialogue level','−31 dB : valeur par défaut d’encodeur','−31 dB: encoder default value','dialnorm = 31','warn','niveau probablement non renseigné','level probably not set',1,'dialnorm'),
+    R('asig','Conteneur','Container','—','—','fichier brut','na','pas de conteneur : rien à comparer','no container: nothing to compare'),
+    R('acompat','DVB (ETSI TS 101 154)','DVB (ETSI TS 101 154)','—','—','—','na','fichier brut hors TS','raw file outside a TS')]},
+  mp2radio:{audio:true,msgs:{err:1,warn:0},pid:'0x0101',codec:'Radio Démo 1 · MPEG-1 L2 · fra',seq:'1 / 1',first:true,range:['trames 1 – 12 500','frames 1 – 12,500'],dvb:['Règles DVB activées','DVB rules on'],rows:[
+    R('aformat','Codec','Codec','MPEG-1 Audio couche II','MPEG-1 Audio Layer II','ID = 1 · layer = 2','ok'),
+    R('aformat','Fréquence','Sampling rate','48 kHz','48 kHz','sampling_frequency = 1','ok'),
+    R('aformat','Accentuation','Emphasis','aucune','none','emphasis = 0','ok'),
+    R('achan','Mode','Mode','stéréo','stereo','mode = 0','ok'),
+    R('arate','Débit','Bitrate','192 kb/s · trame de 576 o','192 kb/s · 576-byte frame','bitrate_index = 10','ok'),
+    R('arate','CRC','CRC','présent dans chaque trame','present in every frame','protection_bit = 0','ok'),
+    R('arate','Intégrité','Integrity','1 perte entre les trames 4 015 et 4 016','1 loss between frames 4,015 and 4,016','CC du PID 0x0101','err','perte au transport','transport loss',1,'protection_bit'),
+    R('alevel','Niveau annoncé','Announced level','—','—','—','na','MPEG-1 couche II ne porte pas de niveau','MPEG-1 Layer II carries no level'),
+    R('asig','Langue','Language','fra (descripteur ISO 639)','fra (ISO 639 descriptor)','ISO_639_language_code = fra','ok'),
+    R('asig','Type audio','Audio type','non défini','undefined','audio_type = 0','und','','',0,'audio_type'),
+    R('acompat','DVB (ETSI TS 101 154)','DVB (ETSI TS 101 154)','couche II, 48 kHz, 192 kb/s','Layer II, 48 kHz, 192 kb/s','stream_type 0x03','ok')]},
+  aachls:{audio:true,msgs:{err:0,warn:0},pid:'fra',codec:'audio_fra · AAC-LC · 2.0',seq:'1 / 1',first:true,range:['trames 1 – 8 438','frames 1 – 8,438'],dvb:['HLS : RFC 8216','HLS: RFC 8216'],rows:[
+    R('aformat','Codec','Codec','AAC-LC','AAC-LC','profile_ObjectType = 1 (ADTS)','ok'),
+    R('aformat','Encapsulation','Encapsulation','ADTS dans des segments « packed audio »','ADTS in packed-audio segments','syncword = 0xFFF','ok'),
+    R('aformat','Fréquence','Sampling rate','48 kHz','48 kHz','sampling_frequency_index = 3','ok'),
+    R('achan','Canaux','Channels','2.0','2.0','channel_configuration = 2','ok'),
+    R('arate','Débit','Bitrate','≈ 128 kb/s (variable)','≈ 128 kb/s (variable)','adts_buffer_fullness = 0x7FF','ok'),
+    R('alevel','Niveau annoncé','Announced level','non déclaré','not declared','—','und','','',0,'program_config_element'),
+    R('asig','Codec','Codec','CODECS="mp4a.40.2" ↔ flux AAC-LC','CODECS="mp4a.40.2" ↔ stream AAC-LC','EXT-X-MEDIA','ok'),
+    R('asig','Canaux','Channels','CHANNELS="2" ↔ flux 2.0','CHANNELS="2" ↔ stream 2.0','EXT-X-MEDIA','ok'),
+    R('acompat','Horodatage HLS','HLS timestamp','ID3 PRIV com.apple.streaming.transportStreamTimestamp présent','ID3 PRIV com.apple.streaming.transportStreamTimestamp present','ID3 PRIV','ok')]}
+};
+Object.assign(EX, AEX);
+const AORD=['aformat','achan','arate','alevel','asig','acompat'];
+
 const RANK={err:3,warn:2,ok:1};
 class Component extends DCLogic {
   renderVals() {
@@ -228,7 +283,7 @@ class Component extends DCLogic {
     if (state === 'running' || state === 'cancelled') rows = rows.map(r => (r.fld === 'sps_max_num_reorder_pics' || r.th === 'bitrate') ? Object.assign({}, r, {k: 'pend', tf: state === 'running' ? 'passe en cours' : 'passe annulée', te: state === 'running' ? 'pass running' : 'pass cancelled', vf: r.th === 'bitrate' ? 'HRD 25 Mb/s (VBR, CPB 30 Mbit) · mesuré : —' : r.vf, ve: r.th === 'bitrate' ? 'HRD 25 Mb/s (VBR, CPB 30 Mbit) · measured: —' : r.ve}) : r);
     const cnt = {err: ex.msgs.err, warn: ex.msgs.warn, pend: rows.filter(r => r.k === 'pend').length};
     const kColor = k => k === 'err' ? t.err : (k === 'warn' ? t.warn : (k === 'ok' ? t.tx2 : t.tx3));
-    const sections = ORD.map(th => {
+    const sections = (ex.audio ? AORD : ORD).map(th => {
       const list = rows.filter(r => r.th === th);
       if (!list.length) return null;
       const worst = list.reduce((a, r) => (RANK[r.k] || 0) > (RANK[a] || 0) ? r.k : a, '');
@@ -259,7 +314,7 @@ class Component extends DCLogic {
     const empty = state === 'none' || state === 'noparams';
     const st = s.st;
     return {t, s, theme, sections, summary, legend,
-      d: {pid: ex.pid, codec: ex.codec, seqTxt: ex.seq, firstSeq: String(ex.first), range: en ? ex.range[1] : ex.range[0], dvb: en ? ex.dvb[1] : ex.dvb[0]},
+      d: {selTip: ex.audio ? s.atrackTip : s.videoTip, icon: ex.audio ? 'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z' : 'M3 6h13v12H3zM16 10l5-3v10l-5-3', seqLabel: ex.audio ? s.aseq : s.seq, seqTip: ex.audio ? s.aseqTip : s.seqTip, dvbTip: ex.audio ? s.advbTip : s.dvbTip, pid: ex.pid, codec: ex.codec, seqTxt: ex.seq, firstSeq: String(ex.first), range: en ? ex.range[1] : ex.range[0], dvb: en ? ex.dvb[1] : ex.dvb[0]},
       rangeD: narrow ? 'none' : 'inline', videoW: narrow ? 220 : 360,
       hasBanner: state === 'running' || state === 'cancelled', bannerRun: state === 'running', bannerStop: state === 'cancelled', pct: '42',
       bannerTxt: state === 'running' ? st.running : st.cancelled, bannerBtn: state === 'running' ? st.stop : st.relaunch,

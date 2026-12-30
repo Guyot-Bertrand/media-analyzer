@@ -12,7 +12,7 @@
 body{margin:0}
 </style>
 </helmet>
-<div style="display: inline-flex; flex: none; vertical-align: middle; width: {{sz}}px; height: {{sz}}px; line-height: 0">
+<div style="display: inline-flex; flex: none; vertical-align: middle; width: {{wz}}px; height: {{sz}}px; line-height: 0">
   <sc-if value="{{isOk}}" hint-placeholder-val="{{ true }}">
     <svg width="{{sz}}" height="{{sz}}" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5.5" fill="{{c.ok}}"></circle><path d="M3.3 6.2l1.8 1.8 3.6-3.8" fill="none" stroke="{{c.glyph}}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
   </sc-if>
@@ -33,14 +33,14 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["ok","warn","err","info","run","off"],"default":"ok"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"size":{"editor":"int","min":8,"max":24,"default":12},"$preview":{"width":64,"height":40}}'>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["ok","warn","err","info","run","off","none"],"default":"ok"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"size":{"editor":"int","min":8,"max":24,"default":12},"$preview":{"width":64,"height":40}}'>
 const C={dark:{ok:'#3FB950',warn:'#F0883E',err:'#FF6B61',info:'#8792A2',run:'#A994FF',runTrack:'#384152',off:'#6E7888',glyph:'#0B0E13'},light:{ok:'#1A7F37',warn:'#B54708',err:'#C4232D',info:'#576274',run:'#6440D8',runTrack:'#D8DDE5',off:'#8A94A3',glyph:'#FFFFFF'}};
 class Component extends DCLogic {
   renderVals() {
     const st = this.props.state ?? 'ok';
     const c = C[this.props.theme ?? 'dark'] || C.dark;
     return {
-      c, sz: Number(this.props.size ?? 12),
+      c, sz: Number(this.props.size ?? 12), wz: st === 'none' ? 0 : Number(this.props.size ?? 12),
       isOk: st === 'ok', isWarn: st === 'warn', isErr: st === 'err',
       isInfo: st === 'info', isRun: st === 'run', isOff: st === 'off'
     };

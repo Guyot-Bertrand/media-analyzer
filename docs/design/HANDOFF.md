@@ -353,3 +353,90 @@ Données d'exemple (noms factices, chemins sous `/home/demo/`) :
 - **Exemple 1** : chiffres remis en accord avec la pente de −660 ms/h : marge de 40 ms atteinte à 00:52:44, nulle vers 00:56:22, −2 ms à 00:56:33, −38 ms à la fin. Le brief donnait −38 ms à 00:56:33.
 - **MB** : 128 kbit sans HRD en High 4.0 (H.222.0 §2.14.3.1), et non 1,2 Mbit. EB = 30 Mbit (1200 × MaxCPB), à ne pas confondre avec les 37,5 Mbit du CPB NAL de l'annexe A.
 - **Gravités** (porteur, 2026-12-25) : marge sous le seuil = avertissement ; marche de cadence et écart A/V = information (planches corrigées).
+
+## M9 — audio, passe 1 (M9-0 et M9a ; places de M9b à M9d)
+
+Brief : `docs/27-brief-design-m9.md` ; conception `superpowers/specs/2026-12-30-m9-0-media-sans-video-design.md`. Trois pages du canevas, séparées pour garder chaque export léger :
+- **« 8 · M9-0 — audio : ouvrir et naviguer »** : les quatre exemples (1920 × 1080 et 1366 × 768), accueil, composants, planche `EtatsM9`.
+- **« 9 · M9a — audio : syntaxe et conformité »** : onglet Syntaxe d'une trame audio, fiches audio par codec, rapport, réglages.
+- **« 10 · Navigation — la sélection de l'arbre pilote la fenêtre »** : planche `NavMatrice`, un écran par niveau (exemples 1, 3 et 4), portable, place réservée Loudness, planche `M9Notes` (décisions).
+
+Règles propres à l'audio : la vidéo ne change pas sans piste audio choisie ; jamais de vert sans jugement (en M9-0, aucune piste audio n'a de LED verte : état `Led state="none"`) ; un temps calculé se dit (italique, `--time-computed`, mot « calculé ») ; une piste non découpée est listée avec sa raison et n'est pas navigable.
+
+Données d'exemple (noms factices, chemins sous `/home/demo/`) :
+- **Exemple 1 — bouquet radio** (`source="radio"`, `/home/demo/captures/bouquet_radio_demo.ts`) : TS, 6 programmes « Radio Démo 1 » à « 6 », chacun MPEG-1 couche II 192 kb/s + AAC LATM 96 kb/s ; 00:05:00 ; sans vidéo. Piste courante 0x0101, trame 4 016 / 12 500 (24 ms, 576 o), juste après une perte (CC 7 → 9). Écran principal.
+- **Exemple 2 — fichier brut** (`source="ac3"`, `/home/demo/audio/interview.ac3`) : AC-3 2.0 192 kb/s, 6 000 trames de 32 ms, 00:03:12, **temps calculés** ; trame 2 001 (00:01:04.000) abîmée : CRC1 erroné ; dialnorm 31 (valeur par défaut).
+- **Exemple 3 — chaîne TV** (`source="tv"`, `/home/demo/captures/chaine_demo_20261229_2000.ts`) : H.264 1080i25, AC-3 5.1 fra 448 kb/s, E-AC-3 qaa, MPEG couche II audiodescription, AC-4 non découpée ; 02:00:00 ; perte à 00:12:04 avant la trame 22 626, image la plus proche 18 101. `atrack={{ false }}` montre l'écran vidéo inchangé.
+- **Exemple 4 — HLS audio seul** (`source="hlsaudio"`, `https://radio-lab.local/live/audio/master.m3u8`) : rendus AAC-LC fra (ouvert) et eng, segments de 6 s en « packed audio », base de temps ID3 PRIV ; trame 3 102, `seg_0011.aac`.
+
+### Fichiers nouveaux
+
+| Fichier | Rôle | Cible React |
+|---|---|---|
+| `FrameStrip.dc.html` | Bande de trames (à la place des vignettes) : sélecteur de piste (programme › piste ; ‹ › de station selon Q4), lecture du curseur en texte (`role="status"` : trame n / N, temps ou temps « calculé », taille, fréquence, canaux, débit, segment, image la plus proche), actions Liste CSV / Écouter (M9d) / Extrait (M9d), cellules de trame (hauteur = taille, rang dessous, LED erreur si en-tête abîmé), **perte en nombre inconnu** entre deux cellules (« ? » hachuré, bordure `--err` pointillée), **nouvelle base de temps** (repère ↺ pointillé neutre), navigation (début, défaut préc., trame préc., …), Aller à, mode Toutes / Défauts, barre de position. Props `ex` (radio, raw, tv, hls), `selector` (above, tree), `stations` (menu, strip), `menu` (liste des pistes ouverte), `state` (ok, uncut, onlyuncut, discont), `compact`, `indexing` | `FrameStrip.tsx`, `TrackPicker.tsx`, `FrameCell.tsx` |
+| `AudioView.dc.html` | Onglet **Audio** : sous-vues Trames (Q1 · A, liste avec en-tête, position, défaut, filtre « Défauts seulement », CSV) ou Pistes (Q1 · B, débit et pertes de toutes les pistes du programme sur un axe commun, piste non découpée hachurée), Fiche (si Q3 · B), **Forme d'onde · synchro (M9b)** et **Loudness (M9c)** en places réservées. Mention « non jugé (M9-0) ». Props `ex`, `q1`, `q3`, `view` (main, sheet, wave, loud), `compact` | `AudioView.tsx`, `AudioFrameTable.tsx`, `AudioTracksOverview.tsx` |
+| `EtatsM9.dc.html` | États M9-0 : perte en nombre inconnu, temps calculé, nouvelle base de temps, indexation par fenêtres, piste non découpée, aucune piste navigable, liste des pistes ouverte, sans piste audio choisie, fichier refusé | référence |
+| `M9Notes.dc.html` | Décisions proposées Q1–Q4 et règles | référence |
+| `M9*`, `M9a*` | Variantes de `Main` et de composants (captures de contrôle) | — |
+
+### Fichiers modifiés
+
+| Fichier | Changement | Cible React |
+|---|---|---|
+| `Main.dc.html` | Sources `radio`, `ac3`, `tv`, `hlsaudio`, pilotées par le nœud sélectionné (prop `node`, voir « Navigation par la sélection dans l'arbre ») : onglets, panneau Données, bande du bas, filtre du rapport, fil d'Ariane | `AppShell.tsx`, `useSelection.ts` |
+| `Thumbnails.dc.html` | Prop `audio` (none, radio, raw, tv, hls) : la zone affiche `FrameStrip` ; props `selector`, `stations` transmises | `ThumbnailBar.tsx` |
+| `DataPanel.dc.html` | Prop `audio` : onglet unique **Trame** — groupes Trame (rang, temps + PTS ou « calculé », durée en échantillons, taille, perte ou en-tête abîmé, image la plus proche), En-tête (codec, fréquence, canaux ou mode, débit, CRC), Position (PID, PES, paquets TS, octets ; ou segment et base ID3) | `DataPanel.tsx` |
+| `StatusBar.dc.html`, `TitleBar.dc.html` | Les quatre sources audio (nom, chemin, taille, format) | — |
+| `StructureTree.dc.html` | Arbres radio (6 programmes, 12 pistes), AC-3 brut, chaîne TV (AC-4 en italique, non découpée), HLS audio (rendu ouvert « analysé », autre rendu à rouvrir) ; pistes audio sans LED verte | `StructureTree.tsx` |
+| `Report.dc.html` | Messages audio situés sur leur **trame** (colonne « Trame / image » : `tr. 22 626 · im. 18 101` quand il y a une vidéo) ; sous-familles **Audio** : En-tête, Intégrité, Débit, Niveau annoncé, Signalisation, Compatibilité ; pistes de solution | `ReportTable.tsx`, `SubfamilyFilter.tsx` |
+| `SyntaxView.dc.html` | Prop `audio` (ac3tv, ac3raw, mp2radio, aachls) : volet gauche « Signalisation de la piste » (PMT, descripteurs ou EXT-X-MEDIA), volet droit « Trame courante » (AC-3 syncinfo / bsi / audblk / errorcheck ; MPEG header / error_check ; ADTS) ; hexadécimal de la trame ; fiche audio en vue principale | `SyntaxView.tsx` |
+| `FicheView.dc.html` | `ex` audio (ac3tv, ac3raw, mp2radio, aachls) : six thèmes Format, Canaux, Débit, Niveau annoncé, Signalisation (conteneur ↔ flux), Compatibilité ; en-tête « Plage » et icône de piste | `VideoSheet.tsx` → `TrackSheet.tsx` |
+| `Reglages.dc.html` | Section **Conformité audio** (badge M9a) : une case par sous-famille ; DVB décochée par défaut | `SettingsDialog.tsx` |
+| `Accueil.dc.html` | Formats audio (`.aac .ac3 .ec3 .mp2 .mp3`), « Audio brut » et « radio sans vidéo », analyse Audio, deux fichiers récents audio ; tient en 1366 × 768 | `Home.tsx` |
+| `Led.dc.html` | État `none` : rien d'affiché (piste audio non jugée) | `Led.tsx` |
+
+`Etats.dc.html` n'est pas modifié : les états M9 sont dans `EtatsM9.dc.html` (page 8), pour ne pas alourdir l'export de la page 1.
+
+### Décisions (porteur, 2026-12-30)
+
+- **Navigation — décidé : la sélection dans l'arbre pilote la fenêtre** (onglets, panneau Données, bande du bas, filtre du rapport). Appliqué d'abord aux sources M9 ; les pages 1 à 7 suivront. Voir la section « Navigation par la sélection dans l'arbre » ci-dessous et la planche `NavMatrice` (page 10).
+- **Q1 — décidé** : sur une piste audio, l'onglet par défaut est **Forme d'onde** (M9b) ; en attendant M9b il montre la place réservée et la liste des trames. L'aperçu des pistes est l'onglet **Pistes** du programme (et de la racine d'un fichier brut ou d'un HLS audio).
+- **Q2 — décidé** : la piste se choisit **par l'arbre** ; plus de sélecteur au-dessus de la bande (`FrameStrip selector="tree"` par défaut).
+- **Q3 — décidé** : la fiche est dans l'onglet **Syntaxe**, dont le contenu dépend de la sélection (fiche audio + trame, fiche vidéo + access unit, syntaxe de table).
+- **Q4 — sans objet** : un bouquet a un niveau programme (chaque programme est une station) ; changer de station = choisir une piste d'un autre programme dans l'arbre. Raccourci Ctrl+Page↑ / Page↓ : même piste du programme voisin.
+
+### Navigation par la sélection dans l'arbre (2026-12-30)
+
+| Niveau sélectionné | Onglets (le 1er par défaut) | Panneau Données | Bande du bas | Rapport |
+|---|---|---|---|---|
+| Racine (fichier TS, master HLS, MPD, MP4, fichier brut) | Transport, Débits ; Manifeste / Variantes (HLS, DASH) ; Boîtes (MP4) ; Pistes (fichier brut, HLS audio) | fichier | barre de position seule | complet |
+| Programme · variante · Representation | Pistes, Débits du programme ; Segments (HLS, DASH) ; plus tard synchro A/V | PMT, service, PCR, pistes | piste de référence (vidéo, sinon 1re audio) | filtré sur le programme |
+| Piste vidéo | Vidéo, Syntaxe, Débits (de la piste), Timing | image courante | vignettes | filtré sur la piste |
+| Piste audio | Forme d'onde, Syntaxe, Débits (de la piste), Loudness | trame courante | bande de trames | filtré sur la piste |
+| Table (PAT, PMT, SDT…) | Syntaxe de la table | table | barre de position seule | filtré sur le PID |
+| Piste non découpée · rendu non ouvert | Piste (la raison), Débits du PID | PID, descripteur, débit | barre de position seule | filtré sur le PID |
+
+- **Main** : prop `node` (id du nœud de l'arbre ; défaut : la piste par défaut de la source). Table `NAV` : nœud → [niveau, libellé, parent, clé de filtre]. `LVTABS` / `ROOTTABS` : onglets par niveau. Un clic dans l'arbre (`StructureTree on-select`) ou dans le fil d'Ariane change le nœud. Les props `aq1`–`aq4`, `aview` et `atrack` de la première passe M9 sont retirées.
+- **Fil d'Ariane** dans la barre d'onglets, à la place de « Flux sélectionné » : chaque segment est un bouton qui remonte au niveau.
+- **Onglet conservé** d'une piste à une autre du même type ; au changement de niveau, premier onglet du niveau.
+- **Report** : props `scope` et `scopeLabel` ; bandeau « Filtré sur … · Tout afficher » (sélectionne la racine) et compteur des messages hors sélection, avec la LED du plus grave. Chaque message porte `sc` (PID et programme). Un message de transport sur le PID reste dans le filtre ; un message sans `sc` (niveau fichier) n'apparaît qu'à la racine. La barre d'état reste globale.
+- **DataPanel** : prop `info` ({tab, rows}) pour les niveaux racine, programme, table et piste non découpée.
+- **FrameStrip** : prop `mode` — `strip` (piste audio), `ref` (piste de référence d'un programme, avec la mention), `bar` (barre de position seule, 44 px).
+- **AudioView** : prop `bare` (sans sous-onglets : les onglets sont ceux de `Main`) ; `view` : `wave` (place M9b + liste des trames), `tracks`, `loud`.
+- **Débits sur une piste** (porteur, 2026-12-30) : l'onglet Débits reste sur une piste et montre le débit de la piste seule — `BitrateView track={pid, name, nominal, vbr, ymax, unit, share, marks, axis, nominalLabel, cursor}` : une série, débit annoncé (ou moyen pour la vidéo, ou calculé des tailles de trame pour un fichier brut) en tireté, pertes en trait `--err` (le débit y chute), tableau min / moyen / max et part du multiplex. Les pistes data embarquées dans la vidéo (sous-titres CEA-608/708, AFD…) : à décider en M10.
+- **Portée** : ce modèle est la règle pour **toutes** les sources (TS vidéo, HLS, DASH, MP4, fragment), pas seulement l'audio. Dans les maquettes, seules les sources M9 (`radio`, `ac3`, `tv`, `hlsaudio`) le montrent ; les pages 1 à 7 gardent l'ancienne barre d'onglets en attendant leur reprise : en cas d'écart, la table ci-dessus prévaut. La syntaxe d'une table PAT / PMT est à dessiner avec cette reprise.
+
+### Comportements
+
+- **Repère courant** : une image ou une trame audio, donné par la piste sélectionnée dans l'arbre (image pour une piste vidéo, trame pour une piste audio). Sur un programme ou la racine, le repère reste celui de la dernière piste examinée. Passer d'une piste à l'autre garde l'instant au plus près.
+- **Rang** : une trame abîmée garde son rang ; des trames perdues ne sont pas numérotées, la perte se montre entre deux trames (bande, liste, rapport).
+- **Temps** : PTS quand il existe ; trame sans PTS propre placée par sa durée (« déduit », infobulle) ; fichier brut : « calculé ». Une discontinuité ouvre une nouvelle base de temps (repère neutre).
+- **Clavier** : ← → trame par trame, Ctrl+← → défaut précédent / suivant, Début / Fin, Ctrl+G (rang, temps ou « s12 » pour un segment), Ctrl+Page↑ / Page↓ station (Q4 · A).
+- **Indexation** : la liste des trames est lue par fenêtres ; la partie non indexée est hachurée, la navigation reste possible dans la partie lue.
+- **Pistes non découpées** (AC-4, DTS, LPCM, Opus, chiffrées) : listées, grisées, avec la raison ; un TS qui n'a qu'elles s'ouvre pour Transport et Débits.
+- **Fichier refusé** : plusieurs en-têtes consécutifs valides et cohérents sont exigés ; sinon le fichier n'est pas ouvert et la raison est donnée.
+- **Places réservées (passe 2)** : sous-vues Forme d'onde · synchro (M9b) et Loudness (M9c) de l'onglet Audio ; boutons Écouter et Extrait (M9d) de la bande de trames, inactifs avec leur badge.
+
+### Tokens ajoutés (`tokens.css`)
+
+`--audio-frame`, `--audio-gap-hatch`, `--time-computed`, `--track-uncut-hatch` dans les deux thèmes ; classes `.audio-frame`, `.audio-frame--damaged`, `.audio-gap`, `.audio-time--computed`, `.audio-break`. Contraste : `--audio-frame` 4,6:1 (sombre) et 3,9:1 (clair) sur `--bg-1` (≥ 3:1 pour une forme) ; `--time-computed` 7,5:1 et 7,0:1 sur `--bg-2`. La trame courante reprend `--accent` ; une trame abîmée et une perte reprennent `--err`, doublés d'une forme (LED, « ? » hachuré).

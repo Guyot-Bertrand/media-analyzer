@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Navigation — la sélection de l’arbre pilote la fenêtre</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 22px; overflow: hidden; background: #0B0E13; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 13px; line-height: 19px">
+  <div style="display: flex; align-items: baseline; gap: 14px"><h2 style="margin: 0; font-size: 22px; line-height: 28px; font-weight: 600">Navigation : la sélection dans l’arbre pilote la fenêtre</h2><span style="color: #8792A2">Décidé le 2026-12-30 · appliqué d’abord aux pages M9, puis aux pages 1 à 7</span></div>
+  <table style="border-collapse: collapse; border: 1px solid #262D39; background: #12161D">
+    <thead><tr style="background: #181D26; color: #8792A2; font-size: 11.5px; text-align: left">
+      <th scope="col" style="padding: 8px 12px; font-weight: 600">Niveau sélectionné</th><th scope="col" style="padding: 8px 12px; font-weight: 600">Exemples de nœuds</th><th scope="col" style="padding: 8px 12px; font-weight: 600">Onglets (le premier est ouvert par défaut)</th><th scope="col" style="padding: 8px 12px; font-weight: 600">Panneau Données</th><th scope="col" style="padding: 8px 12px; font-weight: 600">Bande du bas</th><th scope="col" style="padding: 8px 12px; font-weight: 600">Rapport</th>
+    </tr></thead>
+    <tbody>
+      <tr style="border-top: 1px solid #262D39">
+        <th scope="row" style="padding: 10px 12px; text-align: left; vertical-align: top; font-weight: 600; white-space: nowrap">Racine</th>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">fichier TS · master HLS · MPD · fichier MP4 · fichier brut</td>
+        <td style="padding: 10px 12px; vertical-align: top">Transport · Débits (tous les PID) · Manifeste / Variantes (HLS, DASH) · Boîtes (MP4) · Pistes (fichier brut, HLS audio)</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">fichier : format, taille, durée, programmes, débit total</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">barre de position seule</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">complet</td>
+      </tr>
+      <tr style="border-top: 1px solid #262D39">
+        <th scope="row" style="padding: 10px 12px; text-align: left; vertical-align: top; font-weight: 600; white-space: nowrap">Programme · variante</th>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">programme TS (station, chaîne) · variante HLS · Representation DASH</td>
+        <td style="padding: 10px 12px; vertical-align: top">Pistes (débit et pertes de toutes ses pistes) · Débits du programme · Segments (HLS, DASH) · plus tard synchro A/V</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">PMT, service, PCR, pistes</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">piste de référence : la vidéo, sinon la 1re audio</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">filtré sur le programme</td>
+      </tr>
+      <tr style="border-top: 1px solid #262D39">
+        <th scope="row" style="padding: 10px 12px; text-align: left; vertical-align: top; font-weight: 600; white-space: nowrap">Piste vidéo</th>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">PID vidéo · track vidéo</td>
+        <td style="padding: 10px 12px; vertical-align: top">Vidéo · Syntaxe (fiche vidéo + vue brute) · Débits (de la piste seule) · Timing</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">image courante</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">vignettes</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">filtré sur la piste</td>
+      </tr>
+      <tr style="border-top: 1px solid #262D39">
+        <th scope="row" style="padding: 10px 12px; text-align: left; vertical-align: top; font-weight: 600; white-space: nowrap">Piste audio</th>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">PID audio · rendu audio · track audio</td>
+        <td style="padding: 10px 12px; vertical-align: top">Forme d’onde (par défaut ; liste des trames en attendant M9b) · Syntaxe (fiche audio + vue brute) · Débits (de la piste seule) · Loudness (M9c)</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">trame courante</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">bande de trames</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">filtré sur la piste</td>
+      </tr>
+      <tr style="border-top: 1px solid #262D39">
+        <th scope="row" style="padding: 10px 12px; text-align: left; vertical-align: top; font-weight: 600; white-space: nowrap">Table</th>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">PAT · PMT · SDT · CAT …</td>
+        <td style="padding: 10px 12px; vertical-align: top">Syntaxe de la table</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">table : PID, version, sections</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">barre de position seule</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">filtré PSI/SI du PID</td>
+      </tr>
+      <tr style="border-top: 1px solid #262D39">
+        <th scope="row" style="padding: 10px 12px; text-align: left; vertical-align: top; font-weight: 600; white-space: nowrap">Piste non découpée</th>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">AC-4 · DTS · LPCM · chiffrée · rendu non ouvert</td>
+        <td style="padding: 10px 12px; vertical-align: top">Piste (la raison) · Débits du PID</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">PID, descripteur, débit mesuré</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">barre de position seule</td>
+        <td style="padding: 10px 12px; vertical-align: top; color: #AEB7C4">filtré sur le PID</td>
+      </tr>
+    </tbody>
+  </table>
+  <div style="display: flex; gap: 28px">
+    <ul style="flex: 1.4; margin: 0; padding-left: 18px; color: #AEB7C4"><li style="margin: 0 0 8px"><b>La sélection dans l’arbre fixe le contexte</b> : onglets, panneau Données, bande du bas, filtre du rapport. Plus de sélecteur de piste ailleurs (Q2).</li><li style="margin: 0 0 8px"><b>Repère courant</b> : la piste sélectionnée le donne (image ou trame). Sur un programme ou la racine, il reste celui de la dernière piste examinée.</li><li style="margin: 0 0 8px"><b>Onglet conservé</b> : d’une piste à une autre du même type, on garde l’onglet ouvert ; en changeant de niveau, on prend le premier onglet du niveau.</li><li style="margin: 0 0 8px"><b>Fil d’Ariane</b> dans la barre d’onglets, à la place de « Flux sélectionné » : chaque segment est cliquable et remonte d’un niveau.</li><li style="margin: 0 0 8px"><b>Rapport filtré, rien de caché</b> : bandeau « Filtré sur … · Tout afficher » et compteur des messages hors sélection ; les messages Transport du PID restent dans le filtre ; la barre d’état reste globale.</li><li style="margin: 0 0 8px"><b>Débits</b> sur tous les niveaux : par PID sur la racine et un programme, la piste seule sur une piste (débit annoncé en tireté, pertes en rouge). Pistes data embarquées dans la vidéo : à décider en M10.</li><li style="margin: 0 0 8px"><b>Changer de station</b> = choisir une piste d’un autre programme dans l’arbre (Q4) ; raccourci Ctrl+Page↑ / Page↓ : même piste du programme voisin.</li></ul>
+    <div aria-label="Schéma de la fenêtre" style="flex: 1; display: grid; grid-template-columns: 26% 1fr 22%; grid-template-rows: 26px 1fr 34px 46px 20px; gap: 3px; height: 300px; font-size: 11px; color: #0B0E13">
+      <div style="grid-column: 1 / 4; background: #222937; color: #AEB7C4; display: flex; align-items: center; padding: 0 8px; border-radius: 3px">Barre de titre</div>
+      <div style="background: #A994FF; display: flex; align-items: center; justify-content: center; text-align: center; border-radius: 3px; font-weight: 600; padding: 6px">Arbre<br>sélection = contexte</div>
+      <div style="background: #2B2550; color: #E6EAF0; display: flex; flex-direction: column; justify-content: center; align-items: center; border: 1px solid #A994FF; border-radius: 3px; text-align: center; padding: 6px">fil d’Ariane + onglets du niveau<br>contenu de l’onglet</div>
+      <div style="background: #2B2550; color: #E6EAF0; display: flex; align-items: center; justify-content: center; border: 1px solid #A994FF; border-radius: 3px; text-align: center">Données<br>du niveau</div>
+      <div style="grid-column: 1 / 4; background: #2B2550; color: #E6EAF0; display: flex; align-items: center; justify-content: center; border: 1px solid #A994FF; border-radius: 3px">bande du bas : vignettes, trames ou barre de position</div>
+      <div style="grid-column: 1 / 4; background: #2B2550; color: #E6EAF0; display: flex; align-items: center; justify-content: center; border: 1px solid #A994FF; border-radius: 3px">rapport filtré sur la sélection · « Tout afficher »</div>
+      <div style="grid-column: 1 / 4; background: #222937; color: #AEB7C4; display: flex; align-items: center; padding: 0 8px; border-radius: 3px">barre d’état : globale</div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1920,"height":1080}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

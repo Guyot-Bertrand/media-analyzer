@@ -24,7 +24,7 @@ body{margin:0}
     </sc-if>
     <label style="display: flex; align-items: center; gap: 6px; height: 26px; width: 260px; box-sizing: border-box; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx3}}">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
-      <input type="search" value="pic_order" aria-label="{{s.search}}" title="{{s.searchTip}}" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
+      <input type="search" value="{{searchVal}}" aria-label="{{s.search}}" title="{{s.searchTip}}" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
       <span style="font-size: 11px; white-space: nowrap">1 / 3</span>
     </label>
     <sc-for list="{{tools}}" as="b" hint-placeholder-count="4">
@@ -39,7 +39,7 @@ body{margin:0}
   <div style="flex: 1; min-height: 0; display: flex; gap: 1px; background: {{t.line}}">
     <sc-if value="{{readable}}" hint-placeholder-val="{{ false }}">
       <section aria-label="{{s.readable}}" style="flex: {{ficheFlex}}; min-width: 0; position: relative; background: {{t.bg1}}">
-        <dc-import name="FicheView" lang="{{lang}}" theme="{{theme}}" ex="hevc" narrow="{{ficheNarrow}}" compact="{{ficheCompact}}" hint-size="100%,100%"></dc-import>
+        <dc-import name="FicheView" lang="{{lang}}" theme="{{theme}}" ex="{{ficheEx}}" narrow="{{ficheNarrow}}" compact="{{ficheCompact}}" hint-size="100%,100%"></dc-import>
       </section>
     </sc-if>
     <sc-for list="{{panes}}" as="p" hint-placeholder-count="2">
@@ -87,7 +87,7 @@ body{margin:0}
     <section aria-label="{{s.hex}}" style="height: {{hexH}}px; flex: none; display: flex; flex-direction: column; border-top: 1px solid {{t.line}}; background: {{t.bg2}}">
       <div style="height: 24px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
         <span style="font-weight: 600; color: {{t.tx2}}">{{s.hex}}</span>
-        <span>{{s.hexSel}}</span>
+        <span>{{hexSel}}</span>
       </div>
       <div style="flex: 1; min-height: 0; overflow: hidden; padding: 4px 12px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; line-height: 18px; font-variant-numeric: tabular-nums">
         <sc-for list="{{hexRows}}" as="h" hint-placeholder-count="3">
@@ -106,7 +106,7 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"sheet":{"editor":"boolean","default":false},"raw":{"editor":"boolean","default":true},"hexpanel":{"editor":"boolean","default":true},"$preview":{"width":1330,"height":616}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"sheet":{"editor":"boolean","default":false},"raw":{"editor":"boolean","default":true},"hexpanel":{"editor":"boolean","default":true},"audio":{"editor":"enum","options":["none","ac3tv","ac3raw","mp2radio","aachls"],"default":"none"},"$preview":{"width":1330,"height":616}}'>
 const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',accHl:'rgba(169,148,255,0.38)',field:'#0E1218',ok:'#3FB950',warn:'#F0883E',err:'#FF6B61',warnBg:'rgba(240,136,62,0.12)',errBg:'rgba(255,107,97,0.12)'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',accHl:'rgba(100,64,216,0.24)',field:'#FFFFFF',ok:'#1A7F37',warn:'#B54708',err:'#C4232D',warnBg:'rgba(181,71,8,0.09)',errBg:'rgba(196,35,45,0.08)'}};
 const L={
   fr:{toolbar:'Outils de la vue Syntaxe',base:'Base',baseTip:'Colonne Valeur de l’arbre de syntaxe : décimal ou hexadécimal (Ctrl+H). Les champs codés sur plusieurs bits (level_idc 153 = 0x99, flags, identifiants) se lisent mieux en hexadécimal',dec:'Déc.',hexB:'Hex.',search:'Rechercher un élément',searchTip:'Rechercher un élément de syntaxe dans les deux arbres (Ctrl+F, F3 : suivant)',
@@ -203,6 +203,36 @@ const RIGHT=[
   [0,'CRA_NUT (21) · slice 3','','','862 104','2 510 048','','','c']
 ];
 const HEX=[[0x80,'6B 1C 80 00 00 00 01 4E 01 90 04 03 E8 01 90 80'],[0x90,'00 00 00 01 2A 01 AF 13 89 5C 7B 52 E0 9D 3F 0A'],[0xA0,'61 C2 88 F4 17 5B E0 23 9C 46 D1 0B 7A 58 E2 91']];
+
+/* M9a — syntaxe d'une trame audio : [profondeur, élément, valeur, valeur hex, longueur (bits), offset (bits), interprétation, état, type] */
+const AUD={
+  ac3tv:{lt:['Signalisation de la piste','Track signalling'],ls:['PMT · ES_info du PID 0x0101','PMT · ES_info of PID 0x0101'],rt:['Trame courante','Current frame'],rs:['trame 22 626 · 1 792 o · 00:12:04.000 · suit une perte','frame 22,626 · 1,792 B · 00:12:04.000 · follows a loss'],
+    left:[[0,'ES_info · PID 0x0101','','',112,0,'','','n'],[1,'stream_type','6','0x06',8,0,'PES privé (DVB)'],[1,'ISO_639_language_descriptor','fra','',48,8,'langue fra · audio_type 0'],[1,'AC-3_descriptor (0x6A)','','',56,56,'','','n'],[2,'component_type','0x47','0x47',8,72,'5.1 · programme principal complet'],[2,'bsid','8','0x08',8,80,'AC-3'],[2,'bit_rate_code','14','0x0E',8,88,'384 kb/s ↔ flux 448 kb/s','warn'],[2,'num_channels','5','0x05',8,96,'5.1 ↔ flux 5.1','ok']],
+    right:[[0,'syncinfo','','',40,0,'','','n'],[1,'syncword','0x0B77','0x0B77',16,0,'mot de synchronisation'],[1,'crc1','0x5D21','0x5D21',16,16,'CRC des 5/8 de la trame · vérifié','ok'],[1,'fscod','0','0x0',2,32,'48 kHz'],[1,'frmsizecod','28','0x1C',6,34,'448 kb/s · 896 mots (1 792 o)'],
+      [0,'bsi','','',29,40,'','','n'],[1,'bsid','8','0x8',5,40,'AC-3 normalisé'],[1,'bsmod','0','0x0',3,45,'programme principal complet'],[1,'acmod','7','0x7',3,48,'3/2 : L, C, R, Ls, Rs'],[1,'cmixlev','0','0x0',2,51,'centre −3 dB'],[1,'surmixlev','0','0x0',2,53,'surround −3 dB'],[1,'lfeon','1','0x1',1,55,'LFE présent'],[1,'dialnorm','24','0x18',5,56,'−24 dB'],[1,'compre','0','0x0',1,61,'compression non déclarée'],[1,'langcode','0','0x0',1,62,'pas de langue dans le flux'],[1,'audprodie','0','0x0',1,63,'pas d’info de production'],[1,'copyrightb · origbs','1 · 1','',2,64,'protégé · original'],
+      [0,'audblk[0 … 5]','','',14232,69,'6 blocs de 256 échantillons · non décodés','','c'],[0,'auxdata','','',18,14301,'aucune donnée auxiliaire','','c'],[0,'errorcheck','','',17,14319,'','','n'],[1,'encinfo','0','0x0',1,14319,'—'],[1,'crc2','0x8E40','0x8E40',16,14320,'CRC de la trame entière · vérifié','ok']],
+    hex:[[0x3A1B0E00,'0B 77 5D 21 1C 40 F2 18 18 C0 00 3B 7E 91 C2 4D'],[0x3A1B0E10,'A8 0F 33 61 9E 02 C7 5B 10 E4 7A 2D 96 03 B1 48']],hl:[0,1],sel:'R:dialnorm',hexSel:['dialnorm · bits 56 à 60 · octet 0x07','dialnorm · bits 56 to 60 · byte 0x07'],hi:[7]},
+  ac3raw:{lt:['Signalisation de la piste','Track signalling'],ls:['fichier brut : pas de conteneur','raw file: no container'],rt:['Trame courante','Current frame'],rs:['trame 2 001 · 768 o · octet 0x177000 · 00:01:04.000 calculé','frame 2,001 · 768 B · byte 0x177000 · 00:01:04.000 computed'],
+    left:[[0,'Aucun conteneur','','',0,0,'fichier AC-3 brut : rien à comparer','','c']],
+    right:[[0,'syncinfo','','',40,0,'','','n'],[1,'syncword','0x0B77','0x0B77',16,0,'mot de synchronisation'],[1,'crc1','0x4A1C','0x4A1C',16,16,'CRC1 erroné : calculé 0x93E0','err'],[1,'fscod','0','0x0',2,32,'48 kHz'],[1,'frmsizecod','20','0x14',6,34,'192 kb/s · 384 mots (768 o)'],
+      [0,'bsi','','',27,40,'','','n'],[1,'bsid','8','0x8',5,40,'AC-3 normalisé'],[1,'bsmod','0','0x0',3,45,'programme principal complet'],[1,'acmod','2','0x2',3,48,'2/0 : L, R'],[1,'dsurmod','0','0x0',2,51,'non indiqué'],[1,'lfeon','0','0x0',1,53,'pas de LFE'],[1,'dialnorm','31','0x1F',5,54,'−31 dB : valeur par défaut d’encodeur','warn'],[1,'compre','0','0x0',1,59,'compression non déclarée'],
+      [0,'audblk[0 … 5]','','',6080,67,'6 blocs · contenu abîmé (CRC1)','err','c'],[0,'errorcheck','','',17,6127,'','','n'],[1,'crc2','0xC310','0xC310',16,6128,'CRC de la trame entière · faux','err']],
+    hex:[[0x177000,'0B 77 4A 1C 14 40 43 FC 00 7A 19 C2 88 0E 51 B3'],[0x177010,'2D F0 47 91 0C 6E A8 33 B7 05 E2 9A 14 7D 38 C6']],hl:[2,3],sel:'R:crc1',hexSel:['crc1 · bits 16 à 31 · octets 0x02–0x03','crc1 · bits 16 to 31 · bytes 0x02–0x03'],hi:[2,3]},
+  mp2radio:{lt:['Signalisation de la piste','Track signalling'],ls:['PMT de Radio Démo 1 · ES_info du PID 0x0101','Radio Démo 1 PMT · ES_info of PID 0x0101'],rt:['Trame courante','Current frame'],rs:['trame 4 016 · 576 o · 00:01:36.360 · suit une perte','frame 4,016 · 576 B · 00:01:36.360 · follows a loss'],
+    left:[[0,'ES_info · PID 0x0101','','',56,0,'','','n'],[1,'stream_type','3','0x03',8,0,'MPEG-1 Audio'],[1,'ISO_639_language_descriptor','fra','',48,8,'langue fra · audio_type 0 (non défini)']],
+    right:[[0,'header','','',32,0,'','','n'],[1,'syncword','0xFFF','0xFFF',12,0,'mot de synchronisation'],[1,'ID','1','0x1',1,12,'MPEG-1'],[1,'layer','2','0x2',2,13,'couche II'],[1,'protection_bit','0','0x0',1,15,'CRC présent'],[1,'bitrate_index','10','0xA',4,16,'192 kb/s'],[1,'sampling_frequency','1','0x1',2,20,'48 kHz'],[1,'padding_bit','0','0x0',1,22,'pas de remplissage'],[1,'private_bit','0','0x0',1,23,'—'],[1,'mode','0','0x0',2,24,'stéréo'],[1,'mode_extension','0','0x0',2,26,'sans objet (mode stéréo)'],[1,'copyright · original','0 · 1','',2,28,'original'],[1,'emphasis','0','0x0',2,30,'aucune'],
+      [0,'error_check','','',16,32,'','','n'],[1,'crc_check','0x6E2B','0x6E2B',16,32,'CRC vérifié','ok'],[0,'audio_data','','',4560,48,'allocation, facteurs d’échelle, échantillons · non décodés','','c'],[0,'ancillary_data','','',0,4608,'aucune donnée auxiliaire (pas de RDS)','','c']],
+    hex:[[0x0,'FF FD A4 04 6E 2B 55 55 44 43 33 33 22 22 11 11'],[0x10,'B6 DB 6D B6 49 24 92 4D B6 DB 6D B6 49 24 92 49']],hl:[0,1,2,3],sel:'R:bitrate_index',hexSel:['bitrate_index · bits 16 à 19 · octet 0x02','bitrate_index · bits 16 to 19 · byte 0x02'],hi:[2]},
+  aachls:{lt:['Signalisation de la piste','Track signalling'],ls:['EXT-X-MEDIA du rendu audio_fra','EXT-X-MEDIA of rendition audio_fra'],rt:['Trame courante','Current frame'],rs:['trame 3 102 · 381 o · seg_0011.aac · 00:01:06.155','frame 3,102 · 381 B · seg_0011.aac · 00:01:06.155'],
+    left:[[0,'EXT-X-MEDIA','','',0,0,'','','n'],[1,'TYPE','AUDIO','',0,0,'rendu audio'],[1,'GROUP-ID','aud','',0,0,'groupe des variantes'],[1,'LANGUAGE','fr','',0,0,'français'],[1,'CHANNELS','2','',0,0,'↔ flux 2.0','ok'],[1,'CODECS (variante)','mp4a.40.2','',0,0,'AAC-LC ↔ flux AAC-LC','ok']],
+    right:[[0,'adts_fixed_header','','',28,0,'','','n'],[1,'syncword','0xFFF','0xFFF',12,0,'mot de synchronisation'],[1,'ID','0','0x0',1,12,'MPEG-4'],[1,'layer','0','0x0',2,13,'—'],[1,'protection_absent','1','0x1',1,15,'pas de CRC'],[1,'profile_ObjectType','1','0x1',2,16,'AAC LC'],[1,'sampling_frequency_index','3','0x3',4,18,'48 kHz'],[1,'channel_configuration','2','0x2',3,23,'stéréo'],
+      [0,'adts_variable_header','','',28,28,'','','n'],[1,'aac_frame_length','381','0x17D',13,30,'381 o (en-tête 7 o)'],[1,'adts_buffer_fullness','2047','0x7FF',11,43,'débit variable'],[1,'number_of_raw_data_blocks_in_frame','0','0x0',2,54,'1 bloc'],[0,'raw_data_block','','',2992,56,'éléments CPE · non décodés','','c']],
+    hex:[[0x1B2C0,'FF F1 4C 80 2F BF FC 21 1A 4C 3F 7E 03 D4 99 E1'],[0x1B2D0,'60 8A 5F 21 C9 0E 33 B6 72 08 DD 41 9C 25 E8 17']],hl:[0,1,2,3,4,5,6],sel:'R:aac_frame_length',hexSel:['aac_frame_length · bits 30 à 42 · octets 0x03–0x05','aac_frame_length · bits 30 to 42 · bytes 0x03–0x05'],hi:[3,4,5]}
+};
+const ATR={'mot de synchronisation':'sync word','CRC des 5/8 de la trame · vérifié':'CRC of the first 5/8 of the frame · checked','448 kb/s · 896 mots (1 792 o)':'448 kb/s · 896 words (1,792 B)','AC-3 normalisé':'standard AC-3','programme principal complet':'complete main','3/2 : L, C, R, Ls, Rs':'3/2: L, C, R, Ls, Rs','centre −3 dB':'centre −3 dB','surround −3 dB':'surround −3 dB','LFE présent':'LFE present','compression non déclarée':'compression not declared','pas de langue dans le flux':'no language in the stream','pas d’info de production':'no production info','protégé · original':'protected · original','6 blocs de 256 échantillons · non décodés':'6 blocks of 256 samples · not decoded','aucune donnée auxiliaire':'no auxiliary data','CRC de la trame entière · vérifié':'CRC of the whole frame · checked',
+  'PES privé (DVB)':'private PES (DVB)','langue fra · audio_type 0':'language fra · audio_type 0','5.1 · programme principal complet':'5.1 · complete main','384 kb/s ↔ flux 448 kb/s':'384 kb/s ↔ stream 448 kb/s','5.1 ↔ flux 5.1':'5.1 ↔ stream 5.1','fichier AC-3 brut : rien à comparer':'raw AC-3 file: nothing to compare','Aucun conteneur':'No container','CRC1 erroné : calculé 0x93E0':'CRC1 mismatch: computed 0x93E0','192 kb/s · 384 mots (768 o)':'192 kb/s · 384 words (768 B)','2/0 : L, R':'2/0: L, R','non indiqué':'not indicated','pas de LFE':'no LFE','−31 dB : valeur par défaut d’encodeur':'−31 dB: encoder default value','6 blocs · contenu abîmé (CRC1)':'6 blocks · damaged payload (CRC1)','CRC de la trame entière · faux':'CRC of the whole frame · wrong',
+  'MPEG-1 Audio':'MPEG-1 Audio','langue fra · audio_type 0 (non défini)':'language fra · audio_type 0 (undefined)','couche II':'Layer II','CRC présent':'CRC present','pas de remplissage':'no padding','stéréo':'stereo','sans objet (mode stéréo)':'not applicable (stereo mode)','original':'original','aucune':'none','CRC vérifié':'CRC checked','allocation, facteurs d’échelle, échantillons · non décodés':'allocation, scale factors, samples · not decoded','aucune donnée auxiliaire (pas de RDS)':'no ancillary data (no RDS)',
+  'rendu audio':'audio rendition','groupe des variantes':'variant group','français':'French','↔ flux 2.0':'↔ stream 2.0','AAC-LC ↔ flux AAC-LC':'AAC-LC ↔ stream AAC-LC','pas de CRC':'no CRC','381 o (en-tête 7 o)':'381 B (7-byte header)','débit variable':'variable bitrate','1 bloc':'1 block','éléments CPE · non décodés':'CPE elements · not decoded'};
 const nf=(n,l)=>typeof n==='number'?String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':' '):n;
 class Component extends DCLogic {
   renderVals() {
@@ -212,8 +242,11 @@ class Component extends DCLogic {
     const s = L[lang] || L.fr;
     const hex = this.state.hex ?? false;
     const showHex = this.state.showHex ?? (this.props.hexpanel ?? true);
-    const sel = this.state.sel ?? 'R:slice_pic_order_cnt_lsb';
-    const tr = (x) => lang === 'en' && TR[x] ? TR[x] : x;
+    const audK = this.props.audio ?? 'none';
+    const A = AUD[audK] || null;
+    const en = lang === 'en';
+    const sel = this.state.sel ?? (A ? A.sel : 'R:slice_pic_order_cnt_lsb');
+    const tr = (x) => lang === 'en' && (TR[x] || ATR[x]) ? (TR[x] || ATR[x]) : x;
     const mk = (side) => (r) => {
       const [d, el, v, vh, len, off, interp, st, kind] = r;
       const id = side + ':' + el;
@@ -242,18 +275,20 @@ class Component extends DCLogic {
         Object.assign({label: s.expand, tip: s.expandTip, icon: 'M7 9l5-5 5 5M7 15l5 5 5-5', on: false, click: null}, pressed(false)),
         Object.assign({label: s.collapse, tip: s.collapseTip, icon: 'M7 4l5 5 5-5M7 20l5-5 5 5', on: false, click: null}, pressed(false)),
         Object.assign({label: s.hexBtn, tip: s.hexBtnTip, icon: 'M4 5h16v14H4zM8 9h2M8 12h2M8 15h2M13 9h3M13 12h3M13 15h3', on: showHex, click: () => this.setState({showHex: !showHex})}, pressed(showHex)),
-        ...(readable ? [Object.assign({label: s.rawBtn, tip: s.rawBtnTip, icon: 'M4 5h16v14H4zM13 5v14M16 9h2M16 12h2M16 15h2', on: showRaw, click: () => this.setState({showRaw: !showRaw})}, pressed(showRaw))] : []),
+        ...(readable ? [Object.assign({label: s.rawBtn, tip: A ? (en ? 'Show or hide, on the right, the syntax tree of the current audio frame · Ctrl+B' : 'Afficher ou masquer, à droite, l’arbre de syntaxe de la trame audio courante · Ctrl+B') : s.rawBtnTip, icon: 'M4 5h16v14H4zM13 5v14M16 9h2M16 12h2M16 15h2', on: showRaw, click: () => this.setState({showRaw: !showRaw})}, pressed(showRaw))] : []),
         Object.assign({label: s.next, tip: s.nextTip, icon: 'M10 6l6 6-6 6M5 6v8M5 18v0.5', on: false, click: null}, pressed(false))
       ],
       lang, readable, baseTop: !readable, legendTxt: readable ? '' : s.legend,
       ficheFlex: showRaw ? '1.25 1 0' : '1 1 0', ficheNarrow: readable && showRaw && compact, ficheCompact: readable && (showRaw || compact),
-      panes: readable ? (showRaw ? [{title: s.right, sub: s.rightSub, flex: '1 1 0', hasBase: true, rows: RIGHT.map(mk('R'))}] : [])
-        : [{title: s.left, sub: s.leftSub, flex: '1 1 0', hasBase: false, rows: LEFT.map(mk('L'))}, {title: s.right, sub: s.rightSub, flex: '1 1 0', hasBase: false, rows: RIGHT.map(mk('R'))}],
-      hexRows: HEX.map(([o, line]) => {
+      panes: (() => { const lt = A ? A.lt[en ? 1 : 0] : s.left, ls = A ? A.ls[en ? 1 : 0] : s.leftSub, rt = A ? A.rt[en ? 1 : 0] : s.right, rs = A ? A.rs[en ? 1 : 0] : s.rightSub, LR = A ? A.left : LEFT, RR = A ? A.right : RIGHT;
+        return readable ? (showRaw ? [{title: rt, sub: rs, flex: '1 1 0', hasBase: true, rows: RR.map(mk('R'))}] : [])
+        : [{title: lt, sub: ls, flex: '1 1 0', hasBase: false, rows: LR.map(mk('L'))}, {title: rt, sub: rs, flex: '1 1 0', hasBase: false, rows: RR.map(mk('R'))}]; })(),
+      ficheEx: A ? audK : 'hevc', searchVal: A ? A.sel.slice(2) : 'pic_order', hexSel: A ? A.hexSel[en ? 1 : 0] : s.hexSel,
+      hexRows: (A ? A.hex : HEX).map(([o, line], li) => {
         const bytes = line.split(' ').map((v, i) => {
           const addr = o + i;
-          const hl = addr === 0x96 || addr === 0x97;
-          const nal = addr >= 0x94 && addr <= 0x95;
+          const hl = A ? (li === 0 && A.hi.indexOf(i) >= 0) : (addr === 0x96 || addr === 0x97);
+          const nal = A ? (li === 0 && A.hl.indexOf(i) >= 0) : (addr >= 0x94 && addr <= 0x95);
           return {v, gap: i === 7 ? 10 : 2, bg: hl ? t.accHl : (nal ? t.bg3 : 'transparent'), color: hl ? t.tx : t.tx2};
         });
         const ascii = line.split(' ').map(h => { const c = parseInt(h, 16); return c >= 32 && c < 127 ? String.fromCharCode(c) : '·'; }).join('');

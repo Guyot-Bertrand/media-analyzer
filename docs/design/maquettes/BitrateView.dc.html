@@ -15,7 +15,7 @@ body{margin:0}
 </helmet>
 <div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
   <div role="toolbar" aria-label="{{s.toolbar}}" style="min-height: 36px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 4px 10px; border-bottom: 1px solid {{t.line}}">
-    <div role="radiogroup" aria-label="{{s.mode}}" style="display: flex; padding: 2px; gap: 2px; border: 1px solid {{t.line}}; border-radius: 6px">
+    <div role="radiogroup" aria-label="{{s.mode}}" style="display: {{modesD}}; padding: 2px; gap: 2px; border: 1px solid {{t.line}}; border-radius: 6px">
       <sc-for list="{{modes}}" as="m" hint-placeholder-count="2">
         <button role="radio" aria-checked="{{m.on}}" title="{{m.tip}}" onClick="{{m.pick}}" style="height: 22px; padding: 0 9px; border: 0; border-radius: 4px; background: {{m.bg}}; color: {{m.color}}; font: inherit; font-size: 11px; cursor: pointer">{{m.label}}</button>
       </sc-for>
@@ -26,28 +26,29 @@ body{margin:0}
       <sc-for list="{{series}}" as="se" hint-placeholder-count="6">
         <span title="{{se.tip}}" style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}; font-size: 11px; white-space: nowrap"><span style="width: 10px; height: 10px; border-radius: 2px; background: {{se.c}}"></span><span style="font-family: IBM Plex Mono, monospace">{{se.pid}}</span>{{se.short}}</span>
       </sc-for>
-      <span style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}; font-size: 11px"><span style="width: 14px; height: 0; border-top: 2px solid {{t.tx}}"></span>{{s.total}}</span>
+      <span style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}; font-size: 11px"><span style="width: 14px; height: 0; border-top: 2px solid {{t.tx}}"></span>{{totLabel}}</span>
     </div>
   </div>
 
   <div style="flex: 1; min-height: 0; display: flex; padding: 10px 12px 4px 0">
     <div aria-hidden="true" style="width: 52px; flex: none; display: flex; flex-direction: column; justify-content: space-between; padding: 0 8px 18px 0; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">
-      <span>28</span><span>21</span><span>14</span><span>7</span><span>0</span>
+      <sc-for list="{{yTicks}}" as="yt" hint-placeholder-count="5"><span>{{yt}}</span></sc-for>
     </div>
     <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
       <div style="position: relative; flex: 1; min-height: 0; border-left: 1px solid {{t.line2}}; border-bottom: 1px solid {{t.line2}}">
         <div aria-hidden="true" style="position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between"><span style="height: 1px; background: {{t.line}}"></span><span style="height: 1px; background: {{t.line}}"></span><span style="height: 1px; background: {{t.line}}"></span><span style="height: 1px; background: {{t.line}}"></span><span></span></div>
-        <svg role="img" aria-label="{{s.chartAlt}}" viewBox="0 0 1000 280" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%">
+        <svg role="img" aria-label="{{chartAlt}}" viewBox="0 0 1000 280" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%">
           <sc-for list="{{polys}}" as="pl" hint-placeholder-count="6">
             <polygon points="{{pl.pts}}" fill="{{pl.c}}" fill-opacity="{{pl.op}}"></polygon>
           </sc-for>
-          <line x1="0" y1="30" x2="1000" y2="30" stroke="{{t.tx}}" stroke-width="2" vector-effect="non-scaling-stroke"></line>
+          <line x1="0" y1="{{totY}}" x2="1000" y2="{{totY}}" stroke="{{t.tx}}" stroke-width="2" stroke-dasharray="{{totDash}}" vector-effect="non-scaling-stroke"></line>
+          <sc-for list="{{lossMarks}}" as="lm" hint-placeholder-count="0"><line x1="{{lm}}" y1="0" x2="{{lm}}" y2="280" stroke="{{t.err}}" stroke-width="2" vector-effect="non-scaling-stroke"></line></sc-for>
           <line x1="180" y1="0" x2="180" y2="280" stroke="{{t.acc}}" stroke-width="1.5" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"></line>
         </svg>
-        <div style="position: absolute; left: 18%; top: 6px; margin-left: 6px; padding: 2px 6px; border-radius: 3px; background: {{t.bg2}}; border: 1px solid {{t.line2}}; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx2}}; white-space: nowrap">00:04:09 · {{s.cursorVal}}</div>
-        <span style="position: absolute; right: 4px; top: 12px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx2}}">25,00 Mbit/s</span>
+        <div style="position: absolute; left: 18%; top: 6px; margin-left: 6px; padding: 2px 6px; border-radius: 3px; background: {{t.bg2}}; border: 1px solid {{t.line2}}; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx2}}; white-space: nowrap">{{cursorTxt}}</div>
+        <span style="position: absolute; right: 4px; top: 12px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx2}}">{{topLabel}}</span>
       </div>
-      <div aria-hidden="true" style="height: 18px; display: flex; justify-content: space-between; padding-top: 3px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}"><span>00:00</span><span>05:45</span><span>11:30</span><span>17:15</span><span>23:01</span></div>
+      <div aria-hidden="true" style="height: 18px; display: flex; justify-content: space-between; padding-top: 3px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}"><sc-for list="{{xTicks}}" as="xt" hint-placeholder-count="5"><span>{{xt}}</span></sc-for></div>
     </div>
   </div>
 
@@ -58,7 +59,7 @@ body{margin:0}
       <span role="columnheader" style="width: 96px; text-align: right">{{s.cMin}}</span>
       <span role="columnheader" style="width: 96px; text-align: right">{{s.cAvg}}</span>
       <span role="columnheader" style="width: 96px; text-align: right">{{s.cMax}}</span>
-      <span role="columnheader" style="width: 200px; padding-left: 20px">{{s.cShare}}</span>
+      <span role="columnheader" style="width: 200px; padding-left: 20px">{{cShare}}</span>
     </div>
     <sc-for list="{{rows}}" as="r" hint-placeholder-count="7">
       <div role="row" style="height: 22px; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid {{t.line}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums">
@@ -76,8 +77,8 @@ body{margin:0}
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
-const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',field:'#0E1218'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',field:'#FFFFFF'}};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"track":{"editor":null},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{err:'#FF6B61',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',field:'#0E1218'},light:{err:'#C4232D',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',field:'#FFFFFF'}};
 const COL={dark:['#8C9EFF','#E0B45C','#3CC9B8','#D08CE8','#7F8A99','#4A5466'],light:['#4A5FD6','#A8771A','#14897C','#9A48B8','#5C6878','#B4BCC8']};
 const L={
   fr:{toolbar:'Outils de la vue Débits',mode:'Représentation',modes:[['Empilé','Séries empilées : la somme donne le débit du multiplex'],['Superposé','Séries superposées, chacune depuis zéro']],win:'Fenêtre',winTip:'Fenêtre de calcul du débit : 10 ms, 100 ms ou 1 s',total:'Total multiplex',chartAlt:'Débit par PID dans le temps, séries empilées, de 0 à 28 Mbit/s',cursorVal:'vidéo 23,1 Mbit/s',table:'Débits par PID',cType:'Type',cMin:'Min (Mbit/s)',cAvg:'Moyen',cMax:'Max',cShare:'Part du multiplex',
@@ -117,7 +118,27 @@ class Component extends DCLogic {
     const rows = data.map((a, k) => ({pid: PIDS[k], type: s.names[k], c: cols[k], w: 400, min: f2(stats[k].min), avg: f2(stats[k].avg), max: f2(stats[k].max), share: (stats[k].avg / 25 * 100).toFixed(1), shareTxt: f2(stats[k].avg / 25 * 100).replace(/(\d)$/, '$1') + ' %'}));
     rows.push({pid: '', type: s.totalRow, c: 'transparent', w: 600, min: f2(25), avg: f2(25), max: f2(25), share: 100, shareTxt: '100 %'});
     rows.forEach(r => { if (r.shareTxt !== '100 %') r.shareTxt = r.shareTxt.replace(/([.,]\d)\d %/, '$1 %'); });
+    const T = this.props.track;
+    const en = lang === 'en';
+    if (T && T.pid) {
+      const mb = T.unit === 'Mbit/s', ymax = T.ymax, nom = T.nominal;
+      const ser = []; for (let i = 0; i < N; i++) { let v = nom + T.vbr * Math.sin(i / 5.3) + T.vbr * 0.5 * Math.sin(i / 1.6); (T.marks || []).forEach(m => { if (Math.abs(i / (N - 1) * 100 - m) < 0.9) v = nom * 0.35; }); ser.push(Math.max(0, v)); }
+      const yv = (v) => (H - v / ymax * H).toFixed(1);
+      const up = ser.map((v, i) => x(i) + ',' + yv(v)), dn = ser.map((v, i) => x(i) + ',' + H).reverse();
+      const fmt = (v) => { const r = mb ? (v / 1000).toFixed(2) : Math.round(v).toString(); return (en ? r : r.replace('.', ',')) + ' ' + T.unit; };
+      const st = {min: Math.min.apply(null, ser), max: Math.max.apply(null, ser), avg: ser.reduce((p, c) => p + c, 0) / ser.length};
+      const tk = [ymax, ymax * 0.75, ymax * 0.5, ymax * 0.25, 0].map(v => { const r = mb ? (v / 1000).toFixed(1) : Math.round(v).toString(); return en ? r : r.replace('.', ','); });
+      const share = T.share;
+      return {t, s, polys: [{pts: up.concat(dn).join(' '), c: cols[0], op: 0.85}],
+        rows: [{pid: T.pid, type: T.name, c: cols[0], w: 600, min: fmt(st.min), avg: fmt(st.avg), max: fmt(st.max), share: share ? share : 0, shareTxt: share ? (String(share).replace('.', en ? '.' : ',') + ' %') : (en ? 'n/a' : 'sans objet')}],
+        tableH: this.props.compact ? 60 : 72, series: [{pid: T.pid, short: T.short, tip: T.name, c: cols[0]}],
+        yTicks: tk, xTicks: T.axis, totY: yv(nom), totDash: '6 4', totLabel: T.nominalLabel, topLabel: T.nominalLabel,
+        cursorTxt: T.cursor, lossMarks: (T.marks || []).map(m => (m * 10).toFixed(1)), modesD: 'none',
+        chartAlt: (en ? 'Bitrate of track ' : 'Débit de la piste ') + T.name, cShare: T.shareHead || s.cShare,
+        modes: []};
+    }
     return {
+      yTicks: ['28', '21', '14', '7', '0'], xTicks: ['00:00', '05:45', '11:30', '17:15', '23:01'], totY: '30', totDash: '', totLabel: s.total, topLabel: '25,00 Mbit/s', cursorTxt: '00:04:09 · ' + s.cursorVal, lossMarks: [], modesD: 'flex', chartAlt: s.chartAlt, cShare: s.cShare,
       t, s, polys, rows, tableH: this.props.compact ? 150 : 196,
       series: data.map((a, k) => ({pid: PIDS[k], short: s.short[k], tip: s.names[k], c: cols[k]})),
       modes: s.modes.map((m, i) => ({label: m[0], tip: m[1], on: (this.state.mode ?? 0) === i, bg: (this.state.mode ?? 0) === i ? t.accBg : 'transparent', color: (this.state.mode ?? 0) === i ? t.tx : t.tx3, pick: () => this.setState({mode: i})}))

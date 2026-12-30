@@ -21,7 +21,7 @@ body{margin:0}
 
   <div style="flex: 1; min-height: 0; display: flex; gap: 1px; background: {{t.line}}">
     <div style="width: {{treeW}}px; flex: none; position: relative; background: {{t.bg1}}">
-      <dc-import name="StructureTree" lang="{{lang}}" theme="{{theme}}" collapsed="{{compact}}" indexing="{{indexing}}" source="{{source}}" analyzed="{{analyzed}}" hint-size="100%,100%"></dc-import>
+      <dc-import name="StructureTree" lang="{{lang}}" theme="{{theme}}" node="{{node}}" on-select="{{onSelect}}" collapsed="{{compact}}" indexing="{{indexing}}" source="{{source}}" analyzed="{{analyzed}}" hint-size="100%,100%"></dc-import>
     </div>
 
     <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
@@ -35,11 +35,21 @@ body{margin:0}
           </button>
         </sc-for>
         <div style="flex: 1"></div>
+        <sc-if value="{{hasCrumbs}}" hint-placeholder-val="{{ false }}">
+          <nav aria-label="{{s.crumbs}}" style="display: flex; align-items: center; gap: 2px; min-width: 0; white-space: nowrap; overflow: hidden">
+            <sc-for list="{{crumbs}}" as="cr" hint-placeholder-count="3">
+              <sc-if value="{{cr.sep}}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="color: {{t.tx3}}">›</span></sc-if>
+              <button title="{{cr.tip}}" onClick="{{cr.pick}}" style="height: 22px; padding: 0 5px; border: 0; border-radius: 4px; background: transparent; color: {{cr.color}}; font: inherit; font-weight: {{cr.weight}}; font-family: {{cr.mono}}; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{cr.label}}</button>
+            </sc-for>
+          </nav>
+        </sc-if>
+        <sc-if value="{{noCrumbs}}" hint-placeholder-val="{{ true }}">
         <div title="{{streamTip}}" style="display: flex; align-items: center; gap: 8px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden">
           <span>{{streamLabel}}</span>
           <span style="color: {{t.tx2}}">{{streamDesc}}</span>
           <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx2}}">{{streamPid}}</span>
         </div>
+        </sc-if>
       </div>
       <div style="flex: 1; min-height: 0; position: relative">
         <sc-if value="{{isVideo}}" hint-placeholder-val="{{ true }}">
@@ -48,8 +58,30 @@ body{margin:0}
         <sc-if value="{{isFragment}}" hint-placeholder-val="{{ false }}">
           <dc-import name="FragmentInit" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
         </sc-if>
+        <sc-if value="{{isWave}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="AudioView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" ex="{{audioEx}}" bare="{{ true }}" view="wave" hint-size="100%,100%"></dc-import>
+        </sc-if>
+        <sc-if value="{{isLoud}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="AudioView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" ex="{{audioEx}}" bare="{{ true }}" view="loud" hint-size="100%,100%"></dc-import>
+        </sc-if>
+        <sc-if value="{{isTracks}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="AudioView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" ex="{{audioEx}}" bare="{{ true }}" view="tracks" hint-size="100%,100%"></dc-import>
+        </sc-if>
+        <sc-if value="{{isInfo}}" hint-placeholder-val="{{ false }}">
+          <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px">
+            <div role="status" style="max-width: 520px; display: flex; gap: 12px; padding: 16px 18px; border: 1px solid {{t.line2}}; border-radius: 8px; background: {{t.bg2}}">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 1px"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.6 5.6l12.8 12.8"></path></svg>
+              <div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 600">{{infoTitle}}</span><span style="color: {{t.tx2}}; line-height: 18px">{{infoBody}}</span>
+                <span><button style="height: 26px; margin-top: 4px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer">{{infoBtn}}</button></span></div>
+            </div>
+          </div>
+        </sc-if>
+        <sc-if value="{{isTableSyn}}" hint-placeholder-val="{{ false }}">
+          <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; color: {{t.tx2}}"><span style="max-width: 520px; text-align: center; line-height: 18px">{{tableTxt}}</span></div>
+        </sc-if>
+
         <sc-if value="{{isSyntax}}" hint-placeholder-val="{{ false }}">
-          <dc-import name="SyntaxView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" sheet="{{synSheet}}" raw="{{synRaw}}" hexpanel="{{synHex}}" hint-size="100%,100%"></dc-import>
+          <dc-import name="SyntaxView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" audio="{{synAudio}}" sheet="{{synSheet}}" raw="{{synRaw}}" hexpanel="{{synHex}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isTransport}}" hint-placeholder-val="{{ false }}">
           <dc-import name="TransportView" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" hint-size="100%,100%"></dc-import>
@@ -58,7 +90,7 @@ body{margin:0}
           <dc-import name="TimingView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" ex="{{timingEx}}" unit="{{timingUnit}}" hints="{{timingHints}}" layout="{{timingLayout}}" state="{{timingState}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isBitrate}}" hint-placeholder-val="{{ false }}">
-          <dc-import name="BitrateView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+          <dc-import name="BitrateView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" track="{{bitTrack}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isSegments}}" hint-placeholder-val="{{ false }}">
           <dc-import name="SegmentsView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" source="{{source}}" detail="{{detail}}" subtab="{{subtab}}" ev-tab="{{evTab}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
@@ -89,12 +121,12 @@ body{margin:0}
     </div>
 
     <div style="width: {{dataW}}px; flex: none; position: relative; background: {{t.bg1}}">
-      <dc-import name="DataPanel" lang="{{lang}}" theme="{{theme}}" tab="{{dataTab}}" frame="{{cur}}" collapsed="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+      <dc-import name="DataPanel" lang="{{lang}}" theme="{{theme}}" info="{{dataInfo}}" audio="{{dataAudio}}" tab="{{dataTab}}" frame="{{cur}}" collapsed="{{compact}}" source="{{dataSource}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
     </div>
   </div>
 
   <div style="height: {{thumbH}}px; flex: none; position: relative; border-top: 1px solid {{t.line}}">
-    <dc-import name="Thumbnails" lang="{{lang}}" theme="{{theme}}" frames="{{frames}}" current="{{fd}}" on-pick="{{pick}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+    <dc-import name="Thumbnails" lang="{{lang}}" theme="{{theme}}" audio="{{thumbAudio}}" strip-mode="{{stripMode}}" selector="tree" stations="menu" frames="{{frames}}" current="{{fd}}" on-pick="{{pick}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
   </div>
 
   <div style="height: {{reportH}}px; flex: none; display: flex; flex-direction: column; border-top: 1px solid {{t.line}}">
@@ -107,7 +139,7 @@ body{margin:0}
     </sc-if>
     <div style="flex: 1; min-height: 0; position: relative">
       <sc-if value="{{showReport}}" hint-placeholder-val="{{ true }}">
-        <dc-import name="Report" lang="{{lang}}" theme="{{theme}}" collapsed="{{compact}}" indexing="{{indexing}}" source="{{source}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+        <dc-import name="Report" lang="{{lang}}" theme="{{theme}}" scope="{{scope}}" scope-label="{{scopeLabel}}" on-all="{{onAll}}" collapsed="{{compact}}" indexing="{{indexing}}" source="{{source}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
       </sc-if>
       <sc-if value="{{showEvents}}" hint-placeholder-val="{{ false }}">
         <dc-import name="EventsList" lang="{{lang}}" theme="{{theme}}" compact="{{ true }}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
@@ -120,16 +152,16 @@ body{margin:0}
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"source":{"editor":"enum","options":["ts","ts264","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"tab":{"editor":"enum","options":["video","syntax","fiche","timing","transport","bitrate","segments","manifest","variants","boxes"],"default":"video"},"boxmap":{"editor":"enum","options":["band","tab"],"default":"band"},"boxsub":{"editor":"enum","options":["tree","map"],"default":"tree"},"fiche":{"editor":"enum","options":["none","tab","syntax"],"default":"none"},"synraw":{"editor":"boolean","default":true},"synhex":{"editor":"boolean","default":true},"summary":{"editor":"enum","options":["led","status"],"default":"status"},"ficheraw":{"editor":"enum","options":["auto","hover","column"],"default":"auto"},"tunit":{"editor":"enum","options":["bands","pct"],"default":"bands"},"thints":{"editor":"enum","options":["selected","all"],"default":"selected"},"tlayout":{"editor":"enum","options":["auto","all","two","one"],"default":"auto"},"bufpass":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"layout":{"editor":"enum","options":["desktop","laptop"],"default":"desktop"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"subtab":{"editor":"enum","options":["segments","events","alignment"],"default":"segments"},"split":{"editor":"boolean","default":false},"menu":{"editor":"enum","options":["none","file"],"default":"none"},"$preview":{"width":1920,"height":1080}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"source":{"editor":"enum","options":["ts","ts264","hls","cmaf","mp4","fragment","dash","radio","ac3","tv","hlsaudio"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"tab":{"editor":"enum","options":["video","audio","syntax","fiche","timing","transport","bitrate","segments","manifest","variants","boxes"],"default":"video"},"boxmap":{"editor":"enum","options":["band","tab"],"default":"band"},"boxsub":{"editor":"enum","options":["tree","map"],"default":"tree"},"fiche":{"editor":"enum","options":["none","tab","syntax"],"default":"none"},"synraw":{"editor":"boolean","default":true},"synhex":{"editor":"boolean","default":true},"summary":{"editor":"enum","options":["led","status"],"default":"status"},"ficheraw":{"editor":"enum","options":["auto","hover","column"],"default":"auto"},"tunit":{"editor":"enum","options":["bands","pct"],"default":"bands"},"thints":{"editor":"enum","options":["selected","all"],"default":"selected"},"tlayout":{"editor":"enum","options":["auto","all","two","one"],"default":"auto"},"bufpass":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"node":{"editor":"string","default":""},"aq1":{"editor":"enum","options":["table","overview"],"default":"table"},"aq2":{"editor":"enum","options":["above","tree"],"default":"above"},"aq3":{"editor":"enum","options":["syntax","audio"],"default":"syntax"},"aq4":{"editor":"enum","options":["menu","strip"],"default":"menu"},"aview":{"editor":"enum","options":["main","sheet","wave","loud"],"default":"main"},"layout":{"editor":"enum","options":["desktop","laptop"],"default":"desktop"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"subtab":{"editor":"enum","options":["segments","events","alignment"],"default":"segments"},"split":{"editor":"boolean","default":false},"menu":{"editor":"enum","options":["none","file"],"default":"none"},"$preview":{"width":1920,"height":1080}}'>
 const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',accTx:'#0B0E13'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accTx:'#FFFFFF'}};
 const L={
-  fr:{views:'Vues d’analyse',bottom:'Panneau bas',stream:'Flux sélectionné',variant:'Variante analysée',none:'Aucune variante analysée',master:'Manifeste maître',
-    tabs:{timing:'Timing',fiche:'Fiche',video:'Vidéo',syntax:'Syntaxe',transport:'Transport',bitrate:'Débits',segments:'Segments',manifest:'Manifeste',variants:'Variantes',boxes:'Boîtes'},
-    tips:{timing:'Dérive des horodatages, remplissage des buffers du décodeur et défauts expliqués, sur un même axe de temps',fiche:'Fiche en clair de la vidéo : image, cadence, codage, couleur, HDR, accès, débit, avec le verdict de conformité de chaque ligne (Alt+8)',video:'Image décodée, zoom, composantes Y/U/V et grilles (Alt+1)',syntax:'Syntaxe bit à bit des paramètres actifs et de l’access unit (Alt+2)',transport:'Indicateurs TR 101 290 priorités 1 et 2 (Alt+3)',bitrate:'Débit dans le temps par PID (Alt+4)',segments:'Table des segments de la variante analysée : origine, durée, messages, événements (Alt+5)',manifest:'Texte du manifeste avec les messages en marge et les segments reconstitués (Alt+6)',variants:'Synthèse des variantes et rendus du manifeste maître, avec leur alignement (Alt+5)',boxes:'Arbre des boîtes ISO BMFF (MP4RA), tables paginées, octets et carte du fichier (Alt+7)'},
+  fr:{views:'Vues d’analyse',crumbs:'Sélection dans l’arbre',bottom:'Panneau bas',stream:'Flux sélectionné',variant:'Variante analysée',none:'Aucune variante analysée',master:'Manifeste maître',
+    tabs:{wave:'Forme d’onde',loud:'Loudness',tracks:'Pistes',info:'Piste',audio:'Audio',timing:'Timing',fiche:'Fiche',video:'Vidéo',syntax:'Syntaxe',transport:'Transport',bitrate:'Débits',segments:'Segments',manifest:'Manifeste',variants:'Variantes',boxes:'Boîtes'},
+    tips:{wave:'Forme d’onde par canal (M9b) ; en attendant, liste des trames de la piste (Alt+1)',loud:'Loudness dans le temps (M9c)',tracks:'Toutes les pistes : débit et pertes dans le temps, sur un axe commun',info:'Pourquoi cette piste n’est pas navigable',audio:'Piste audio courante : trames, forme d’onde et synchro (M9b), loudness (M9c)',timing:'Dérive des horodatages, remplissage des buffers du décodeur et défauts expliqués, sur un même axe de temps',fiche:'Fiche en clair de la vidéo : image, cadence, codage, couleur, HDR, accès, débit, avec le verdict de conformité de chaque ligne (Alt+8)',video:'Image décodée, zoom, composantes Y/U/V et grilles (Alt+1)',syntax:'Syntaxe bit à bit des paramètres actifs et de l’access unit (Alt+2)',transport:'Indicateurs TR 101 290 priorités 1 et 2 (Alt+3)',bitrate:'Débit dans le temps : par PID sur la racine ou un programme, de la piste seule sur une piste (Alt+4)',segments:'Table des segments de la variante analysée : origine, durée, messages, événements (Alt+5)',manifest:'Texte du manifeste avec les messages en marge et les segments reconstitués (Alt+6)',variants:'Synthèse des variantes et rendus du manifeste maître, avec leur alignement (Alt+5)',boxes:'Arbre des boîtes ISO BMFF (MP4RA), tables paginées, octets et carte du fichier (Alt+7)'},
     report:'Rapport',reportTip:'Messages d’analyse (Ctrl+2)',events:'Événements',eventsTip:'Liste complète des événements de la variante : SCTE-35, ID3, EXT-X-DATERANGE, emsg (Ctrl+4)'},
-  en:{views:'Analysis views',bottom:'Bottom panel',stream:'Selected stream',variant:'Analyzed variant',none:'No variant analyzed',master:'Master manifest',
-    tabs:{timing:'Timing',fiche:'Sheet',video:'Video',syntax:'Syntax',transport:'Transport',bitrate:'Bitrates',segments:'Segments',manifest:'Manifest',variants:'Variants',boxes:'Boxes'},
-    tips:{timing:'Timestamp drift, decoder buffer fullness and explained defects, on one time axis',fiche:'Plain-language sheet of the video: picture, frame rate, coding, colour, HDR, access, bitrate, with each row’s compliance verdict (Alt+8)',video:'Decoded picture, zoom, Y/U/V components and grids (Alt+1)',syntax:'Bit-level syntax of active parameter sets and current access unit (Alt+2)',transport:'TR 101 290 priority 1 and 2 indicators (Alt+3)',bitrate:'Bitrate over time per PID (Alt+4)',segments:'Segment table of the analyzed variant: origin, duration, messages, events (Alt+5)',manifest:'Manifest text with messages in the margin and reconstructed segments (Alt+6)',variants:'Summary of the master manifest’s variants and renditions, with their alignment (Alt+5)',boxes:'ISO BMFF box tree (MP4RA), paged tables, bytes and file map (Alt+7)'},
+  en:{views:'Analysis views',crumbs:'Tree selection',bottom:'Bottom panel',stream:'Selected stream',variant:'Analyzed variant',none:'No variant analyzed',master:'Master manifest',
+    tabs:{wave:'Waveform',loud:'Loudness',tracks:'Tracks',info:'Track',audio:'Audio',timing:'Timing',fiche:'Sheet',video:'Video',syntax:'Syntax',transport:'Transport',bitrate:'Bitrates',segments:'Segments',manifest:'Manifest',variants:'Variants',boxes:'Boxes'},
+    tips:{wave:'Waveform per channel (M9b); meanwhile, the track’s frame list (Alt+1)',loud:'Loudness over time (M9c)',tracks:'All tracks: bitrate and losses over time, on a shared axis',info:'Why this track is not navigable',audio:'Current audio track: frames, waveform and sync (M9b), loudness (M9c)',timing:'Timestamp drift, decoder buffer fullness and explained defects, on one time axis',fiche:'Plain-language sheet of the video: picture, frame rate, coding, colour, HDR, access, bitrate, with each row’s compliance verdict (Alt+8)',video:'Decoded picture, zoom, Y/U/V components and grids (Alt+1)',syntax:'Bit-level syntax of active parameter sets and current access unit (Alt+2)',transport:'TR 101 290 priority 1 and 2 indicators (Alt+3)',bitrate:'Bitrate over time: per PID on the root or a program, of the track alone on a track (Alt+4)',segments:'Segment table of the analyzed variant: origin, duration, messages, events (Alt+5)',manifest:'Manifest text with messages in the margin and reconstructed segments (Alt+6)',variants:'Summary of the master manifest’s variants and renditions, with their alignment (Alt+5)',boxes:'ISO BMFF box tree (MP4RA), paged tables, bytes and file map (Alt+7)'},
     report:'Report',reportTip:'Analysis messages (Ctrl+2)',events:'Events',eventsTip:'Full list of the variant’s events: SCTE-35, ID3, EXT-X-DATERANGE, emsg (Ctrl+4)'}
 };
 const NUT={TRAIL_N:0,TRAIL_R:1,RASL_N:8,CRA_NUT:21};
@@ -143,6 +175,47 @@ const OFRAMES=ORAW.map(function(r,i){var d=r[0],p=r[1];var seg=415+Math.floor((p
 /* Jeu TS H.264 1080i25 qui dérive (M8f) : images 84 825 à 84 835 autour de 00:56:33 */
 const TRAW=[[84825,84827,'P',96210],[84826,84825,'B',31880],[84827,84826,'B',30420],[84828,84830,'P',98760],[84829,84828,'B',32110],[84830,84833,'P',101450],[84831,84829,'B',29980],[84832,84831,'B',30770],[84833,84836,'P',97340],[84834,84834,'B',31090],[84835,84835,'B',30210]];
 const TFRAMES=TRAW.map(function(r,i){return {d:r[0],p:r[1],type:r[2],size:r[3],nut:r[2]==='P'?'non-IDR':'non-IDR',nutId:1,poc:(r[1]-84816)*2,pts:5400000+r[1]*3600,dts:5400000+(r[0]-2)*3600,pts0:5400000,pkt:0,byte:0,tags:[],msg:r[0]===84830?'err':'',ts264:true};});
+/* Jeu M9 chaîne TV : H.264 1080i25, images 18 096 à 18 106 autour de 00:12:04 */
+const VFRAMES=TRAW.map(function(r){var d=r[0]-66729,p=r[1]-66729;return {d:d,p:p,type:r[2],size:r[3],nut:'non-IDR',nutId:1,poc:(p-18090)*2,pts:5400000+p*3600,dts:5400000+(d-2)*3600,pts0:5400000,pkt:0,byte:0,tags:[],msg:d===18101?'err':'',ts264:true};});
+/* Navigation pilotée par la sélection dans l'arbre (M9, puis toutes les sources).
+   Nœud : [niveau, libellé du fil d'Ariane, parent, PID ou clé de filtre du rapport]. Le niveau donne les onglets, le panneau Données, la bande du bas et le filtre du rapport. */
+const NAV={
+  radio:{def:'a11',root:'ts',nodes:{ts:['root','bouquet_radio_demo.ts'],pat:['table','PAT','ts','0x0000'],sdt:['table','SDT','ts','0x0011'],
+    p1:['prog','Radio Démo 1','ts'],a11:['audio','0x0101 · MPEG-1 L2 · fra','p1','0x0101'],a12:['audio','0x0102 · AAC LATM · fra','p1','0x0102'],
+    p2:['prog','Radio Démo 2','ts'],p3:['prog','Radio Démo 3','ts'],p4:['prog','Radio Démo 4','ts'],p5:['prog','Radio Démo 5','ts'],p6:['prog','Radio Démo 6','ts']}},
+  ac3:{def:'a',root:'f',nodes:{f:['root','interview.ac3'],a:['audio','AC-3 · 2.0','f','—']}},
+  tv:{def:'a1',root:'ts',nodes:{ts:['root','chaine_demo_20261229_2000.ts'],pat:['table','PAT','ts','0x0000'],sdt:['table','SDT','ts','0x0011'],prog:['prog','Chaîne Démo','ts'],
+    v:['video','0x0100 · H.264','prog','0x0100'],a1:['audio','0x0101 · AC-3 · fra','prog','0x0101'],a2:['audio','0x0102 · E-AC-3 · qaa','prog','0x0102'],a3:['audio','0x0103 · MPEG-1 L2 · AD','prog','0x0103'],a4:['uncut','0x0104 · AC-4 · fra','prog','0x0104']}},
+  hlsaudio:{def:'fra',root:'m',nodes:{m:['root','master.m3u8'],fra:['audio','audio_fra · AAC-LC','m','fra'],eng:['closed','audio_eng · AAC-LC','m','eng']}}
+};
+const LVTABS={prog:['tracks','bitrate'],video:['video','syntax','bitrate','timing'],audio:['wave','syntax','bitrate','loud'],table:['syntax'],uncut:['info','bitrate'],closed:['info']};
+/* Débit d'une piste (onglet Débits au niveau piste) : [nom, abrégé, nominal kb/s, variation, échelle max, unité, part du multiplex %, repères de perte %, curseur] */
+const TRK={
+  'radio:a11':['MPEG-1 L2 · fra · 2.0','MP2',192,2,240,'kb/s',11.2,[32.12],'00:01:36 · 192 kb/s'],
+  'radio:a12':['AAC LATM · fra · 2.0','AAC',96,7,120,'kb/s',5.6,[],'00:01:36 · 94 kb/s'],
+  'ac3:a':['AC-3 · 2.0 (fichier brut)','AC-3',192,0,240,'kb/s',0,[],'00:01:04 · 192 kb/s'],
+  'tv:v':['H.264 · 1920 × 1080i25','H.264',7600,1100,10000,'Mbit/s',84.3,[],'00:12:04 · 7,42 Mbit/s'],
+  'tv:a1':['AC-3 · fra · 5.1','AC-3',448,0,560,'kb/s',5.0,[10.06],'00:12:04 · 448 kb/s'],
+  'tv:a2':['E-AC-3 · qaa · 2.0','E-AC-3',128,0,160,'kb/s',1.4,[],'00:12:04 · 128 kb/s'],
+  'tv:a3':['MPEG-1 L2 · fra · AD','MP2',128,1,160,'kb/s',1.4,[],'00:12:04 · 128 kb/s'],
+  'tv:a4':['AC-4 · fra (non découpée)','AC-4',96,4,120,'kb/s',1.1,[],'00:12:04 · 96 kb/s'],
+  'hlsaudio:fra':['AAC-LC · fra · 2.0','AAC',128,9,160,'kb/s',0,[],'00:01:06 · 131 kb/s']};
+const TAXIS={radio:['00:00','01:15','02:30','03:45','05:00'],ac3:['00:00','00:48','01:36','02:24','03:12'],tv:['00:00','00:30','01:00','01:30','02:00'],hlsaudio:['00:00','00:45','01:30','02:15','03:00']};
+const ROOTTABS={radio:['transport','bitrate'],tv:['transport','bitrate'],ac3:['tracks'],hlsaudio:['manifest','tracks']};
+const NINFO={
+  'radio:root':['Fichier','File',[['Nom','Name','bouquet_radio_demo.ts'],['Format','Format','MPEG-2 TS · 188 o'],['Taille','Size','64,3 Mo'],['Durée','Duration','00:05:00'],['Programmes','Programs','6 · services radio'],['Pistes','Tracks','12 audio · aucune vidéo'],['Débit total','Total bitrate','1,71 Mbit/s']]],
+  'radio:prog':['Programme','Program',[['Programme','Program','1 · « Radio Démo 1 »'],['Service','Service','radio numérique (0x02)'],['PMT','PMT','PID 0x0100'],['PCR','PCR','PID 0x0101'],['Pistes','Tracks','MPEG-1 L2 192 kb/s · AAC LATM 96 kb/s'],['Débit','Bitrate','≈ 300 kb/s']]],
+  'radio:table':['Table','Table',[['Table','Table','PAT · table_id 0x00'],['PID','PID','0x0000'],['Version','Version','0'],['Sections','Sections','1 · 6 programmes'],['Répétition','Repetition','100 ms']]],
+  'tv:root':['Fichier','File',[['Nom','Name','chaine_demo_20261229_2000.ts'],['Format','Format','MPEG-2 TS · 188 o'],['Taille','Size','8,12 Go'],['Durée','Duration','02:00:00'],['Programmes','Programs','1'],['Pistes','Tracks','1 vidéo · 4 audio'],['Débit total','Total bitrate','9,02 Mbit/s']]],
+  'tv:prog':['Programme','Program',[['Programme','Program','1 · « Chaîne Démo »'],['Service','Service','télévision numérique (0x01)'],['PMT','PMT','PID 0x1000'],['PCR','PCR','PID 0x0100'],['Pistes','Tracks','H.264 · AC-3 · E-AC-3 · MP2 AD · AC-4'],['Débit','Bitrate','≈ 8,6 Mbit/s']]],
+  'tv:table':['Table','Table',[['Table','Table','PAT · table_id 0x00'],['PID','PID','0x0000'],['Version','Version','0'],['Sections','Sections','1 · 1 programme']]],
+  'tv:uncut':['Piste','Track',[['PID','PID','0x0104 (260)'],['stream_type','stream_type','0x06 · PES privé'],['Descripteur','Descriptor','AC-4_descriptor (0x7F · 0x15)'],['Langue','Language','fra'],['Débit','Bitrate','96 kb/s (mesuré)'],['Découpage','Splitting','non : AC-4 avec M13']]],
+  'ac3:root':['Fichier','File',[['Nom','Name','interview.ac3'],['Format','Format','AC-3 brut, sans conteneur'],['Taille','Size','4,61 Mo'],['Durée','Duration','00:03:12 (calculée)'],['Pistes','Tracks','1 audio']]],
+  'hlsaudio:root':['Manifeste','Manifest',[['URL','URL','https://radio-lab.local/live/audio/master.m3u8'],['Type','Type','master · audio seul'],['Rendus','Renditions','2 · fra (ouvert), eng'],['Segments','Segments','6 s · packed audio AAC']]],
+  'hlsaudio:closed':['Rendu','Rendition',[['Rendu','Rendition','audio_eng · eng'],['Codec','Codec','AAC-LC 2.0'],['État','State','non ouvert : un rendu à la fois']]]
+};
+const AEX={radio:'radio',ac3:'raw',tv:'tv',hlsaudio:'hls'};
+const ASYN={radio:'mp2radio',ac3:'ac3raw',tv:'ac3tv',hlsaudio:'aachls'};
 class Component extends DCLogic {
   renderVals() {
     const lang = this.props.lang ?? 'fr';
@@ -159,14 +232,24 @@ class Component extends DCLogic {
     const fiche = this.props.fiche ?? 'none';
     if (source === 'ts') keys = fiche === 'tab' ? ['video', 'syntax', 'fiche', 'transport', 'bitrate', 'timing'] : ['video', 'syntax', 'transport', 'bitrate', 'timing'];
     else if (source === 'ts264') keys = ['video', 'syntax', 'transport', 'bitrate', 'timing'];
+    else if (source === 'radio') keys = ['audio', 'syntax', 'transport', 'bitrate'];
+    else if (source === 'ac3') keys = ['audio', 'syntax'];
+    else if (source === 'hlsaudio') keys = ['audio', 'syntax', 'segments', 'manifest'];
+    else if (source === 'tv') keys = (this.props.atrack ?? true) ? ['video', 'audio', 'syntax', 'transport', 'bitrate', 'timing'] : ['video', 'syntax', 'transport', 'bitrate', 'timing'];
     else if (source === 'mp4') keys = ['video', 'syntax', 'transport', 'bitrate', 'timing', 'boxes'];
     else if (source === 'fragment') keys = ['video', 'syntax', 'boxes'];
     else if (!analyzed) keys = q1 === 'manifest' ? ['manifest'] : ['variants', 'manifest'];
     else keys = ['video', 'syntax', 'transport', 'bitrate', 'segments', 'manifest'];
-    const defTab = !analyzed ? keys[0] : (source === 'mp4' ? 'transport' : (source === 'dash' ? 'manifest' : 'video'));
+    const NV = NAV[source];
+    const node = NV ? (this.state.node ?? (this.props.node || NV.def)) : null;
+    const ND = NV ? (NV.nodes[node] || NV.nodes[NV.def]) : null;
+    const level = ND ? ND[0] : null;
+    if (NV) keys = level === 'root' ? ROOTTABS[source] : LVTABS[level];
+    const defTab = NV ? keys[0] : keys[0] === 'audio' ? 'audio' : !analyzed ? keys[0] : (source === 'mp4' ? 'transport' : (source === 'dash' ? 'manifest' : 'video'));
     let tab = this.state.tab ?? this.props.tab ?? defTab;
     if (keys.indexOf(tab) < 0) tab = defTab;
-    const leds = ott ? {syntax: 'ok', transport: 'warn', segments: 'err', manifest: 'err', variants: 'err'}
+    const AL = NV ? (level === 'audio' ? {syntax: {radio: 'err', ac3: 'err', tv: 'err', hlsaudio: 'ok'}[source]} : level === 'root' ? {transport: 'err'} : level === 'video' ? {syntax: 'ok', timing: 'ok'} : {}) : null;
+    const leds = AL ? AL : ott ? {syntax: 'ok', transport: 'warn', segments: 'err', manifest: 'err', variants: 'err'}
       : (source === 'mp4' ? {syntax: 'ok', transport: 'info', boxes: 'err', timing: 'info'} : (source === 'fragment' ? {syntax: 'ok', boxes: 'warn'} : (source === 'ts264' ? {syntax: 'ok', transport: 'ok', timing: 'err'} : {syntax: 'warn', fiche: 'warn', transport: indexing < 100 ? 'run' : 'err', timing: indexing < 100 ? 'run' : 'ok'})));
     const tabs = keys.map(k => {
       const lab = s.tabs[k];
@@ -179,8 +262,8 @@ class Component extends DCLogic {
       };
     });
     const otty = ott || source === 'mp4';
-    const frSet = source === 'ts264' ? TFRAMES : (otty ? OFRAMES : FRAMES);
-    const fd = this.state.frame ?? (source === 'ts264' ? 84830 : (otty ? 7200 : 12450));
+    const frSet = source === 'tv' ? VFRAMES : source === 'ts264' ? TFRAMES : (otty ? OFRAMES : FRAMES);
+    const fd = this.state.frame ?? (source === 'tv' ? 18101 : source === 'ts264' ? 84830 : (otty ? 7200 : 12450));
     const cur = frSet.find(f => f.d === fd) || frSet[5];
     const split = !!this.props.split && tab === 'manifest';
     const bottomTabs = (this.props.bottom ?? 'report') === 'tabs' && !compact;
@@ -190,6 +273,18 @@ class Component extends DCLogic {
     else if (ott) { streamLabel = s.none; streamDesc = s.master + ' · master.m3u8'; streamPid = ''; streamTip = 'https://packager-lab.local/live/ch1/master.m3u8'; }
     else if (source === 'mp4') { streamDesc = 'film.mp4 · H.264 · 1920 × 1080'; streamPid = 'track 1'; }
     else if (source === 'ts264') { streamDesc = 'H.264 High 4.0 · 1920 × 1080i25'; streamPid = '0x0100'; }
+    const audioOn = !!NV && level === 'audio';
+    const strip = false;
+    const en = lang === 'en';
+    let crumbs = [];
+    if (NV) {
+      const chain = []; let k = node === NV.root ? null : node; while (k && NV.nodes[k] && k !== 'root') { chain.unshift(k); k = NV.nodes[k][2]; }
+      if (chain[0] !== NV.root) chain.unshift(NV.root);
+      crumbs = chain.map((id, i) => { const last = i === chain.length - 1; return {label: NV.nodes[id][1], tip: last ? (en ? 'Current selection' : 'Sélection courante') : (en ? 'Go up to this level' : 'Remonter à ce niveau'), sep: i > 0, color: last ? t.tx : t.tx2, weight: last ? 600 : 400, mono: /^0x|^audio_|^AC-3/.test(NV.nodes[id][1]) ? 'IBM Plex Mono, monospace' : 'inherit', pick: () => this.setState({node: id})}; });
+    }
+    if (false) { const AS = {radio: ['Radio Démo 1 › MPEG-1 L2 · fra · 2.0', '0x0101'], ac3: ['interview.ac3 · AC-3 · 2.0', '—'], tv: ['AC-3 · fra · 5.1 · ' + (lang === 'en' ? 'nearest picture 18,101' : 'image la plus proche 18 101'), '0x0101'], hlsaudio: ['audio_fra · AAC-LC · fra · 2.0', 'fra']}[source];
+      streamLabel = lang === 'en' ? 'Audio track' : 'Piste audio'; streamDesc = AS[0]; streamPid = AS[1]; }
+    else if (source === 'tv') { streamDesc = 'H.264 High 4.0 · 1920 × 1080i25'; streamPid = '0x0100'; }
     else if (source === 'fragment') { streamDesc = 'seg_0415.m4s · fMP4'; streamPid = 'track 1'; }
     return {
       t, s, lang, theme, compact, indexing, tabs, cur, fd, source, analyzed,
@@ -198,13 +293,30 @@ class Component extends DCLogic {
       frames: compact ? frSet.slice(2, 9) : frSet,
       pick: (d) => this.setState({frame: d}),
       isVideo: tab === 'video' && source !== 'fragment', isFragment: tab === 'video' && source === 'fragment',
-      isSyntax: tab === 'syntax', isTiming: tab === 'timing', dataTab: tab === 'timing' ? 'ts' : 'seq', bufpass: this.props.bufpass ?? 100, timingState: Number(this.props.bufpass ?? 100) < 100 ? 'running' : 'ok', timingEx: source === 'ts264' ? 'h264drift' : (source === 'mp4' ? 'mp4' : 'hevc'), timingUnit: this.props.tunit ?? 'bands', timingHints: this.props.thints ?? 'selected', timingLayout: this.props.tlayout && this.props.tlayout !== 'auto' ? this.props.tlayout : (compact ? 'two' : 'all'), isFiche: tab === 'fiche', synSheet: fiche === 'syntax', synRaw: this.props.synraw ?? true, synHex: this.props.synhex ?? true, confStatus: (this.props.summary ?? 'status') === 'status' && source === 'ts' ? 'warn1' : 'none', ficheRaw: this.props.ficheraw ?? 'auto', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
+      onAll: NV ? () => this.setState({node: NV.root}) : null, hasCrumbs: !!NV, noCrumbs: !NV, crumbs, node: node || '', onSelect: (id) => this.setState({node: id}),
+      isWave: tab === 'wave', isLoud: tab === 'loud', isTracks: tab === 'tracks', isInfo: tab === 'info',
+      infoTitle: level === 'uncut' ? (en ? 'Track not split: AC-4' : 'Piste non découpée : AC-4') : (en ? 'Rendition not open' : 'Rendu non ouvert'),
+      infoBody: level === 'uncut' ? (en ? 'AC-4 is not supported yet (M13): no frame navigation, no sheet. Its transport and bitrate are still measured (Bitrates tab).' : 'AC-4 n’est pas encore pris en charge (M13) : ni navigation par trame ni fiche. Son transport et son débit restent mesurés (onglet Débits).') : (en ? 'One rendition is open at a time (M8 rule). Opening audio_eng reopens the content on this rendition.' : 'Un seul rendu est ouvert à la fois (règle de M8). Ouvrir audio_eng rouvre le contenu sur ce rendu.'),
+      infoBtn: level === 'uncut' ? (en ? 'Show bitrate' : 'Voir le débit') : (en ? 'Open this rendition' : 'Ouvrir ce rendu'),
+      isTableSyn: tab === 'syntax' && level === 'table', tableTxt: en ? 'Syntax of the selected table (sections, fields, descriptors): same Syntax view as for a track, drawn when pages 1 to 7 move to this navigation.' : 'Syntaxe de la table choisie (sections, champs, descripteurs) : même vue Syntaxe que pour une piste, dessinée quand les pages 1 à 7 passeront à cette navigation.',
+      audioEx: AEX[source] || 'radio', audioOn,
+      thumbAudio: NV ? (level === 'video' || (level === 'prog' && source === 'tv') ? 'none' : AEX[source]) : 'none',
+      stripMode: NV ? (level === 'audio' ? 'strip' : (level === 'prog' ? 'ref' : 'bar')) : 'strip',
+      dataInfo: NV && NINFO[source + ':' + level] ? (() => { const I = NINFO[source + ':' + level]; return {tab: en ? I[1] : I[0], rows: I[2].map(r => [en ? r[1] : r[0], r[2]])}; })() : null,
+      dataSource: source === 'tv' && level !== 'audio' ? 'ts264' : source,
+      bitTrack: NV && TRK[source + ':' + node] ? (() => { const R = TRK[source + ':' + node]; const mb = R[5] === 'Mbit/s'; const nomTxt = mb ? (R[2] / 1000).toFixed(1).replace('.', en ? '.' : ',') + ' Mbit/s' : R[2] + ' kb/s';
+        return {pid: ND[3], name: R[0], short: R[1], nominal: R[2], vbr: R[3], ymax: R[4], unit: R[5], share: R[6], marks: R[7], cursor: R[8], axis: TAXIS[source],
+          nominalLabel: (level === 'video' ? (en ? 'average ' : 'moyen ') : (source === 'ac3' ? (en ? 'from frame sizes ' : 'tailles de trame ') : (en ? 'announced ' : 'annoncé '))) + nomTxt,
+          shareHead: R[6] ? (en ? 'Share of multiplex' : 'Part du multiplex') : (en ? 'Share' : 'Part')}; })() : null,
+      scope: !NV || level === 'root' ? '' : (level === 'prog' ? node : (ND[3] || node)), scopeLabel: ND ? ND[1] : '',
+ aq1: this.props.aq1 ?? 'table', aq2: this.props.aq2 ?? 'above', aq3: this.props.aq3 ?? 'syntax', aq4: this.props.aq4 ?? 'menu', aview: this.props.aview ?? 'main', synAudio: audioOn ? ASYN[source] : 'none', dataAudio: audioOn ? AEX[source] : 'none',
+      isSyntax: tab === 'syntax' && level !== 'table', isTiming: tab === 'timing', dataTab: tab === 'timing' ? 'ts' : 'seq', bufpass: this.props.bufpass ?? 100, timingState: Number(this.props.bufpass ?? 100) < 100 ? 'running' : 'ok', timingEx: source === 'ts264' ? 'h264drift' : (source === 'mp4' ? 'mp4' : 'hevc'), timingUnit: this.props.tunit ?? 'bands', timingHints: this.props.thints ?? 'selected', timingLayout: this.props.tlayout && this.props.tlayout !== 'auto' ? this.props.tlayout : (compact ? 'two' : 'all'), isFiche: tab === 'fiche', synSheet: audioOn ? true : fiche === 'syntax', synRaw: this.props.synraw ?? true, synHex: this.props.synhex ?? true, confStatus: (this.props.summary ?? 'status') === 'status' && source === 'ts' ? 'warn1' : 'none', ficheRaw: this.props.ficheraw ?? 'auto', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
       isSegments: tab === 'segments', isManifest: tab === 'manifest' && !split, isSplit: split, isVariants: tab === 'variants', isBoxes: tab === 'boxes', boxFile: source === 'fragment' ? 'segment' : 'mp4', boxAlone: source === 'fragment', boxMap: this.props.boxmap ?? 'band', boxSub: this.props.boxsub ?? 'tree',
       streamLabel, streamDesc, streamPid, streamTip,
       evTab: !bottomTabs, bottomTabs, showReport: !bottomTabs || btab === 'report', showEvents: bottomTabs && btab === 'events',
       btabs: [['report', s.report, s.reportTip, '8'], ['events', s.events, s.eventsTip, '61']].map(b => ({label: b[1], tip: b[2], n: b[3], sel: btab === b[0], bar: btab === b[0] ? t.acc : 'transparent', color: btab === b[0] ? t.tx : t.tx2, weight: btab === b[0] ? 600 : 400, pick: () => this.setState({btab: b[0]})})),
       treeW: compact ? 40 : 280, dataW: compact ? 40 : 308,
-      thumbH: compact ? 112 : (ott ? 144 : 132), reportH: compact ? 30 : (bottomTabs ? 240 : 212)
+      thumbH: NV ? (level === 'audio' ? (compact ? 120 : 136) : (level === 'video' || (level === 'prog' && source === 'tv') ? (compact ? 112 : 132) : (level === 'prog' ? (compact ? 120 : 136) : 44))) : (compact ? 112 : (ott ? 144 : 132)), reportH: compact ? 30 : (bottomTabs ? 240 : 212)
     };
   }
 }
