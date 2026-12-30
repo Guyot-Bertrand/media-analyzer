@@ -553,6 +553,7 @@ dependencies = [
  "ma-timing",
  "ma-tr101290",
  "ma-ts",
+ "rustix",
  "sha2",
  "thiserror",
  "url",

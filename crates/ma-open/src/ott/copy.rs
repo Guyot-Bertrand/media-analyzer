@@ -101,6 +101,7 @@ use ma_net::{HttpClient, MAX_TEXT_BYTES, NetError};
 use url::Url;
 
 mod dash;
+pub mod dir;
 mod hls;
 mod mpd;
 pub mod names;

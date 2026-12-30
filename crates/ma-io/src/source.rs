@@ -27,7 +27,8 @@ impl FileIdentity {
 
 pub struct FileSource {
     file: File,
-    path: PathBuf,
+    /// Chemin relu par [`FileSource::check_unchanged`] ; `None` : le descripteur seul fait foi.
+    path: Option<PathBuf>,
     identity: FileIdentity,
     locality: Locality,
 }
@@ -38,9 +39,24 @@ impl FileSource {
         let identity = FileIdentity::from_metadata(&file.metadata()?);
         Ok(FileSource {
             file,
-            path: path.to_path_buf(),
+            path: Some(path.to_path_buf()),
             identity,
             locality: path_locality(path),
+        })
+    }
+
+    /// Source sur un fichier déjà ouvert (copie locale confinée). `shown`, son chemin montré, ne sert
+    /// qu'à la localité : il n'est jamais rouvert ni relu, un lien posé là depuis serait suivi.
+    ///
+    /// # Errors
+    /// État du fichier illisible.
+    pub fn from_file(file: File, shown: &Path) -> Result<FileSource, IoError> {
+        let identity = FileIdentity::from_metadata(&file.metadata()?);
+        Ok(FileSource {
+            file,
+            path: None,
+            identity,
+            locality: path_locality(shown),
         })
     }
 
@@ -56,6 +72,7 @@ impl FileSource {
 
     /// Compare l'état actuel à l'identité d'ouverture : taille réduite ⇒ `Truncated` ;
     /// taille, date ou inode différents (y compris fichier remplacé ou supprimé) ⇒ `Modified`.
+    /// Une source de [`FileSource::from_file`] ne juge que son descripteur.
     pub fn check_unchanged(&self) -> Result<(), IoError> {
         let now = FileIdentity::from_metadata(&self.file.metadata()?);
         if now.len < self.identity.len {
@@ -67,7 +84,10 @@ impl FileSource {
         if now != self.identity {
             return Err(IoError::Modified);
         }
-        match std::fs::metadata(&self.path) {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        match std::fs::metadata(path) {
             Ok(m) if m.ino() == self.identity.inode => Ok(()),
             Ok(_) => Err(IoError::Modified),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(IoError::Modified),
@@ -216,6 +236,35 @@ mod tests {
         std::fs::rename(&q, &p).unwrap();
         assert!(matches!(s.check_unchanged(), Err(IoError::Modified)));
         std::fs::remove_file(&p).unwrap();
+        assert!(matches!(s.check_unchanged(), Err(IoError::Modified)));
+    }
+
+    #[test]
+    fn source_from_a_file_judges_only_its_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.ts");
+        std::fs::write(&p, pattern(1000)).unwrap();
+        let s = FileSource::from_file(File::open(&p).unwrap(), &p).unwrap();
+        let other = dir.path().join("b.ts");
+        std::fs::write(&other, vec![0; 1000]).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(&other, &p).unwrap();
+        s.check_unchanged().unwrap();
+        let mut buf = vec![0; 1000];
+        assert_eq!(s.read_at(0, &mut buf).unwrap(), 1000);
+        assert_eq!(buf, pattern(1000));
+
+        let f = File::options().write(true).open(&other).unwrap();
+        let s = FileSource::from_file(File::open(&other).unwrap(), &other).unwrap();
+        f.set_len(10).unwrap();
+        assert!(matches!(
+            s.check_unchanged(),
+            Err(IoError::Truncated {
+                expected_len: 1000,
+                actual_len: 10
+            })
+        ));
+        f.set_len(2000).unwrap();
         assert!(matches!(s.check_unchanged(), Err(IoError::Modified)));
     }
 }

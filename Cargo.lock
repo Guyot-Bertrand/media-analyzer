@@ -2709,6 +2709,7 @@ dependencies = [
  "ma-tr101290",
  "ma-trace",
  "ma-ts",
+ "rustix",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
