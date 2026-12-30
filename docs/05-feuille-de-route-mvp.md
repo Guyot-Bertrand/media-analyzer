@@ -666,9 +666,16 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
 - ~~**M-13, mesure à refaire** (relecture z5-I2)~~ Remesuré après la vague de corrections (Tâche 19, `21-mesures-m8d.md` §7.3) : 0,3 ms de parcours cumulés (médiane de trois), contre 1 700 ms avant ; seuil de 1 s tenu.
 - **Dette réseau (relecture finale, z1-m3)** : les reprises d'un téléchargement sont comptées pour tout le fichier ; un très gros fichier coupé trois fois échoue même si chaque reprise a avancé. Mineur, repoussé pour ne pas toucher à la reprise en fin de jalon ; piste : remettre le compteur à zéro après un progrès réel (16 Mio par exemple).
 - **Dette réseau (relecture finale, z1-m5)** : à l'ouverture directe, un `HEAD` refusé par un autre statut que 400, 403, 405 ou 501 est une erreur, alors que « Télécharger puis ouvrir » essaie le `GET`. Comportement déjà publié en 0.9.0 et figé par `head_404_is_not_a_fallback` ; à trancher avant de le changer.
-- **Réglé par M8g** (copie à noms fabriqués par l'application, sans arborescence reproduite), sans autre correctif d'ici là : un lien symbolique posé dans la destination par un autre programme, entre le contrôle et l'écriture d'une copie en cours (le contrôle précède chaque écriture, remplacement et suppression ; la course n'est pas fermée).
-- **Réglé par M8g**, sans autre correctif : une playlist déposée par un autre programme pendant une copie est gardée sous un autre nom juste avant l'écriture, mais pas si elle arrive entre ce contrôle et l'écriture (relecture du lot 1, n3) ; hors de l'espace de travail, chaque copie relancée d'une playlist qui a changé (direct) laisse l'ancienne à côté (« <nom>.old-1 »…), sans le dire au bilan ; un fichier à la place d'un dossier (`<hôte>/v0`) est dit « écriture impossible », sans son chemin (m4) ; une playlist servie sous le même nom que le dossier de ses segments (`/live/ch1`, `/live/ch1/seg1.ts`) ne se copie pas (`download-occupied`, N2) ; le serveur peut fournir un nom `<nom>.old-N` : la ressource est alors dite « existe déjà », ou le fichier mis de côté est pris pour elle et l'analyse de la copie est fausse, sans perte de fichier ; deux copies simultanées vers le même dossier peuvent, dans un instant très court, perdre un fichier mis de côté ; un arrêt brutal pendant l'écriture d'une playlist laisse un fichier caché `.media-analyzer-copy-….part` dans son dossier, que le balayage (racine de la destination seulement) ne retire pas (n4).
-- **Dette de la copie et du réseau (relecture du lot 1)** : une page d'erreur servie en 200, ou un `HEAD` à longueur 0, fait juger périmés les segments déjà copiés, et un échec passager du `GET` retire alors l'ancien (espace de travail seulement ; piste : longueur 0 = taille non donnée, ne retirer que sur 404 ou 410) (m2) ; deux jeux de données ZFS d'un même pool passent pour deux disques, donc les promesses des autres téléchargements n'y sont pas déduites (le disque plein reste géré) (m3) ; un segment de copie sans longueur ni blocs, coupé, est validé comme complet, la règle ne valant que pour le téléchargement simple (m5) ; la ligne d'un modèle DASH inutilisable peut citer le segment laissé en place d'une autre Representation du même dossier (n1).
+- ~~**Réglé par M8g** : un lien symbolique posé dans la destination par un autre programme, entre le contrôle et l'écriture d'une copie en cours.~~ Fait : `a_link_put_during_the_copy_is_not_followed` (`copy_layout.rs`), `racing_links_never_escape` (`copy/dir/tests.rs`). Ce que le noyau ne permet pas de fermer : « Reports de M8g ».
+- **Réglé par M8g** (relecture du lot 1) :
+  - ~~Playlist déposée par un autre programme entre le contrôle et l'écriture (n3).~~ Fait : `file_created_after_the_check_survives_commit`, `a_file_put_while_room_is_asked_is_kept`. Reste l'instant du remplacement d'un fichier de la copie : « Reports de M8g ».
+  - ~~« <nom>.old-1 »… laissés par chaque relance d'une playlist qui a changé.~~ Fait : une nouvelle copie, `changed_manifest_makes_a_second_copy`.
+  - ~~Fichier à la place d'un dossier dit « écriture impossible », sans son chemin (m4).~~ Fait : `a_file_in_place_of_a_folder_is_named`.
+  - ~~Playlist servie sous le même nom que le dossier de ses segments (N2).~~ Fait : `playlist_and_folder_of_the_same_name_are_copied`.
+  - ~~Nom `<nom>.old-N` fourni par le serveur.~~ Fait : aucun nom du serveur n'est repris, `hostile_names_never_reach_the_disk`.
+  - ~~Deux copies simultanées vers le même dossier.~~ Fait : `second_instance_is_busy`, `a_copy_being_written_is_busy_not_doubled` ; sauf sur un système de fichiers sans verrou (« Reports de M8g »).
+  - ~~Fichier partiel laissé dans un sous-dossier par un arrêt brutal (n4).~~ Fait : partiels à la racine de la copie, `killed_copy_is_swept_at_launch`, `only_free_copies_are_swept`.
+- **Dette de la copie et du réseau (relecture du lot 1)** : ~~une page d'erreur servie en 200, ou un `HEAD` à longueur 0, fait juger périmés les segments déjà copiés, et un échec passager du `GET` retire alors l'ancien (espace de travail seulement ; piste : longueur 0 = taille non donnée, ne retirer que sur 404 ou 410) (m2)~~ fait en M8g, `transient_failure_keeps_the_good_file` ; deux jeux de données ZFS d'un même pool passent pour deux disques, donc les promesses des autres téléchargements n'y sont pas déduites (le disque plein reste géré) (m3) ; un segment de copie sans longueur ni blocs, coupé, est validé comme complet, la règle ne valant que pour le téléchargement simple (m5) ; la ligne d'un modèle DASH inutilisable peut citer le segment laissé en place d'une autre Representation du même dossier (n1).
 - **Dette du moteur (relecture finale, lot 5)**, non corrigée :
   - Changer de variante peut fermer un autre fichier ouvert au même instant (z5-m1) : deux appels concurrents dans une fenêtre très courte ; touche la création de toute session.
   - `set_init_segment` ne s'annule pas (z5-m2) : l'appel va au bout des délais réseau si la session se ferme ; l'interface n'est pas figée.
@@ -701,8 +708,8 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
   - `@endNumber`, `S@n` et `S@k` sont dits ignorés (`dash-attribute-ignored`), pas pris en compte : le nombre ou les numéros des segments peuvent être faux.
 - **Table des variantes non virtualisée** : utilisable à 1 000 Representations (moins d'une seconde), pas à 10 000 (environ une minute par affichage).
 - ~~**Campagne complète de mesures** : reportée à la Tâche 17 du plan M8f (décision du porteur, 2026-12-26) ; PERF.MP4.OPEN.01 (option B, indexation en moins de 200 ms) y est jugée.~~ Faite (M8f, Tâche 17, `24-mesures-m8f.md` §1).
-- **Limites acceptées de la copie locale (NET.DL.02, NET.DL.03)** : copie déplacée ensuite vers un dossier dont le nom contient « # » ou « ? » (« &…; » aussi pour un MPD) : plus confinée pour FFmpeg ; pour un MPD, destination dont le nom contient « & » ou « $$ » : FFmpeg peut lire un dossier voisin. Décrites dans `INSTALL.md` ; la réponse de fond est M8g (noms fabriqués par l'application).
-- **Réglé par M8g**, sans correctif : un lien à la place d'une playlist déjà mise de côté (« <nom>.old-N ») reste à côté sans effet ; hors de l'espace de travail, une relance peut laisser ces fichiers (dit dans `INSTALL.md`, pas à l'écran).
+- **Limites acceptées de la copie locale (NET.DL.02, NET.DL.03)**, gardées après M8g car elles tiennent au dossier choisi par l'utilisateur : copie déplacée ensuite vers un dossier dont le nom contient « # » ou « ? » (« &…; » aussi pour un MPD) : plus confinée pour FFmpeg ; pour un MPD, destination dont le nom contient « & » ou « $$ » : FFmpeg peut lire un dossier voisin, ce que la fenêtre dit maintenant avant la copie (`ampersand_warns_for_dash_only`). Décrites dans `INSTALL.md`.
+- ~~**Réglé par M8g** : fichiers « <nom>.old-N » laissés par une relance, ou lien à la place de l'un d'eux.~~ Fait : l'application n'en crée plus, `changed_manifest_makes_a_second_copy`.
 - **Dette de lecture des segments (relecture du lot 4)** : un segment en échec peut être demandé deux fois avant d'être marqué absent, donc l'attente doublée sur un délai dépassé (r2) ; dans une playlist I-frame, une I-frame elle-même coupée est écartée sans message (r3) ; une course très étroite entre deux lectures rend une erreur de trop, la lecture suivante réussit (r4) ; un segment local supprimé après l'ouverture fait échouer tout le bloc de lecture (r5, limite écrite dans SEG.MISSING.01).
 - **Dette d'alignement HLS (relecture du lot 2)** : une variante VOD réduite à un seul segment, contre deux ailleurs, est comparée par rang et peut donner une fausse erreur (n1) ; une ligne hors des numéros listés de la variante de base est montrée « reconstituée » à tort en VOD (n2).
 - **Dette DASH (relecture du lot 3)** : la tolérance d'arrondi entre Period croît d'1 ms par Period sans `@start`, sans plafond ; avec 200 Period de ce type, un recouvrement de 150 ms n'est plus dit (n1).
@@ -897,7 +904,31 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
 
 ## Étape M8g, copie locale à noms sûrs
 
-Dernière étape de M8, en cours sur `feat/m8g`. Conception et plan : `docs/superpowers/specs/2026-12-28-m8g-copie-noms-surs-design.md` et `docs/superpowers/plans/2026-12-29-m8g-copie-noms-surs.md` (recalé le 2026-12-30 sur b4644e3f ; deux questions au porteur en fin de plan). Exigences : `requirements/m8/copie-noms-surs.yaml`. Points réglés par cette étape : « Reports de M8d », « Réglé par M8g ».
+Dernière étape de M8, en cours sur `feat/m8g`. Conception et plan : `docs/superpowers/specs/2026-12-28-m8g-copie-noms-surs-design.md` et `docs/superpowers/plans/2026-12-29-m8g-copie-noms-surs.md` (recalé le 2026-12-30 sur b4644e3f ; questions tranchées par le porteur le même jour). Exigences : `requirements/m8/copie-noms-surs.yaml`. Points réglés par cette étape : « Reports de M8d », « Réglé par M8g ».
+
+### Reports de M8g
+
+Mesures : `docs/26-mesures-m8g.md`. Limites pour l'utilisateur : `INSTALL.md`, « La copie locale ».
+
+- **À changer en 12c** (décisions du porteur, 2026-12-30), pas encore fait :
+  - Representations DASH non choisies : retirées du MPD réécrit. Aujourd'hui elles y gardent leur adresse sur le serveur.
+  - Copie d'un direct : écrite comme un contenu fini. Aujourd'hui son manifeste réécrit reste « en direct ».
+- **Comportements retenus** :
+  - Nouvelle copie un autre jour : nouvelle date, « -2 » seulement le même jour.
+  - Une playlist retirée du serveur empêche de compléter toute copie qui la contient ; sortie : déplacer la copie ou changer de destination.
+- **Confinement**, ce que le noyau ne permet pas de fermer :
+  - Sans `openat2`, un sous-dossier monté depuis le même système de fichiers n'est pas vu (lecture, écriture et suppression possibles), ni un fichier seul monté (lecture). Aucun mode ne distingue un lien dur.
+  - Entre le dernier contrôle et le renommage ou la suppression, un fichier de la copie échangé par un autre programme est perdu ; sans `RENAME_NOREPLACE` ni lien dur, un fichier créé à cet instant peut être remplacé.
+  - Sans verrou de fichier, deux instances peuvent écrire la même copie, et ses fichiers partiels ne sont pas balayés.
+  - Non essayés pour de vrai : noyau sans `openat2`, montage du même système de fichiers (droits root), système de fichiers sans verrou, sshfs, exFAT.
+- **Reprise** :
+  - La preuve d'un fichier est sa taille et sa date (`.verrou`). Copie dupliquée sans ses dates : rien n'est remplacé ni supprimé ; un fichier de la bonne taille est gardé, même sur un 404 ; si sa taille a changé sur le serveur, il est laissé et dit absent.
+  - Segment altéré : pas réparé, à supprimer à la main ; de même taille, pas vu.
+  - `correspondance.txt` changée par un autre programme pendant la copie : réécrite à la fin.
+  - Redirection vers une autre adresse à chaque fois : jamais reprise.
+- **Lecteurs** : VLC ne lit pas un `SegmentBase` dont l'init est un fichier à part (il le cherche à la racine de la copie, sans en sortir).
+- **Bornes** : réécriture d'un MPD limitée à 128 Mio de textes et d'adresses (environ 460 000 entrées).
+- **Interface** : une playlist perdue parce que trop grande est dite « réponse illisible ».
 
 ## Version complète de M8, à la fin de M8g
 
