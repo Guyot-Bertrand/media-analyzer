@@ -598,6 +598,40 @@ fn refused_text_keeps_its_lines() {
     }
 }
 
+/// Saut de ligne dans la valeur d'un attribut d'adresse, au début ou à la fin : l'adresse est réécrite, jamais
+/// refusée, et le saut suit le guillemet fermant.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn line_break_in_an_address_attribute_loses_nothing() {
+    for (before, after) in [("\n", ""), ("", "\n"), ("\r\n", "\n\n")] {
+        for set in [
+            format!(
+                "<SegmentTemplate duration=\"2\" initialization=\"{before}init.mp4{after}\" media=\"{before}seg-$Number$.m4s{after}\"/>"
+            ),
+            format!(
+                "<SegmentList duration=\"4\"><Initialization sourceURL=\"{before}http://h.test/i.mp4{after}\"/><SegmentURL media=\"{before}http://h.test/s.m4s{after}\"/></SegmentList>"
+            ),
+        ] {
+            let text = mpd_with("", "", &set, "", "");
+            for chosen in [ALL, &|r| r.rep == 0] {
+                let p = plan(&text, AT, chosen);
+                let out = run(&p, &text);
+                assert_same_lines(&text, &out.text);
+                assert_eq!(
+                    (out.refused.len(), out.uncopiable.len()),
+                    (0, 0),
+                    "{}",
+                    out.text
+                );
+                assert_faithful(&p, &out.text, &set);
+                for u in ma_dash::mpd_uris(&out.text).unwrap() {
+                    assert!(!out.text[u.range].contains(['\n', '\r']), "{}", out.text);
+                }
+            }
+        }
+    }
+}
+
 #[covers("COPY.PLAY.01")]
 #[test]
 fn mixed_choice_overrides_in_the_representation() {

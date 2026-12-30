@@ -474,6 +474,7 @@ fn after_name(text: &str, tag: usize) -> usize {
 
 /// Sauts de ligne du texte remplacé `old`, dus après ce qui le remplace : un texte refusé en entier parce qu'il se
 /// lit `file:` peut en avoir, et les éléments qui le suivent gardent leur ligne.
+/// Une valeur d'attribut n'en a jamais : [`ma_dash::plain_mpd`] les a mis après son guillemet fermant.
 fn breaks(old: &str) -> String {
     "\n".repeat(old.matches('\n').count())
 }
