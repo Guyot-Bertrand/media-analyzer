@@ -251,7 +251,7 @@
     - "Ouvrir un fichier sans ouvrir l'onglet ne lance pas la passe, avec le réglage par défaut."
     - "L'annulation prend effet en moins de 500 ms ; le calculé reste affiché et marqué partiel."
     - "Rouvrir l'onglet ne relance pas une passe terminée."
-    - "MP4 ou fMP4 distant (HLS et DASH en fMP4 compris), ou TS en HTTP simple : ni l'ouverture de l'onglet ni le réglage ne lancent la passe ; la raison est dite, avec un bouton pour la lancer (décisions du porteur, 2026-12-27 et 2026-12-30)."
+    - "MP4 ou fMP4 distant (HLS et DASH en fMP4 compris), ou TS en HTTP simple, sauf un petit fichier déjà en mémoire : ni l'ouverture de l'onglet ni le réglage ne lancent la passe ; la raison est dite, avec un bouton pour la lancer (décisions du porteur, 2026-12-27 et 2026-12-30)."
   levels: [unit, e2e]
   source: "conception M8f §5.5"
   status: implemented

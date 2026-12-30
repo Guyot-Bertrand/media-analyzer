@@ -393,8 +393,8 @@
     - "Après l'indexation, la passe démarre sans action ; réglage coupé, elle ne démarre qu'à la demande."
     - "L'annulation prend effet en moins de 500 ms ; les lignes qui en dépendent restent en attente et la passe peut être relancée."
     - "La fiche s'affiche avant la fin de la passe."
-    - "TS en HTTP simple : aucune analyse qui le relirait en entier (TR 101 290, débits, contrôle vidéo, buffers) ne part sans demande, quel que soit le réglage ; la raison est dite avec « Lancer »."
-    - "Dans un TS ou un ES brut, les images d'avant le premier point d'accès dont les paramètres (SPS, PPS) manquent sont dites non jugées, sans faute ni effet sur le verdict (décision du porteur, 2026-12-30) ; à partir de ce point, un paramètre absent est une faute."
+    - "TS en HTTP simple : aucune analyse qui le relirait en entier (TR 101 290, débits, contrôle vidéo, buffers) ne part sans demande, quel que soit le réglage ; la raison est dite avec « Lancer ». Un petit fichier déjà en mémoire n'attend pas ; un réglage TR 101 290 changé ne relance rien, et la vue dit ses résultats faits avec les anciens réglages."
+    - "Dans un TS ou un ES brut, les images d'avant le premier point d'accès dont les paramètres (SPS, PPS) manquent sont dites non jugées, sans faute ni effet sur le verdict (décision du porteur, 2026-12-30) ; à partir de ce point, un paramètre absent est une faute. Après une perte ou une PMT tardive, la cause est dite, et la vidéo n'est pas dite conforme."
     - "Tant qu'elle attend une demande, la raison et un renvoi vers « Lancer le contrôle » se lisent partout où le résultat manque : fiche, lignes en attente, rapport, barre d'état."
   levels: [unit, e2e]
   source: "conception M8e §5.5 ; décision du porteur (2026-12-27)"
