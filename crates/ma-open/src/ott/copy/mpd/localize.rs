@@ -472,6 +472,12 @@ fn after_name(text: &str, tag: usize) -> usize {
     tag + n.unwrap_or(rest.len())
 }
 
+/// Sauts de ligne du texte remplacé `old`, dus après ce qui le remplace : un texte refusé en entier parce qu'il se
+/// lit `file:` peut en avoir, et les éléments qui le suivent gardent leur ligne.
+fn breaks(old: &str) -> String {
+    "\n".repeat(old.matches('\n').count())
+}
+
 /// ` name="v"`, échappé.
 fn attribute(name: &str, v: &str) -> String {
     format!(" {name}=\"{}\"", written("", v))
@@ -979,7 +985,8 @@ impl<'t> Localizer<'t, '_, '_> {
                 self.declared(info.filter(|i| u.tag < i.end), u, v)
             };
             self.written.add(&by);
-            self.edit(u.range.clone(), written("", &by))?;
+            let by = written("", &by) + &breaks(&self.text[u.range.clone()]);
+            self.edit(u.range.clone(), by)?;
         }
         Ok(())
     }
@@ -1062,7 +1069,7 @@ impl<'t> Localizer<'t, '_, '_> {
             let v = ma_dash::uri_value(&text[r.clone()], same[0].attr.is_some());
             if !v.as_deref().is_some_and(|v| self.written.has(v)) {
                 self.refuse(refused_url(v.as_deref().unwrap_or(&text[r.clone()])))?;
-                out.replace(r, REFUSED_URI)?;
+                out.replace(r, &format!("{REFUSED_URI}{}", breaks(&text[r.clone()])))?;
             }
         }
         if let Some(changed) = out.finish()? {

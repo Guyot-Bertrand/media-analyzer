@@ -578,6 +578,26 @@ fn element_lines_unchanged() {
     }
 }
 
+/// Texte de plusieurs lignes, hors de toute URI, refusé en entier parce qu'il se lit `file:` : ses sauts de ligne
+/// restent, et les éléments qui le suivent gardent leur ligne (cible de fuzzing `copy_rewrite`).
+#[covers("COPY.PLAY.01")]
+#[test]
+fn refused_text_keeps_its_lines() {
+    for stray in [
+        "\n file:iod id=\"b\"\n c:d\n",
+        "file:///etc/passwd\r\nx\n\n",
+        "<Title>\nfile:///k\ny</Title>\n",
+    ] {
+        let text = mpd_with(stray, stray, NUMBERED, "", "");
+        let p = plan(&text, AT, ALL);
+        let out = run(&p, &text);
+        assert_same_lines(&text, &out.text);
+        assert!(!out.text.contains("file:"), "{}", out.text);
+        assert_eq!(out.refused.len(), 2, "{stray:?}");
+        assert_faithful(&p, &out.text, stray);
+    }
+}
+
 #[covers("COPY.PLAY.01")]
 #[test]
 fn mixed_choice_overrides_in_the_representation() {
