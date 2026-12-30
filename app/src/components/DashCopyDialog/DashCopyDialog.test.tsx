@@ -146,11 +146,8 @@ describe("DASH copy dialog", () => {
       message: {
         id: "download-location-refused",
         params: [
-          ["kind", text("dash")],
-          ["place", text("folder")],
-          ["cause", text("character")],
-          ["character", text("?")],
-          ["url", text(URL)],
+          ["cause", text("cut")],
+          ["character", text("#")],
         ],
       },
     };
@@ -159,7 +156,8 @@ describe("DASH copy dialog", () => {
     // Rien n'a été lancé : pas d'« Échec du téléchargement ».
     expect(failed).toHaveTextContent(/^\S*Copie impossible/);
     expect(failed).not.toHaveTextContent("Échec du téléchargement");
-    expect(failed).toHaveTextContent("le dossier choisi contient le caractère « ? »");
+    expect(failed).toHaveTextContent("le chemin du dossier choisi contient « # »");
+    expect(failed).toHaveTextContent("FFmpeg coupe le chemin à ce caractère");
     expect(failed).toHaveTextContent("Choisissez une autre destination.");
     expect(within(dialog).getByTestId("dash-copy-start")).toHaveAttribute("aria-disabled", "true");
   });
