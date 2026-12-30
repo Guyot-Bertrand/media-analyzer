@@ -1,0 +1,484 @@
+# Navigation par la sélection dans l'arbre (étape M9-0a)
+# À valider par le porteur. Conception approuvée le 2026-12-30 :
+# docs/superpowers/specs/2026-12-30-m9-0a-navigation-design.md ; maquettes : docs/design/HANDOFF.md, « Navigation par la
+# sélection dans l'arbre » (le tableau fait foi), planche NavMatrice et écrans Nav*.
+#
+# Lot V1 : le modèle de xtask (`Lot`) n'a pas de lot M9 ; la feuille de route rattache M9 au lot V1.
+#
+# Règles communes :
+#   - La sélection est le nœud choisi dans l'arbre ; son niveau (racine, programme, piste, table, boîte, données, élément
+#     non ouvert) donne les onglets, le panneau Données, la bande du bas et le filtre du rapport.
+#   - « Hors sélection » : enregistré, mais écarté de la liste par le filtre de la sélection.
+#   - Hors de M9-0a : trames audio et ouverture sans vidéo (M9-0b), syntaxe audio (M9a), forme d'onde, loudness et
+#     synchronisation (M9b, M9c), analyse des pistes de données (M10).
+#
+# Exigences déjà validées dont un critère change avec cette étape (à réécrire à la validation, pas ici) :
+#   mvp/interface.yaml  : UI.TABS.01 (onglets d'un flux audio) → NAV.LEVEL.06
+#   mvp/navigation.yaml : NAV.ERR.01 (première erreur de tr_cc) → NAV.ISSUE.01 ; NAV.KEY.01 (raccourcis d'image) → NAV.SEL.05
+#   m8/interface.yaml   : UI.SEG.TAB.01, UI.SEG.TRANSPORT.01 (place des onglets) → NAV.LEVEL.02, NAV.LEVEL.04
+
+# ── Sélection et fil d'Ariane ─────────────────────────────────────────────────
+
+- id: NAV.SEL.01
+  title: "La sélection dans l'arbre décide de la fenêtre"
+  description: "Choisir un nœud de l'arbre change ensemble les onglets, le panneau Données, la bande du bas et le filtre du rapport, selon le tableau de la passation."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Sur `ts_ref`, choisir tour à tour la racine, la PAT, le programme, la vidéo 0x0100 et l'audio 0x0101 donne chaque fois les quatre parties du même niveau, jamais un mélange de deux niveaux."
+    - "Le résultat est le même à la souris, au clavier dans l'arbre et depuis le rail d'icônes de l'arbre replié."
+    - "Alt+1 à Alt+n activent les onglets du niveau, dans l'ordre affiché."
+    - "La barre d'état reste globale : fichier, avancement et résumé de conformité ne changent pas avec la sélection."
+  levels: [ui, e2e]
+  source: "conception M9-0a, « Intention », « Buts » ; HANDOFF, Navigation (tableau) ; maquette NavMatrice"
+  status: validated
+
+- id: NAV.SEL.02
+  title: "Sélection à l'ouverture"
+  description: "À l'ouverture, la piste vidéo par défaut est sélectionnée et l'écran d'arrivée est celui d'avant l'étape. Sans vidéo analysée, la racine est sélectionnée."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "`ts_ref`, `mp4_h264_aac` et `es_h264` s'ouvrent sur leur vidéo : onglet Vidéo, image 0, vignettes."
+    - "Un manifeste sans variante analysée s'ouvre sur sa racine, onglet Variantes ; un MP4 audio seul, onglet Transport, comme avant l'étape."
+    - "Fermer un fichier sur la sélection de l'audio puis le rouvrir sélectionne de nouveau la vidéo par défaut."
+  levels: [ui, e2e]
+  source: "conception M9-0a, « Choix du rédacteur », « Ce qui ferait échouer l'étape » ; liens STRUCT.TREE.06, DASH.VAR.04"
+  status: validated
+
+- id: NAV.SEL.03
+  title: "Fil d'Ariane"
+  description: "La barre d'onglets montre le chemin de la racine à l'élément sélectionné, à la place de « Flux sélectionné ». Chaque segment est un bouton qui sélectionne son niveau."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Sur la vidéo de `ts_ref`, le fil donne le fichier, le programme et la piste ; cliquer sur le programme le sélectionne aussi dans l'arbre."
+    - "Chaque segment s'atteint et s'active au clavier, et son infobulle dit qu'il remonte à ce niveau ; le dernier est annoncé comme la sélection courante."
+    - "À 1366 × 768, le fil et les onglets tiennent sans défilement horizontal de la fenêtre ; un libellé coupé reste lisible en entier dans son infobulle."
+  levels: [ui]
+  source: "HANDOFF, Navigation (Fil d'Ariane) ; maquettes NavTV_v, NavRadioPortable"
+  status: validated
+
+- id: NAV.SEL.04
+  title: "Onglet gardé entre pistes du même type"
+  description: "D'une piste à une autre du même type, l'onglet ouvert est gardé ; quand le niveau change, le premier onglet du niveau s'ouvre."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Sur `ts_two_videos`, onglet Syntaxe ouvert sur 0x0100, choisir 0x0110 laisse l'onglet Syntaxe, sur la nouvelle piste."
+    - "De la vidéo (onglet Débits) au programme, l'onglet Pistes s'ouvre ; du programme à la vidéo, l'onglet Vidéo."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Buts » ; HANDOFF, Navigation (Onglet conservé)"
+  status: validated
+
+- id: NAV.SEL.05
+  title: "Image courante gardée hors d'une piste vidéo"
+  description: "Sur la racine, un programme, une table ou une autre piste, l'image courante reste celle de la dernière vidéo examinée, et les raccourcis d'image n'agissent pas."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "De l'image 40 de la vidéo à la racine, puis retour à la vidéo : l'image 40 est affichée."
+    - "Sur un programme, une table ou une piste audio, ←, →, Ctrl+←, Ctrl+→, Début, Fin et Ctrl+G ne changent pas l'image courante."
+  levels: [ui]
+  source: "conception M9-0a, « Choix du rédacteur » ; HANDOFF, Comportements (Repère courant)"
+  status: validated
+
+# ── Niveaux ───────────────────────────────────────────────────────────────────
+
+- id: NAV.LEVEL.01
+  title: "Racine d'un TS"
+  description: "Onglets Transport et Débits de tout le multiplex, panneau Données du fichier, barre de position seule, rapport complet."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Sur la racine de `ts_ref`, les onglets sont Transport puis Débits ; Débits a une série par PID."
+    - "Le panneau Données donne nom, format, taille, durée, nombre de programmes, pistes et débit total."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Racine) ; maquettes NavTV_ts, NavTS264_root"
+  status: validated
+
+- id: NAV.LEVEL.02
+  title: "Racine d'un manifeste HLS, CMAF ou DASH"
+  description: "Onglets Variantes et Manifeste, panneau Données du manifeste, barre de position seule, rapport complet."
+  domain: F14
+  lot: V1
+  acceptance:
+    - "La racine de `hls_ts_ref`, `hls_cmaf` et `dash_multiperiod` a les onglets Variantes et Manifeste, qu'une variante soit analysée ou non."
+    - "Le panneau Données donne l'adresse, le type et le nombre de variantes et de rendus ; pour un MPD, aussi les Period et le profil."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Racine) ; conception M9-0a, « Choix faits à la relecture » (Variantes d'un DASH) ; maquette NavHLS_root"
+  status: validated
+
+- id: NAV.LEVEL.03
+  title: "Racine d'un MP4, d'un MOV ou d'un fragment"
+  description: "Onglets Transport (résumé des pistes), Débits et Boîtes ; Segments en plus pour un MP4 fragmenté local. Un fragment ouvert seul a l'onglet Boîtes."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "La racine de `mp4_h264_aac` a Transport, Débits et Boîtes ; celle de `fmp4_ref` a aussi Segments, un fragment par ligne."
+    - "La racine de `frag_lone` a Boîtes, et Ctrl+I demande toujours le segment d'initialisation."
+    - "Le panneau Données donne nom, marque, taille, durée et pistes."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Racine) ; conception M9-0a, « Choix faits à la relecture » ; liens UI.MP4.FRAG.01, UI.BOX.01"
+  status: validated
+
+- id: NAV.LEVEL.04
+  title: "Programme, variante, Period, AdaptationSet et Representation"
+  description: "Onglets Pistes et Débits ; pour un contenu HLS, CMAF ou DASH analysé, aussi Segments, Manifeste et Transport."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Le programme de `ts_ref` a Pistes puis Débits ; le panneau Données donne service, PMT, porteur du PCR et pistes."
+    - "La variante analysée de `hls_ts_ref`, celle de `hls_cmaf` et la Representation analysée de `dash_template_number` ont en plus Segments, Manifeste et Transport, ce dernier avec le bandeau du segment courant."
+    - "Le panneau Données d'une variante donne débit annoncé, codecs, conteneur et nombre de segments par origine."
+    - "Choisir une Period ou un AdaptationSet ouvre les mêmes onglets, limités à ce qu'il contient."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Programme · variante · Representation) ; conception M9-0a, « Choix faits à la relecture » ; maquettes NavTS_prog, NavDASH_p0"
+  status: validated
+
+- id: NAV.LEVEL.05
+  title: "Piste vidéo"
+  description: "Onglets Vidéo, Syntaxe, Débits de la piste et Timing, quel que soit le conteneur ; panneau Données de l'image courante et vignettes."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "La vidéo de `ts_ref`, `mp4_h264_aac`, `hls_ts_ref`, `hls_cmaf` et `dash_template_number` a ces quatre onglets, dans cet ordre."
+    - "La vidéo d'un fragment ouvert seul garde Vidéo et Syntaxe, sans Timing."
+    - "Un ES brut vidéo, dont l'arbre n'a qu'un élément, garde tous les onglets qu'il avait avant l'étape."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Piste vidéo) ; conception M9-0a, « Choix faits à la relecture » ; maquettes NavTV_v, NavHLS_vid, NavFrag_ft1"
+  status: validated
+
+- id: NAV.LEVEL.06
+  title: "Piste audio avant la navigation par trame"
+  description: "En attendant M9-0b, une piste audio a les onglets Piste et Débits. Piste donne ce que le conteneur en dit et annonce que les trames viennent à l'étape suivante."
+  domain: F9
+  lot: V1
+  acceptance:
+    - "Sur 0x0101 de `ts_ref`, l'onglet Piste donne PID, descripteur et langue ; ni Vidéo, ni Syntaxe, ni Timing ne sont proposés."
+    - "La bande du bas est la barre de position seule."
+    - "Aucun vert ni « conforme » n'est affiché dans ces onglets : rien de l'audio n'est jugé."
+    - "Le groupe des pistes alignées reste dans le panneau Données d'une image."
+  levels: [ui]
+  source: "conception M9-0a, « Choix du rédacteur » ; HANDOFF, M9 (règles propres à l'audio) ; lien DATA.ALIGN.01"
+  status: validated
+
+- id: NAV.LEVEL.07
+  title: "Piste non découpée ou piste de données"
+  description: "Une piste que l'application n'analyse pas (AC-4, DTS, piste chiffrée, sous-titres, SCTE-35, ID3, texte, EventStream) a l'onglet Piste, qui en dit la raison, et l'onglet Débits quand elle a un PID."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "L'AC-4 0x0105 de `ts_unsupported` et les sous-titres 0x0103 de `ts_ref` disent chacun leur raison et l'étape prévue ; un bouton mène à l'onglet Débits."
+    - "Le panneau Données donne PID, stream_type, descripteur, langue et débit mesuré ; ce qui manque au flux est dit absent, pas inventé."
+    - "L'EventStream de `dash_events` ou une piste de texte a l'onglet Piste seul."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Piste non découpée ; niveau data) ; conception M9-0a, « Choix faits à la relecture » ; maquettes NavTV_a4, NavTS_sub, NavDASH_ev0"
+  status: validated
+
+- id: NAV.LEVEL.08
+  title: "Variante ou rendu non ouvert"
+  description: "Un élément du manifeste qui n'est pas analysé montre une carte : son état, la raison et l'action possible."
+  domain: F14
+  lot: V1
+  acceptance:
+    - "La carte d'une variante non analysée propose « Analyser cette variante », avec le même effet que l'action de sa ligne dans l'arbre."
+    - "Une variante injoignable donne la cause (code HTTP ou réseau) et propose de réessayer."
+    - "Un rendu audio séparé dit qu'un seul média est ouvert à la fois et propose de l'ouvrir ; son ouverture montre ce qu'elle montrait avant l'étape."
+    - "Sélectionner un élément non ouvert ne ferme ni ne rouvre rien : la variante analysée le reste."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, rendu non ouvert ; niveau closed) ; maquettes NavHLS_v720, NavHLS_afra ; liens UI.OTT.TREE.01, DASH.VAR.03"
+  status: validated
+
+- id: NAV.LEVEL.09
+  title: "Boîte, moov et segment d'initialisation"
+  description: "Choisir une boîte, le moov ou un segment d'initialisation dans l'arbre ouvre l'onglet Boîtes sur cet élément."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Sur `mp4_h264_aac`, choisir moov ouvre l'onglet Boîtes, moov choisi et visible ; le panneau Données en donne le type, l'offset et la taille."
+    - "Sur `hls_cmaf`, choisir le segment d'initialisation montre ses boîtes."
+  levels: [ui]
+  source: "HANDOFF, Navigation (niveau box) ; conception M9-0a, « Choix faits à la relecture » ; maquette NavMP4_moov"
+  status: validated
+
+- id: NAV.BAND.01
+  title: "Bande du bas selon le niveau"
+  description: "Vignettes sur une piste vidéo ; vignettes de la vidéo de référence sur un programme ou une variante ; ailleurs, barre de position seule, avec ses repères et ses clics."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Sur le programme 2 de `mpts_3prog`, les vignettes sont celles de sa vidéo (numéros incrustés à partir de 1000), avec la mention « piste de référence »."
+    - "Le programme 2 de `tr_cc`, sans vidéo, a la barre de position seule, en attendant les trames audio (M9-0b)."
+    - "Sur la racine de `tr_cc`, la barre garde ses repères d'erreurs, et la partie non indexée reste hachurée pendant l'indexation."
+    - "Un clic dans la barre change l'image courante sans changer la sélection."
+    - "La place libérée par les vignettes revient à la vue centrale."
+  levels: [ui]
+  source: "HANDOFF, Navigation (tableau, Bande du bas ; modes ref et bar) ; liens NAV.BAR.01, NAV.BAR.02"
+  status: validated
+
+# ── Rapport filtré ────────────────────────────────────────────────────────────
+
+- id: RPT.SCOPE.01
+  title: "Rapport filtré par la sélection"
+  description: "Le rapport ne liste que les messages de la sélection. Un bandeau le dit et propose « Tout afficher », qui sélectionne la racine."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Sur `tr_cc`, choisir 0x0100 ne laisse qu'une des 6 erreurs 1.4, et 0x0101 les 5 autres ; le bandeau nomme la piste."
+    - "« Tout afficher » sélectionne la racine : les 14 messages sont listés et le bandeau disparaît."
+    - "Les filtres par type, famille, sous-famille et recherche s'ajoutent à celui de la sélection et sont gardés quand elle change ; les compteurs suivent."
+  levels: [unit, ui, e2e]
+  source: "conception M9-0a, « Buts » ; HANDOFF, Navigation (Report) ; maquette M9aReportFiltre ; lien RPT.FILTER.01"
+  status: validated
+
+- id: RPT.SCOPE.02
+  title: "Messages hors sélection annoncés"
+  description: "Le bandeau donne le nombre de messages hors sélection, par gravité, avec la LED de la plus haute : aucun message n'est caché en silence."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Sur 0x0100 de `tr_cc`, le bandeau annonce 5 erreurs hors sélection, avec la LED d'erreur."
+    - "Messages de la sélection et messages hors sélection font toujours le total du rapport, y compris pendant une analyse."
+    - "Rapport replié sur sa ligne de titre, le nombre hors sélection et sa LED restent visibles."
+    - "Un message sans élément de l'arbre (`tr-format-unsupported` de `tts_h264`) n'est listé qu'à la racine, et compté hors sélection ailleurs."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Buts », « Ce qui ferait échouer l'étape » ; HANDOFF, Navigation (Report)"
+  status: validated
+
+- id: RPT.SCOPE.03
+  title: "Portée d'un programme, d'une piste et d'une table"
+  description: "Programme : ses PID, sa PMT et son PCR. Piste : son PID, messages de transport compris. Table : son PID."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Sur `tr_cc`, le programme 1 montre les 6 erreurs 1.4 ; le programme 2 n'en montre aucune."
+    - "Un message sur un PID partagé par deux programmes est montré pour chacun."
+    - "Sur `tr_crc`, la PAT montre l'erreur 2.2 du PID 0x0000 et pas celle de la SDT ; la PMT, celle du PID 0x1000."
+    - "Un message sur un PCR porté par un PID dédié est montré pour le programme qui l'utilise."
+  levels: [unit]
+  source: "conception M9-0a, « Choix faits à la relecture » (Filtres)"
+  status: validated
+
+- id: RPT.SCOPE.04
+  title: "Portée d'une variante, d'une Period et d'une boîte"
+  description: "Variante ou Period : sa playlist ou sa description, ses segments et leurs pistes. Boîte : elle et son contenu. Piste MP4 : ses messages."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Sur `hls_ts_faults`, choisir une variante montre les messages de sa playlist, de ses segments et de ses pistes, et aucun de l'autre variante."
+    - "Sur `dash_multiperiod`, chaque Period ne montre que ses messages."
+    - "Sur un MP4 fautif, moov montre aussi les messages de ses pistes ; une piste, les siens seulement."
+  levels: [unit]
+  source: "conception M9-0a, « Choix faits à la relecture » (Filtres) ; liens RPT.POS.01, RPT.POS.02"
+  status: validated
+
+- id: RPT.SCOPE.05
+  title: "Aller à un message d'un autre élément"
+  description: "Aller à un message qui porte sur un autre élément que la sélection montre cet élément dans la fenêtre ; le rapport garde son filtre jusqu'à une sélection dans l'arbre ou le fil d'Ariane."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Programme 1 de `tr_cc` sélectionné, aller à une erreur 1.4 de 0x0101 : onglets, panneau Données et fil d'Ariane passent à 0x0101 ; le rapport liste toujours les messages du programme 1."
+    - "Le bandeau du rapport nomme l'élément du filtre, pas celui que montre la fenêtre."
+    - "Choisir ensuite un nœud de l'arbre ou un segment du fil d'Ariane remet le filtre sur la sélection."
+  levels: [ui, e2e]
+  source: "décision du porteur (2026-12-30) ; conception M9-0a, « Choix faits à la relecture » ; lien RPT.NAV.01"
+  status: validated
+
+- id: RPT.SCOPE.06
+  title: "Exports indépendants de la sélection"
+  description: "Les exports du rapport, le CSV et le diagnostic ne sont pas réduits par la sélection ; l'export d'une vue suit ce qu'elle affiche."
+  domain: F17
+  lot: V1
+  acceptance:
+    - "Sur `tr_cc`, le CSV du rapport exporté depuis 0x0100 est identique à celui exporté depuis la racine, aux mêmes filtres de type, de famille et de recherche."
+    - "Le dialogue d'export annonce le nombre de messages qui seront écrits, hors sélection compris."
+    - "Le diagnostic contient les mêmes messages quelle que soit la sélection."
+    - "L'export de la vue Débits d'une piste ne contient que cette piste."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Choix du rédacteur » ; liens RPT.EXPORT.01, DIAG.EXPORT.01"
+  status: validated
+
+- id: NAV.ISSUE.01
+  title: "Erreur suivante et précédente dans la sélection"
+  description: "F8 et Maj+F8 parcourent les erreurs et avertissements que le filtre de la sélection laisse dans le rapport ; à la racine, tous."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Depuis l'image 0 de `tr_cc`, vidéo 0x0100 sélectionnée, F8 mène à l'erreur 1.4 du paquet 31 922, la seule de cette piste."
+    - "Depuis la racine, F8 parcourt les erreurs et avertissements de tous les PID, dans l'ordre du fichier, et le rapport reste complet."
+    - "Sans message dans la sélection, les commandes sont inactives et leur infobulle dit combien il y en a hors sélection."
+  levels: [ui, e2e]
+  source: "conception M9-0a, « Choix du rédacteur » ; lien NAV.ERR.01"
+  status: validated
+
+- id: NAV.ISSUE.02
+  title: "Erreur suivante sans image"
+  description: "Quand le message visé n'a pas d'image, F8 choisit sa ligne dans le rapport et y place la barre de position."
+  domain: F2
+  lot: V1
+  acceptance:
+    - "Vers un message qui a une position mais pas d'image, F8 choisit sa ligne, la rend visible et place la barre à cette position ; l'image courante ne change pas."
+    - "Un message sans image ni position est choisi, et la barre ne bouge pas."
+  levels: [ui]
+  source: "conception M9-0a, « Choix faits à la relecture » (F8 sans image)"
+  status: validated
+
+# ── Débits et pistes ──────────────────────────────────────────────────────────
+
+- id: TS.BR.03
+  title: "Débits d'une piste seule"
+  description: "Sur une piste, l'onglet Débits montre son seul débit dans le temps, son minimum, sa moyenne, son maximum et sa part du multiplex, avec le débit annoncé (ou moyen) en tireté et les pertes à leur instant."
+  domain: F6
+  lot: V1
+  acceptance:
+    - "Sur 0x0100 de `ts_cbr25`, une seule série ; minimum, moyenne, maximum et part égalent ceux de la ligne de ce PID à la racine."
+    - "Sur 0x0101 de `tr_cc`, chaque perte signalée par une erreur 1.4 est marquée à l'instant du paquet, par une forme et un texte en plus de la couleur ; 0x0201, sans perte, n'a aucune marque."
+    - "Un clic sur le graphe mène à l'image correspondante sans changer la sélection."
+    - "Une piste sans aucun paquet (0x0105 de `ts_unsupported`) le dit, au lieu d'un débit nul sans explication."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Buts » ; HANDOFF, Navigation (Débits sur une piste) ; maquettes NavTV_v_debit, NavTV_a1_debit ; liens TS.BR.01, TS.BR.02"
+  status: validated
+
+- id: TS.BR.04
+  title: "Source du débit annoncé"
+  description: "Le débit annoncé est celui du manifeste, sinon celui du descripteur, sinon celui du flux ; sa source est écrite à côté. Sans annonce, le tireté est la moyenne mesurée, dite « moyen »."
+  domain: F6
+  lot: V1
+  acceptance:
+    - "Trois cas construits, un par source, donnent la valeur attendue et le nom de la source ; quand deux sources existent, la première dans cet ordre est retenue."
+    - "Sans aucune source, le mot « annoncé » n'apparaît pas."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Choix faits à la relecture » (Débits)"
+  status: validated
+
+- id: TS.BR.05
+  title: "Débits d'un programme"
+  description: "Sur un programme, l'onglet Débits montre une série par PID du programme et leur total."
+  domain: F6
+  lot: V1
+  acceptance:
+    - "Sur le programme 1 de `mpts_3prog`, aucun PID d'un autre programme n'apparaît, et le total égale la somme des séries affichées."
+    - "La part de chaque PID dit à quoi elle se rapporte, programme ou multiplex."
+  levels: [unit, ui]
+  source: "HANDOFF, Navigation (tableau, Programme) ; maquette NavMatrice (Débits)"
+  status: validated
+
+- id: TS.BR.06
+  title: "Débits sans objet"
+  description: "Là où l'application n'a pas d'analyse de débit, l'onglet Débits dit « sans objet » et pourquoi."
+  domain: F6
+  lot: V1
+  acceptance:
+    - "Pour chaque conteneur ouvert, l'onglet Débits montre des mesures là où il en montrait avant l'étape, et ailleurs la raison de leur absence ; jamais une vue vide ni un zéro."
+  levels: [ui]
+  source: "conception M9-0a, « Choix faits à la relecture » (Débits)"
+  status: validated
+
+- id: NAV.TRACKS.01
+  title: "Vue Pistes d'un programme"
+  description: "L'onglet Pistes montre toutes les pistes du programme ou de la variante sur un axe de temps commun : débit, pertes et nature de chacune."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Sur le programme 1 de `tr_cc`, une ligne par piste de l'arbre ; les pertes de 0x0101 sont marquées à leur instant et comptées."
+    - "Une piste non découpée ou de données a sa ligne, hachurée, avec sa raison."
+    - "Là où le débit n'est pas analysé, la ligne garde la piste et dit pourquoi son débit manque."
+  levels: [ui]
+  source: "conception M9-0a, « Buts » ; HANDOFF, Navigation ; maquettes NavTS_prog, NavTV_prog"
+  status: validated
+
+# ── Tables PSI/SI ─────────────────────────────────────────────────────────────
+
+- id: PSI.TREE.01
+  title: "Ligne PMT sous chaque programme"
+  description: "L'arbre a une ligne « PMT » sous chaque programme, avec son PID, comme la ligne PAT. Le programme garde son propre nœud."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Sur `mpts_3prog`, chacun des 3 programmes a sa ligne PMT ; choisir le programme ouvre Pistes, choisir sa PMT ouvre Syntaxe."
+    - "La LED et les compteurs de la ligne PMT sont ceux des messages de son PID."
+  levels: [unit, ui]
+  source: "décision du porteur (2026-12-30) ; conception M9-0a, « Choix faits à la relecture » (PMT)"
+  status: validated
+
+- id: PSI.VIEW.01
+  title: "Syntaxe d'une table"
+  description: "Choisir la PAT, une PMT, la SDT ou la CAT ouvre l'onglet Syntaxe sur la section : en-tête, boucle et descripteurs, CRC_32 et hexadécimal. Le panneau Données donne PID, version et nombre de sections."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Sur `ts_ref`, les champs de la PAT, de la PMT et de la SDT, et sur `ts_tr` ceux de la CAT, égalent ceux d'une référence indépendante (TSDuck), descripteurs compris."
+    - "Un descripteur que l'application ne décode pas est montré avec son étiquette, sa longueur et ses octets."
+    - "Choisir un champ surligne ses octets dans l'hexadécimal, et l'inverse."
+    - "La vue n'a pas de fiche, et la barre de position est seule en bas."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Buts » ; HANDOFF, Navigation (Tables PSI/SI) ; maquettes NavTS_pat, NavTS_sdt"
+  status: validated
+
+- id: PSI.VIEW.02
+  title: "CRC_32 vérifié ou faux"
+  description: "Le CRC_32 de la section affichée est recalculé ; un CRC faux est montré comme tel, avec la valeur lue et la valeur calculée."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Sur `ts_ref`, le CRC_32 de la PAT est dit vérifié."
+    - "Sur `tr_crc`, la section de PMT au CRC faux se consulte ; elle est marquée en erreur, avec les deux valeurs, et n'est jamais présentée comme la version courante valide."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Choix faits à la relecture » (Tables) ; lien TS.TR2.CRC.01"
+  status: validated
+
+- id: PSI.VIEW.03
+  title: "Versions et sections d'une table"
+  description: "La vue montre la version courante de la table et liste les versions rencontrées ; une table en plusieurs sections les liste toutes."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Sur un TS construit dont la PMT change deux fois de version, la liste donne les trois versions avec la position de leur première apparition ; en choisir une l'affiche."
+    - "Une SDT construite en deux sections les liste toutes les deux, et une section manquante est dite manquante."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Choix faits à la relecture » (Tables)"
+  status: validated
+
+- id: PSI.ROBUST.01
+  title: "Tables corrompues ou absentes"
+  description: "Une section tronquée ou incohérente se lit jusqu'où elle est lisible, sans plantage ; une table absente du flux est dite absente."
+  domain: F1
+  lot: V1
+  acceptance:
+    - "Des sections tronquées, à longueurs de boucle ou de descripteur fausses, donnent les champs lus et l'endroit de l'arrêt, jamais un plantage ni une boucle sans fin."
+    - "Un programme annoncé par la PAT dont la PMT n'arrive jamais garde sa ligne PMT, et la vue dit qu'aucune section n'a été reçue."
+  levels: [unit, ui]
+  source: "conception M9-0a, « Choix faits à la relecture » (Tables) ; lien SYN.ROBUST.01"
+  status: validated
+
+# ── Non-régression et performances ────────────────────────────────────────────
+
+- id: NAV.KEEP.01
+  title: "Aucune vue ni action perdue"
+  description: "Chaque vue et chaque action disponibles avant l'étape restent accessibles, au plus par la sélection du nœud qui les porte."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Un inventaire des vues, entrées de menu, raccourcis et actions de l'arbre, relevé avant l'étape pour TS, ES brut, MP4, MP4 fragmenté, fragment seul, HLS, CMAF et DASH, est rejoué : chaque entrée est atteinte."
+    - "« Analyser cette variante » et « Reconstituer les segments non listés » restent sur les lignes de l'arbre."
+    - "Un lien d'une vue vers une autre (message vers Timing, Manifeste ou Boîtes, fiche vers message) ouvre la vue cible et sélectionne le nœud qui la porte."
+    - "Codec, profil, définition et cadence de la vidéo, que « Flux sélectionné » donnait, restent lisibles sur la piste vidéo."
+  levels: [ui, e2e]
+  source: "conception M9-0a, « Ce qui ferait échouer l'étape », « Choix faits à la relecture »"
+  status: validated
+
+- id: PERF.NAV.01
+  title: "Changement de sélection sans attente, ouverture pas ralentie"
+  description: "Choisir un autre nœud répond tout de suite sur un fichier long, rapport filtré compris, et ce que l'étape lit en plus ne se sent pas à l'ouverture."
+  domain: TRANS
+  lot: V1
+  acceptance:
+    - "Sur `mpts_long` (1 h, 6 programmes), indexation finie, les onglets et le panneau Données du nouveau nœud sont affichés en moins de 200 ms au p95 (seuil proposé, à confirmer par la mesure)."
+    - "Sur `mpts_long`, la vue Pistes d'un programme et les débits d'une piste sont affichés en moins de 1 s au p95 (seuil proposé)."
+    - "Sur `tr_flood_5m` (5 millions de messages), le rapport filtré et le nombre hors sélection sont affichés en moins de 1 s, comme l'ouverture du rapport (RPT.SCALE.01)."
+    - "L'indexation de `mpts_long` et son analyse TR 101 290 durent chacune au plus 1,02 fois leur durée d'avant l'étape."
+  levels: [measure]
+  source: "conception M9-0a ; durées typiques données par le porteur (quelques minutes, jusqu'à 2 h) ; liens RPT.SCALE.01, PERF.OPEN.01"
+  status: validated
