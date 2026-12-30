@@ -2737,6 +2737,7 @@ dependencies = [
 name = "ma-testkit"
 version = "0.9.1"
 dependencies = [
+ "anyhow",
  "fluent-syntax",
  "ma-bits",
  "ma-core",
