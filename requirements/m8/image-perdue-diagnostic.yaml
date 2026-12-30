@@ -15,7 +15,7 @@
     - "Le résultat vaut pour H.264, HEVC et MPEG-2."
   levels: [unit]
   source: "conception M8f-bis, « Image retrouvée »"
-  status: validated
+  status: implemented
 
 - id: LOST.PIC.02
   title: "Capture commençant au milieu d'une image"
@@ -28,7 +28,7 @@
     - "Une capture qui commence sur un début d'image et sans perte a les mêmes entrées et les mêmes numéros qu'avant."
   levels: [unit]
   source: "conception M8f-bis ; décision du porteur (choix 1)"
-  status: validated
+  status: implemented
 
 - id: LOST.PIC.03
   title: "Plusieurs images perdues"
@@ -43,7 +43,7 @@
     - "À cadence variable ou non établie, une case n'est créée que si au moins une image manque à coup sûr, ou si l'horloge saute à cet endroit."
   levels: [unit]
   source: "conception M8f-bis ; décisions du porteur du 2026-12-28"
-  status: validated
+  status: implemented
 
 - id: LOST.UI.01
   title: "Case, libellé et détail"
@@ -57,7 +57,7 @@
     - "Textes en français et en anglais, lisibles par un opérateur non expert."
   levels: [unit, ui]
   source: "conception M8f-bis, « Décodage et affichage »"
-  status: validated
+  status: implemented
 
 - id: LOST.UI.02
   title: "Images abîmées et dépendantes"
@@ -71,7 +71,7 @@
     - "Après un segment absent (HLS, DASH), les images reçues dont des références peuvent y être sont marquées jusqu'au point d'accès suivant, avec « segment absent » pour cause ; si le segment d'après commence sur une IDR, aucune ne l'est."
   levels: [unit, ui]
   source: "conception M8f-bis, « Décodage et affichage »"
-  status: validated
+  status: implemented
 
 - id: LOST.ANA.01
   title: "Les analyses n'accusent ni ne blanchissent"
@@ -84,7 +84,7 @@
     - "La fiche vidéo ne se dit plus « sûre » quand une image manque."
   levels: [unit]
   source: "conception M8f-bis, « Effet sur les analyses »"
-  status: validated
+  status: implemented
 
 - id: LOST.MSG.01
   title: "Rien n'est jeté en silence"
@@ -96,7 +96,7 @@
     - "Un paquet embrouillé garde sa propre raison et ne donne jamais « Début perdu »."
   levels: [unit]
   source: "conception M8f-bis"
-  status: validated
+  status: implemented
 
 - id: DIAG.EXPORT.01
   title: "Exporter un diagnostic"
@@ -110,7 +110,7 @@
     - "Sa taille est bornée."
   levels: [unit, ui]
   source: "conception M8f-bis, « Export de diagnostic »"
-  status: validated
+  status: implemented
 
 - id: DIAG.PRIV.01
   title: "Aucun contenu ni nom réel"
@@ -123,7 +123,7 @@
     - "Les textes tirés du flux (noms de service, métadonnées) sont remplacés."
   levels: [unit]
   source: "conception M8f-bis ; règle du porteur sur l'identité"
-  status: validated
+  status: implemented
 
 - id: PERF.LOST.01
   title: "Coût à l'indexation"
@@ -134,4 +134,4 @@
     - "Indexation de mpts_long : au plus 2 % de plus qu'avant l'étape."
   levels: [measure]
   source: "conception M8f-bis, « Contraintes »"
-  status: validated
+  status: implemented
