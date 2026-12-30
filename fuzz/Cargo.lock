@@ -390,7 +390,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "ma-align"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "ma-store",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "ma-bits"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "memchr",
@@ -407,21 +407,21 @@ dependencies = [
 
 [[package]]
 name = "ma-bmff"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
 ]
 
 [[package]]
 name = "ma-buffer"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
 ]
 
 [[package]]
 name = "ma-conform"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -433,11 +433,11 @@ dependencies = [
 
 [[package]]
 name = "ma-core"
-version = "0.9.1"
+version = "0.10.0"
 
 [[package]]
 name = "ma-dash"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "quick-xml",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "ma-es"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h264"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h265"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "ma-hls"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "thiserror",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "ma-io"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "thiserror",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "ma-mpeg2v"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "ma-net"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "ma-open"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-align",
  "ma-bmff",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "ma-store"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -572,14 +572,14 @@ dependencies = [
 
 [[package]]
 name = "ma-timing"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
 ]
 
 [[package]]
 name = "ma-tr101290"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -590,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "ma-ts"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ma-align",
  "ma-core",
