@@ -267,6 +267,23 @@ fn plain_mpd_keeps_the_model() {
     }
 }
 
+/// Un saut de ligne autour du « = » d'un attribut, gardé ou retiré, ne décale pas les éléments suivants.
+#[covers("COPY.PLAY.01")]
+#[test]
+fn line_breaks_around_an_equals_sign_are_kept() {
+    let text = mpd(
+        "<Period duration=\n\"PT8S\" xml:base\n=\n'x' duration\n=\"PT9S\"><AdaptationSet id \n = \"1\"/>\n</Period>",
+    );
+    let out = plain(&text);
+    let read = |t: &str| lines(&parse_str(t, &base()).unwrap().0);
+    assert_eq!(read(&out), read(&text), "{out}");
+    assert_eq!(
+        out.matches('\n').count(),
+        text.matches('\n').count(),
+        "{out}"
+    );
+}
+
 /// Rien de ce que deux lecteurs liraient autrement ne reste.
 #[covers("COPY.PLAY.01")]
 #[test]

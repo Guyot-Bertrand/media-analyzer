@@ -282,6 +282,8 @@ impl Writer<'_> {
                 return Err(self.xml(at));
             };
             let gap = inside.get(from..k).unwrap_or_default();
+            // Autour du « = ».
+            let equals = inside.get(k + key.len()..v).unwrap_or_default();
             from = v + a.value.len() + 1;
             if !is_name(key) || !gap.chars().all(|c| c.is_ascii_whitespace()) {
                 return Err(self.xml(at));
@@ -294,6 +296,7 @@ impl Writer<'_> {
             let kept = value.filter(|_| !ornament && !seen.iter().any(|s| s == key));
             let Some(value) = kept else {
                 self.lines(gap);
+                self.lines(equals);
                 self.lines(&a.value);
                 continue;
             };
@@ -309,6 +312,7 @@ impl Writer<'_> {
                 self.escaped(c);
             }
             self.out.push('"');
+            self.lines(equals);
             self.lines(&a.value);
         }
         self.lines(inside.get(from..).unwrap_or_default());
