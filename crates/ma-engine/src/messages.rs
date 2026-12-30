@@ -1253,6 +1253,13 @@ pub(crate) const DOWNLOAD_MOUNT: MsgDef = MsgDef {
     id: "download-mount",
     params: &["path"],
 };
+/// Copie impossible (`COPY.RESUME.01`) : la copie déjà dans `path` a besoin de la playlist `url`, que le
+/// serveur ne rend plus ; `cause` : `status` (`status` : le statut HTTP, 0 sinon), `unreachable`,
+/// `timeout`, `certificate`, `page` (autre chose à sa place), `other`.
+pub(crate) const DOWNLOAD_LOST_PLAYLIST: MsgDef = MsgDef {
+    id: "download-lost-playlist",
+    params: &["path", "url", "cause", "status"],
+};
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
 /// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,

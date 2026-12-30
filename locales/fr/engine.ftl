@@ -735,6 +735,14 @@ download-occupied = Copie impossible : « { $path } » { $folder ->
     }
 download-copy-busy = Copie impossible : une autre copie s’écrit déjà dans « { $path } ». Attendez sa fin, ou annulez-la.
 download-mount = Copie impossible : un autre disque est monté sur « { $path } », dans la copie. Démontez-le, ou choisissez une autre destination.
+download-lost-playlist = Copie impossible : la copie déjà présente dans « { $path } » a besoin de la playlist { $url }, que le serveur ne rend plus ({ $cause ->
+        [status] statut HTTP { $status }
+        [unreachable] serveur injoignable
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [page] il envoie autre chose à sa place
+       *[other] réponse illisible
+    }). Réessayez plus tard, déplacez cette copie, ou choisissez une autre destination.
 download-manifest-budget = Copie impossible : { $cause ->
         [rewrite] { $kind ->
             [dash] le MPD réécrit dépasse le budget d'écriture d'un manifeste.

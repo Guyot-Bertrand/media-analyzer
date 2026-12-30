@@ -4238,9 +4238,10 @@ hls?: HlsCopyChoice | null,
  */
 dash?: DashCopyChoiceView | null,
 /**
- * Copie locale : nom de dossier annoncé par le plan ([`CopyFolder::name`]), pris pour une copie
- * neuve ; s'il est pris entre-temps, le suivant libre (`DownloadInfo::folder` le dit). `None` : nom
- * fabriqué au lancement, à la date UTC. Sans effet sur une ressource seule. Ajout de M8g.
+ * Copie locale : nom de dossier annoncé par le plan ([`CopyFolder::name`]), pour une copie neuve ; s'il
+ * est pris entre-temps, le suivant libre. Une copie de la même adresse à compléter garde son dossier,
+ * quel que soit ce nom. `DownloadInfo::folder` dit le vrai dossier. `None` : nom fabriqué au
+ * lancement, à la date UTC. Sans effet sur une ressource seule. Ajout de M8g.
  */
 folder?: string | null, };
 
@@ -4380,7 +4381,9 @@ export type HlsCopyPlanView = { variants: Array<HlsVariantChoice>,
 estimate_bytes: number,
 /**
  * Place disponible : disque moins la marge, borne restante de l'espace de travail, moins
- * les téléchargements en cours. `download_start` refuse une estimation au-delà.
+ * les téléchargements en cours. `download_start` refuse une estimation au-delà, sauf celle d'une copie
+ * complétée ([`CopyFolder::resumed`]) : seul ce qui lui manque compte alors, pour son choix d'avant et
+ * le nouveau.
  */
 free_bytes: number,
 /**

@@ -807,18 +807,27 @@ fn a_copy_without_its_dates_is_kept_not_replaced() {
     assert!(folder.join("v1/seg-00003.ts").exists());
 }
 
+/// Copie, adresse et cause d'une playlist perdue ; vrai : une autre page la remplace.
+fn lost<T: std::fmt::Debug>(r: Result<T, CopyError>) -> (PathBuf, String, NetErrorKind, bool) {
+    match r {
+        Err(CopyError::LostPlaylist { copy, net, page }) => (copy, net.url, net.kind, page),
+        r => panic!("{r:?}"),
+    }
+}
+
 /// Playlist d'une copie finie que le serveur ne rend plus (503, 404, page d'erreur) : la relance le dit,
-/// avec son adresse, que le choix la redemande ou que seule la copie la garde. La copie reste intacte,
-/// et n'est pas doublée.
+/// avec la copie, l'adresse et la cause, que le choix la redemande ou que seule la copie la garde. La
+/// copie reste intacte, et n'est pas doublée.
 #[covers("COPY.RESUME.01")]
 #[test]
 fn a_lost_playlist_leaves_the_copy_untouched() {
-    for (fault, kind) in [
-        (Fault::Status(503), NetErrorKind::Status(503)),
-        (Fault::NotFound, NetErrorKind::Status(404)),
+    for (fault, kind, page) in [
+        (Fault::Status(503), NetErrorKind::Status(503), false),
+        (Fault::NotFound, NetErrorKind::Status(404), false),
         (
             Fault::Redirect("/seg.txt".to_owned()),
             NetErrorKind::Protocol,
+            true,
         ),
     ] {
         let h = hls(2, 2);
@@ -830,17 +839,12 @@ fn a_lost_playlist_leaves_the_copy_untouched() {
         for choice in [variants(&[0]), CopyChoice::default(), variants(&[1])] {
             let choice = TableChoice::Hls(choice);
             let r = try_started(&h.url(), &choice, h.dest.path());
-            let Err(CopyError::Net(e)) = r else {
-                panic!("{choice:?} : {r:?}");
-            };
-            assert_eq!((&e.kind, &*e.url), (&kind, playlist.as_str()), "{choice:?}");
+            let want = (folder.clone(), playlist.to_string(), kind.clone(), page);
+            assert_eq!(lost(r), want, "{choice:?}");
         }
         // Reprise demandée quand même : refusée avant d'écrire, pour la même raison.
         let r = again(&h.plan(&CopyChoice::default()), &folder, NO_LIMIT);
-        assert!(
-            matches!(&r, Err(CopyError::Net(e)) if e.kind == kind),
-            "{r:?}"
-        );
+        assert_eq!(lost(r), (folder.clone(), playlist.to_string(), kind, page));
         assert_eq!(state(&folder), before);
         assert_eq!(std::fs::read_dir(h.dest.path()).unwrap().count(), 1);
     }
@@ -1040,5 +1044,55 @@ fn the_announced_folder_is_the_one_launched() {
     assert!(third != first && third != second);
     // Une playlist que le serveur ne rend plus : dit dès l'annonce.
     h.server.fault(&h.fx.media(1), Fault::Status(503));
-    assert!(matches!(announced(&one), Err(CopyError::Net(_))));
+    assert_eq!(lost(announced(&one)).0, third);
+    // Choix vide (la fenêtre s'ouvre, et demande la liste) : la copie est annoncée sans second plan, où
+    // la playlist perdue empêcherait tout.
+    let from = h.server.requests().len();
+    let told = announced(&variants(&[])).expect("annonce");
+    assert_eq!((told.path, told.resumed), (third, true));
+    let masters = h.gets(from).into_iter().filter(|p| p == "/master.m3u8");
+    assert_eq!(masters.count(), 1);
+}
+
+/// La copie la plus récente a perdu sa playlist : une plus ancienne, qui n'en a pas besoin, est complétée.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn a_lost_playlist_does_not_hide_an_older_copy() {
+    let h = hls(2, 1);
+    let first = h.run(&variants(&[0])).folder;
+    // Copie d'un autre choix, faite à part, plus récente.
+    let apart = tempfile::tempdir().unwrap();
+    let l = started(&h.url(), &TableChoice::Hls(variants(&[1])), apart.path());
+    let made = ran(&l, apart.path()).folder;
+    let second = first.with_file_name("autre");
+    std::fs::rename(made, &second).unwrap();
+    h.server.fault(&h.fx.media(1), Fault::Status(503));
+    let l = h.launch(&variants(&[0]));
+    assert_eq!(l.target, CopyTarget::Existing(first));
+}
+
+/// Un fichier de la copie que le système refuse un moment de lire n'est pas étranger pour autant.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn an_unreadable_file_is_not_called_foreign() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = hls(1, 4);
+    let p = h.plan(&CopyChoice::default());
+    let folder = h.stopped(&p, &fresh(&p.origin), 2);
+    let mine = folder.join("v1/seg-00001.ts");
+    let allow = |mode| {
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o000);
+    if std::fs::File::open(&mine).is_ok() {
+        return; // Superutilisateur : aucun droit ne l'arrête.
+    }
+    h.stopped(&p, &CopyTarget::Existing(folder.clone()), 2);
+    allow(0o644);
+    let marked = table(&folder).entries.into_iter().any(
+        |e| matches!(e, Entry::Absent { ref local, .. } if local.as_str() == "v1/seg-00001.ts"),
+    );
+    assert!(!marked);
+    let out = again(&p, &folder, NO_LIMIT).expect("reprise");
+    assert_eq!(reasons(&out), Vec::<&MissingReason>::new());
 }

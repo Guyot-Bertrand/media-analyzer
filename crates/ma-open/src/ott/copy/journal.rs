@@ -27,7 +27,8 @@ const MAX_BYTES: u64 = 256 << 20;
 /// Octets d'une ligne au plus : un nom, deux nombres.
 const MAX_LINE: u64 = 256;
 /// Preuves gardées par nom, les dernières : l'ancien fichier, et ceux de quelques arrêts entre la ligne
-/// et le renommage.
+/// et le renommage. Au-delà, la plus ancienne est oubliée : si son fichier est encore là (quatre arrêts de
+/// suite avant le renommage du même nom), il n'est plus prouvé, donc gardé et signalé, jamais remplacé.
 const MAX_STAMPS: usize = 4;
 /// Noms gardés au plus : autant que de lignes d'une table.
 const MAX_NAMES: usize = 1_100_000;

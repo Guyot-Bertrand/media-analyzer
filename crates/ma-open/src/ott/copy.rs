@@ -452,6 +452,13 @@ pub enum CopyError {
     Busy {
         path: PathBuf,
     },
+    /// La copie `copy`, déjà là, a besoin d'une playlist que le serveur ne rend plus (`net`) ; `page` : il
+    /// rend autre chose à sa place. Ni complétée, ce qui la perdrait, ni doublée.
+    LostPlaylist {
+        copy: PathBuf,
+        net: NetError,
+        page: bool,
+    },
 }
 
 /// Ce qui, dans le chemin de la destination, change de sens d'un lecteur à l'autre

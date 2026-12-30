@@ -1627,6 +1627,7 @@ fn copy_error(e: &CopyError, estimate: u64, kind: &str) -> ApiError {
         }
         CopyError::Busy { path } => at(messages::DOWNLOAD_COPY_BUSY, path),
         CopyError::Mount { path } => at(messages::DOWNLOAD_MOUNT, path),
+        CopyError::LostPlaylist { copy, net, page } => lost_playlist(copy, net, *page),
         CopyError::ManifestBudget { cause, .. } => ApiError::Download {
             message: MsgRef::with(
                 messages::DOWNLOAD_MANIFEST_BUDGET,
@@ -1649,6 +1650,31 @@ fn copy_error(e: &CopyError, estimate: u64, kind: &str) -> ApiError {
                 ],
             ),
         },
+    }
+}
+
+/// La copie `copy` a besoin de la playlist de `net`, que le serveur ne rend plus ; `page` : il envoie autre
+/// chose à sa place.
+fn lost_playlist(copy: &Path, net: &NetError, page: bool) -> ApiError {
+    let text = |s: &str| ParamValue::Text(s.to_owned());
+    let (cause, status) = match &net.kind {
+        _ if page => ("page", 0),
+        NetErrorKind::Status(n) => ("status", *n),
+        NetErrorKind::Unreachable => ("unreachable", 0),
+        NetErrorKind::Timeout => ("timeout", 0),
+        NetErrorKind::Certificate => ("certificate", 0),
+        _ => ("other", 0),
+    };
+    ApiError::Download {
+        message: MsgRef::with(
+            messages::DOWNLOAD_LOST_PLAYLIST,
+            vec![
+                ("path", text(&copy.to_string_lossy())),
+                ("url", text(&net.url)),
+                ("cause", text(cause)),
+                ("status", ParamValue::UInt(status.into())),
+            ],
+        ),
     }
 }
 
@@ -1868,7 +1894,23 @@ mod tests {
         use crate::fluent::Renderer;
         let path = || PathBuf::from("/home/demo/copie");
         let at = |c| CopyError::Location { cause: c };
+        let lost = |kind, page| CopyError::LostPlaylist {
+            copy: path(),
+            net: NetError {
+                kind,
+                url: "http://demo-host/v0/index.m3u8".to_owned(),
+                detail: String::new(),
+                write: None,
+            },
+            page,
+        };
         let errors = [
+            lost(NetErrorKind::Status(503), false),
+            lost(NetErrorKind::Unreachable, false),
+            lost(NetErrorKind::Timeout, false),
+            lost(NetErrorKind::Certificate, false),
+            lost(NetErrorKind::Protocol, true),
+            lost(NetErrorKind::Protocol, false),
             at(LocationCause::Character('#')),
             at(LocationCause::Character('&')),
             at(LocationCause::Character('\\')),
@@ -1894,6 +1936,12 @@ mod tests {
                 assert_eq!(cut, hash, "{text}");
                 let named = text.contains("/home/demo/copie");
                 assert_eq!(named, !matches!(e, CopyError::Location { .. }), "{text}");
+                let playlist = text.contains("http://demo-host/v0/index.m3u8");
+                assert_eq!(
+                    playlist,
+                    matches!(e, CopyError::LostPlaylist { .. }),
+                    "{text}"
+                );
                 assert!(!text.contains('$') && all.insert(text.clone()), "{text}");
             }
         }

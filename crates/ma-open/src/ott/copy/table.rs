@@ -86,6 +86,22 @@ impl TableChoice {
         }
     }
 
+    /// Rien n'est choisi : la fenêtre de choix s'ouvre et demande la liste.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        let none = |list: bool, others: &[bool]| list && !others.contains(&true);
+        match self {
+            TableChoice::Hls(c) => none(
+                c.variants.as_ref().is_some_and(Vec::is_empty),
+                &[c.audio, c.iframe],
+            ),
+            TableChoice::Dash(c) => none(
+                c.reps.as_ref().is_some_and(Vec::is_empty),
+                &[c.audio, c.text, c.images],
+            ),
+        }
+    }
+
     /// Choix cumulé (G10) ; une liste `None` (« toutes ») l'emporte. Formats différents : `self`,
     /// l'appelant n'élargit qu'une copie de même format.
     #[must_use]

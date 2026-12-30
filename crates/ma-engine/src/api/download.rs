@@ -42,9 +42,10 @@ pub struct DownloadRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub dash: Option<DashCopyChoiceView>,
-    /// Copie locale : nom de dossier annoncé par le plan ([`CopyFolder::name`]), pris pour une copie
-    /// neuve ; s'il est pris entre-temps, le suivant libre (`DownloadInfo::folder` le dit). `None` : nom
-    /// fabriqué au lancement, à la date UTC. Sans effet sur une ressource seule. Ajout de M8g.
+    /// Copie locale : nom de dossier annoncé par le plan ([`CopyFolder::name`]), pour une copie neuve ; s'il
+    /// est pris entre-temps, le suivant libre. Une copie de la même adresse à compléter garde son dossier,
+    /// quel que soit ce nom. `DownloadInfo::folder` dit le vrai dossier. `None` : nom fabriqué au
+    /// lancement, à la date UTC. Sans effet sur une ressource seule. Ajout de M8g.
     #[serde(default)]
     #[ts(optional = nullable)]
     pub folder: Option<String>,
@@ -175,7 +176,9 @@ pub struct HlsCopyPlanView {
     #[ts(type = "number")]
     pub estimate_bytes: u64,
     /// Place disponible : disque moins la marge, borne restante de l'espace de travail, moins
-    /// les téléchargements en cours. `download_start` refuse une estimation au-delà.
+    /// les téléchargements en cours. `download_start` refuse une estimation au-delà, sauf celle d'une copie
+    /// complétée ([`CopyFolder::resumed`]) : seul ce qui lui manque compte alors, pour son choix d'avant et
+    /// le nouveau.
     #[ts(type = "number")]
     pub free_bytes: u64,
     /// Une playlist choisie est en direct : la copie sera un instantané.

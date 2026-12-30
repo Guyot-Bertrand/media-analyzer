@@ -2009,6 +2009,42 @@ fn plan_says_resumed() {
     assert_eq!(two.name, format!("{}-2", one.name));
 }
 
+/// Une playlist d'une copie déjà là ne se lit plus : la fenêtre s'ouvre quand même sur la liste (choix vide),
+/// et le choix qui en a besoin dit quelle copie la demande, et pourquoi.
+#[ma_trace::covers("COPY.RESUME.01", "NET.DL.02")]
+#[test]
+fn a_lost_playlist_does_not_hide_the_list() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 1));
+    let server = TestServer::start(fx.dir().to_owned());
+    let url = server.url(fx.master()).to_string();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    let choice = |v: &[u32]| HlsCopyChoice {
+        variants: Some(v.to_vec()),
+        audio: false,
+        iframe: false,
+    };
+    let plan = |v: &[u32]| t.download_plan(url.clone(), choice(v), to, None);
+    let first = plan(&[0]).unwrap().folder.unwrap();
+    started_in(&t, hls_request(&url, to, choice(&[0])), &first);
+    let playlist = fx.media(0);
+    server.fault(&playlist, Fault::Status(503));
+    let from = server.requests().len();
+    let view = plan(&[]).expect("liste");
+    assert_eq!(view.variants.len(), 2);
+    let told = view.folder.expect("dossier annoncé");
+    assert_eq!((&told.path, told.resumed), (&first.path, true));
+    // Les manifestes ne sont lus qu'une fois.
+    let asked = server.requests().split_off(from);
+    let master = |r: &&(String, String, Option<_>)| r.0 == "GET" && r.1.ends_with(fx.master());
+    assert_eq!(asked.iter().filter(master).count(), 1);
+    let e = plan(&[1]).unwrap_err();
+    assert_eq!(text_param(&e, "path"), first.path);
+    assert_eq!(text_param(&e, "url"), server.url(&playlist).to_string());
+    assert_eq!(text_param(&e, "cause"), "status");
+}
+
 /// Nom annoncé pris avant le lancement : le suivant libre, et le bilan dit le vrai dossier.
 #[ma_trace::covers("COPY.PATH.01", "COPY.SAFE.01")]
 #[test]

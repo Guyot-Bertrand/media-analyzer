@@ -904,6 +904,14 @@ fn unwritable_table(e: &CopyError) -> bool {
     matches!(e, CopyError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput)
 }
 
+/// Quelque chose d'étranger, vu à cette place par la copie : ni un disque en panne, ni un droit refusé.
+fn proves(reason: &MissingReason) -> bool {
+    matches!(
+        reason,
+        MissingReason::Link { .. } | MissingReason::Mount { .. } | MissingReason::Occupied { .. }
+    )
+}
+
 /// Si quelque chose est à la place `name`, lien compris.
 fn taken(dir: &CopyDir, name: &LocalName) -> bool {
     !matches!(dir.read(name), Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
@@ -916,7 +924,8 @@ fn folded(name: &str) -> String {
 
 /// Note dans la table en cours les places que tient un fichier étranger : une ligne « attendu », ou un
 /// manifeste sans marque, le ferait lire comme celui de la copie. `ends` : issue connue de chaque
-/// ressource. Rend vrai s'il y en a.
+/// ressource. Rend vrai s'il y en a. Une place que le système refuse de lire (droits, panne, trop de
+/// fichiers ouverts) ne prouve rien : sa ligne reste.
 fn set_apart(
     sh: &Shared<'_>,
     table: &mut Table,
@@ -952,15 +961,14 @@ fn set_apart(
         };
         let foreign = match ends.get(i) {
             Some(Fetch::Done { .. }) => false,
-            Some(Fetch::Missing(reason)) => why(reason) == Why::Place && taken(sh.dir, local),
+            Some(Fetch::Missing(reason)) => proves(reason) && taken(sh.dir, local),
             Some(Fetch::Stop) | None => {
                 present(local)
                     && match sh.dir.read(local) {
-                        Ok(file) => {
-                            let len = file.metadata().map_or(0, |m| m.len());
-                            !sh.ours(local, &file, len)
-                        }
-                        Err(DirError::Io(e)) => e.kind() != std::io::ErrorKind::NotFound,
+                        Ok(file) => file
+                            .metadata()
+                            .is_ok_and(|m| !sh.ours(local, &file, m.len())),
+                        Err(DirError::Io(_)) => false,
                         Err(_) => true,
                     }
             }
@@ -1007,7 +1015,7 @@ fn listed(dir: &CopyDir, plan: &CopyPlan, cancel: &AtomicBool) -> Result<Old, Co
     let Read::Good(Table { head, entries }) = table else {
         return Err(other());
     };
-    if !same_manifests(plan, &head)? || !plan.choice.covers(&head.choice) {
+    if !same_manifests(plan, dir.shown(), &head)? || !plan.choice.covers(&head.choice) {
         return Err(other());
     }
     let mut out = Old::default();

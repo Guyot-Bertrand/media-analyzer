@@ -735,6 +735,14 @@ download-occupied = Copy not possible: “{ $path }” { $folder ->
     }
 download-copy-busy = Copy not possible: another copy is already being written to “{ $path }”. Wait for it to finish, or cancel it.
 download-mount = Copy not possible: another disk is mounted on “{ $path }”, inside the copy. Unmount it, or choose another destination.
+download-lost-playlist = Copy not possible: the copy already in “{ $path }” needs the playlist { $url }, which the server no longer returns ({ $cause ->
+        [status] HTTP status { $status }
+        [unreachable] server unreachable
+        [timeout] timed out
+        [certificate] certificate refused
+        [page] it sends something else instead
+       *[other] unreadable response
+    }). Try again later, move that copy, or choose another destination.
 download-manifest-budget = Copy not possible: { $cause ->
         [rewrite] { $kind ->
             [dash] the rewritten MPD exceeds the manifest writing budget.

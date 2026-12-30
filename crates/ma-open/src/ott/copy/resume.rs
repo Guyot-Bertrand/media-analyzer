@@ -64,14 +64,14 @@ pub fn candidates(dest: &Path, url: &Url, cancel: &AtomicBool) -> Vec<Candidate>
     found
 }
 
-/// La copie `head` est de la même adresse que `plan`, et les manifestes qu'ils ont en commun sont les
+/// La copie `head`, dans `path`, est de la même adresse que `plan`, et les manifestes qu'ils ont en commun sont les
 /// mêmes : mêmes octets, reçus du même endroit (l'adresse finale, où les URI relatives se résolvent ; sa
 /// requête, souvent un jeton, n'y change rien). Jamais pour un MPD en direct.
 ///
 /// # Errors
-/// `Net` : un manifeste de la copie, demandé par le plan, n'a pas été rendu par le serveur. Rien ne dit
-/// s'il a changé : ni reprise, qui le perdrait, ni copie neuve.
-pub fn same_manifests(plan: &CopyPlan, head: &Head) -> Result<bool, CopyError> {
+/// `LostPlaylist` : un manifeste de la copie, demandé par le plan, n'a pas été rendu par le serveur. Rien
+/// ne dit s'il a changé : ni reprise, qui le perdrait, ni copie neuve.
+pub fn same_manifests(plan: &CopyPlan, path: &Path, head: &Head) -> Result<bool, CopyError> {
     let live = plan.format == ManifestKind::Dash && (plan.live || head.live);
     // Le manifeste demandé est toujours en commun.
     let root = |m: &ManifestLine| key(&m.url) == key(&plan.origin);
@@ -100,11 +100,15 @@ pub fn same_manifests(plan: &CopyPlan, head: &Head) -> Result<bool, CopyError> {
     }
     match plan.absent.iter().find(|a| lost.contains(key(&a.url))) {
         Some(a) => {
-            let kind = match &a.why {
-                Why::Net(kind) => kind.clone(),
-                _ => NetErrorKind::Protocol,
+            let (kind, page) = match &a.why {
+                Why::Net(kind) => (kind.clone(), false),
+                _ => (NetErrorKind::Protocol, true),
             };
-            Err(net_error(kind, &a.url, "manifeste de la copie à reprendre").into())
+            Err(CopyError::LostPlaylist {
+                copy: path.to_owned(),
+                net: net_error(kind, &a.url, "manifeste de la copie à reprendre"),
+                page,
+            })
         }
         // Pas demandé par ce plan ; s'il le couvre, son maître ne le cite pas : une autre copie.
         None => Ok(!plan.choice.covers(&head.choice)),
@@ -133,8 +137,10 @@ struct Twin {
 }
 
 /// Copie que complète `plan`, sous `dest` : la plus récente aux mêmes manifestes, ceux du choix cumulé
-/// compris. Un choix cumulé hors budget ne se complète pas : `plan` y tient, une autre copie l'aura.
-/// `names` : le plan doit aussi donner les noms de la copie.
+/// compris. Un choix cumulé hors budget ne se complète pas : `plan` y tient, une autre copie l'aura. Une
+/// copie dont une playlist est perdue laisse sa chance aux autres ; faute d'autre, c'est l'erreur.
+/// Un choix vide ne cumule rien : la liste ne dépend pas des playlists d'une copie. `names` : le plan doit
+/// aussi donner les noms de la copie.
 fn twin(
     dest: &Path,
     plan: &CopyPlan,
@@ -143,22 +149,31 @@ fn twin(
     cancel: &AtomicBool,
 ) -> Result<Option<Twin>, CopyError> {
     let url = &plan.origin;
+    let mut lost = None;
+    let mut same =
+        |plan: &CopyPlan, path: &Path, head: &Head| match same_manifests(plan, path, head) {
+            Err(e @ CopyError::LostPlaylist { .. }) => {
+                lost.get_or_insert(e);
+                Ok(false)
+            }
+            r => r,
+        };
     for c in candidates(dest, url, cancel) {
         go_on(url, cancel)?;
-        if !same_manifests(plan, &c.head)? {
+        if !same(plan, &c.path, &c.head)? {
             continue;
         }
         let Some((dir, table)) = whole(&c.path, url, cancel)? else {
             continue;
         };
-        let covers = plan.choice.covers(&table.head.choice);
-        let wide = if covers && (!names || same_names(plan, &table, cancel)?) {
+        let enough = plan.choice.is_empty() || plan.choice.covers(&table.head.choice);
+        let wide = if enough && (!names || same_names(plan, &table, cancel)?) {
             None
         } else {
             let names = seeded(&table, url, cancel)?;
             match make(&table.head.choice.union(&plan.choice), names) {
                 Ok(wide)
-                    if same_manifests(&wide, &table.head)?
+                    if same(&wide, &c.path, &table.head)?
                         && wide.choice.covers(&table.head.choice) =>
                 {
                     Some(wide)
@@ -175,7 +190,7 @@ fn twin(
         }));
     }
     go_on(url, cancel)?;
-    Ok(None)
+    lost.map_or(Ok(None), Err)
 }
 
 fn go_on(url: &Url, cancel: &AtomicBool) -> Result<(), CopyError> {
