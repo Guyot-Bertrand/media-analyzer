@@ -272,7 +272,7 @@ fn target(
 /// Adresse `url` telle qu'elle s'écrit dans une playlist : sans guillemet ni « \ », qui y ferment ou
 /// protègent (un schéma opaque et une requête les gardent), ni « #EXT », que `hls.js` lit au milieu
 /// d'une ligne.
-fn absolute(url: &Url) -> String {
+pub(super) fn absolute(url: &Url) -> String {
     url.as_str()
         .replace('"', "%22")
         .replace('\\', "%5C")

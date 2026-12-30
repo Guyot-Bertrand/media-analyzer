@@ -572,6 +572,49 @@ impl Default for PlanLimits {
     }
 }
 
+/// Réécriture rendue par [`rewrite_any`].
+#[doc(hidden)]
+pub struct AnyRewrite {
+    pub text: String,
+    /// Noms donnés aux ressources copiées, tels qu'une playlist les écrit ; pas pour un MPD, dont les
+    /// modèles désignent plusieurs fichiers.
+    pub names: HashSet<String>,
+    /// Adresses laissées en ligne, telles qu'écrites dans une playlist.
+    pub kept: HashSet<String>,
+}
+
+/// Réécrit un manifeste quelconque comme le ferait un plan, sans réseau : entrée de la cible de fuzzing
+/// `copy_rewrite`, seule raison d'être publique. `draw` tire le sort de chaque ressource. `None` : le
+/// manifeste ne se lit pas, ou sort des bornes.
+#[doc(hidden)]
+#[must_use]
+pub fn rewrite_any(text: &str, base: &Url, dash: bool, draw: u8) -> Option<AnyRewrite> {
+    if dash {
+        return dash::rewrite_any(text, base, draw);
+    }
+    let names = std::cell::RefCell::new((Names::new(), HashSet::new()));
+    let fate = |url: &Url| {
+        if (url.as_str().len() + usize::from(draw)).is_multiple_of(4) {
+            return hls::Fate::Remote;
+        }
+        let (names, given) = &mut *names.borrow_mut();
+        let name = names.name("v1", Role::Segment, Media::Ts, url);
+        name.map_or(hls::Fate::Remote, |name| {
+            given.insert(name.clone());
+            hls::Fate::Local(name)
+        })
+    };
+    let at = fabricated("v1/index.m3u8");
+    let (mut room, cancel) = (PlanLimits::default().rewrite_bytes, AtomicBool::new(false));
+    let out = hls::localize(text, base, &at, &fate, &mut room, &cancel).ok()?;
+    let given = names.into_inner().1;
+    Some(AnyRewrite {
+        text: out.text,
+        names: given.iter().map(|n: &LocalName| n.from(&at)).collect(),
+        kept: out.kept.iter().map(hls::absolute).collect(),
+    })
+}
+
 fn web(u: &Url) -> bool {
     matches!(u.scheme(), "http" | "https")
 }

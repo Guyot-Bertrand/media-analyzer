@@ -7,7 +7,7 @@
 //! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
 //! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax` et
 //! `conform`, des octets quelconques pour `timing` et `buffers`, les
-//! playlists de test de `ma-hls` pour `hls_parse`, la tête des MP4, MOV et fragments du corpus
+//! playlists de test de `ma-hls` pour `hls_parse` et, avec les MPD de test, pour `copy_rewrite`, la tête des MP4, MOV et fragments du corpus
 //! pour `bmff_parse`),
 //! construit les cibles (`cargo +nightly fuzz build`), lance `cargo +nightly fuzz run` à raison de
 //! `--jobs` cibles à la fois (sortie de chacune dans `target/fuzz-logs/<cible>.log`), résume
@@ -25,7 +25,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 20] = [
+pub const TARGETS: [&str; 21] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -46,6 +46,7 @@ pub const TARGETS: [&str; 20] = [
     "bmff_parse",
     "dash_parse",
     "copy_table",
+    "copy_rewrite",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -386,9 +387,8 @@ fn seed_hls(dir: &Path, dest: &Path) -> anyhow::Result<usize> {
     seed_fixtures(dir, "m3u8", dest)
 }
 
-/// Amorces d'une cible de lecture de manifeste : les fichiers `*.<ext>` de `dir`. Renvoie le
-/// nombre de fichiers écrits.
-fn seed_fixtures(dir: &Path, ext: &str, dest: &Path) -> anyhow::Result<usize> {
+/// Fichiers `*.<ext>` de `dir`, triés.
+fn files_of(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -397,8 +397,14 @@ fn seed_fixtures(dir: &Path, ext: &str, dest: &Path) -> anyhow::Result<usize> {
         .filter(|p| p.extension().is_some_and(|e| e == ext))
         .collect();
     files.sort();
+    files
+}
+
+/// Amorces d'une cible de lecture de manifeste : les fichiers `*.<ext>` de `dir`. Renvoie le
+/// nombre de fichiers écrits.
+fn seed_fixtures(dir: &Path, ext: &str, dest: &Path) -> anyhow::Result<usize> {
     let mut n = 0;
-    for p in files {
+    for p in files_of(dir, ext) {
         let name = p
             .file_stem()
             .unwrap_or_default()
@@ -406,6 +412,20 @@ fn seed_fixtures(dir: &Path, ext: &str, dest: &Path) -> anyhow::Result<usize> {
             .into_owned();
         write_seed(dest, &name, &std::fs::read(&p)?)?;
         n += 1;
+    }
+    Ok(n)
+}
+
+/// Amorces de `copy_rewrite` : les playlists et les MPD de test, après l'octet qui les distingue.
+fn seed_rewrite(root: &Path, dest: &Path) -> anyhow::Result<usize> {
+    let mut n = 0;
+    for (head, ext, dir) in [(0u8, "m3u8", HLS_FIXTURES), (1, "mpd", DASH_FIXTURES)] {
+        for p in files_of(&root.join(dir), ext) {
+            let name = p.file_stem().unwrap_or_default().to_string_lossy();
+            let seed = [&[head][..], &std::fs::read(&p)?].concat();
+            write_seed(dest, &format!("{ext}_{name}"), &seed)?;
+            n += 1;
+        }
     }
     Ok(n)
 }
@@ -552,6 +572,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     if target == "copy_table" {
         write_seed(dest, "table", COPY_TABLE_SEED.as_bytes())?;
         return Ok(1);
+    }
+    if target == "copy_rewrite" {
+        return seed_rewrite(&crate::repo_root(), dest);
     }
     if target == "dash_parse" {
         return seed_fixtures(&crate::repo_root().join(DASH_FIXTURES), "mpd", dest);
@@ -1141,7 +1164,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 20);
+        assert_eq!(TARGETS.len(), 21);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des

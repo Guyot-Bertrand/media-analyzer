@@ -266,6 +266,57 @@ pub fn plan_dash_sized(
     })
 }
 
+/// Segments nommés au plus par [`rewrite_any`] : au-delà, les Representations restent en ligne.
+const ANY_SEGMENTS: u64 = 2_000;
+
+/// [`super::rewrite_any`] pour un MPD : dossiers et noms comme [`plan_dash`], une Representation sur quatre
+/// laissée en ligne.
+pub(super) fn rewrite_any(text: &str, base: &Url, draw: u8) -> Option<super::AnyRewrite> {
+    let model = parsed(text, base).ok()?;
+    let cancel = &AtomicBool::new(false);
+    let limits = PlanLimits::default();
+    let mut b = Builder::new(limits, Names::new());
+    let served = Segments {
+        model: &model,
+        base,
+        now: MpdTime { unix_ns: 0 },
+    };
+    let mut sg = served.segmenter();
+    let mut ticker = Ticker { n: 0, cancel };
+    let mut folders: HashMap<String, String> = HashMap::new();
+    let mut fates = HashMap::new();
+    let (mut left, mut rank) = (ANY_SEGMENTS, usize::from(draw));
+    for (rep, a, r, _) in all_reps(&model) {
+        rank += 1;
+        let folder = folders
+            .entry(uris::pattern(&model, base, rep).unwrap_or_else(|| format!("{rep:?}")))
+            .or_insert_with(|| b.names.folder(group(rep_kind(a, r)), 1))
+            .clone();
+        if rank.is_multiple_of(4) {
+            continue;
+        }
+        let Ok(segs) = served.of(&mut sg, rep) else {
+            fates.insert(rep, uris::RepFate::Refused);
+            continue;
+        };
+        let Some(rest) = left.checked_sub(count(&segs)) else {
+            continue;
+        };
+        left = rest;
+        let media = Media::of_mime(r.mime_type.as_deref(), r.codecs.as_deref());
+        let whole = named_all(&mut b, &segs, &folder, media, &mut ticker, base).ok()?;
+        let local = uris::RepFate::Local { folder, media };
+        fates.insert(rep, if whole { local } else { uris::RepFate::Refused });
+    }
+    let mut room = limits.rewrite_bytes;
+    let out = uris::localize(text, &model, base, &fates, &b.names, &mut room, cancel).ok()?;
+    Some(super::AnyRewrite {
+        text: out.text,
+        names: HashSet::new(),
+        kept: HashSet::new(),
+    })
+}
+
 /// `choice`, sa liste écrite en entier : `None` y vaut les vidéos de `reps`.
 fn explicit(choice: &DashCopyChoice, reps: &[CopyRep]) -> DashCopyChoice {
     let videos = reps.iter().filter(|r| r.kind == ContentKind::Video);

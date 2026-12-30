@@ -179,3 +179,10 @@ path = "fuzz_targets/copy_table.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "copy_rewrite"
+path = "fuzz_targets/copy_rewrite.rs"
+test = false
+doc = false
+bench = false
