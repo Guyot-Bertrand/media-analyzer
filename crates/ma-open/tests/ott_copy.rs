@@ -16,7 +16,7 @@ mod copying;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,8 @@ use copying::{
 use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::names::Names;
-use ma_open::ott::copy::table::Entry;
+use ma_open::ott::copy::open::{Found, find};
+use ma_open::ott::copy::table::{Entry, TABLE};
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress,
     CopyTarget, DISK_BLOCK, MAX_MISSING_LISTED, MAX_URI_BYTES, MissingReason, PlanLimits,
@@ -1889,4 +1890,194 @@ fn unlisted_files_are_never_replaced() {
         );
     }
     assert_eq!(walk(&plain), ["a.ts"]);
+}
+
+/// Budget sans borne qui appelle `.1` à chaque fichier partiel créé, avant toute écriture, avec son rang
+/// (à partir de 1) et le dossier de la copie.
+struct OnPart<F>(AtomicUsize, F);
+
+impl<F: Fn(usize, &Path) + Sync> OnPart<F> {
+    fn new(f: F) -> OnPart<F> {
+        OnPart(AtomicUsize::new(0), f)
+    }
+}
+
+impl<F: Fn(usize, &Path) + Sync> CopyBudget for OnPart<F> {
+    fn allow(&self, _: u64, _: u64) -> u64 {
+        u64::MAX
+    }
+
+    fn ceiling(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn opened(&self, part: &Path, _: &std::fs::File) {
+        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        (self.1)(n, part.parent().unwrap());
+    }
+}
+
+/// Pose `name`, d'un autre programme, dans `folder` ; un fichier déjà là est remplacé, pas réécrit.
+fn plant(folder: &Path, name: &str) {
+    let path = folder.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let new = folder.join("neuf");
+    std::fs::write(&new, b"temoin").unwrap();
+    std::fs::rename(&new, &path).unwrap();
+}
+
+fn assert_occupied(r: &Result<CopyOutcome, CopyError>, at: &Path) {
+    assert!(
+        matches!(r, Err(CopyError::Occupied { path, folder: false }) if path == at),
+        "{r:?}"
+    );
+}
+
+/// Un autre programme pose un fichier dans le dossier neuf avant que la copie n'y mette le sien, ou
+/// remplace le sien : la copie échoue avant sa table, retire ses fichiers et aucun autre.
+#[ma_trace::covers("COPY.SAFE.01")]
+#[test]
+fn a_failed_new_copy_removes_only_its_own_files() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 1));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let first_table = p.pages.len() + 1;
+    let (root, other) = ("origine/master.m3u8", "origine/v2-index.m3u8");
+    // Fichiers posés à la création du énième partiel ; celui qui fait échouer la copie.
+    for (nth, planted, blocking) in [
+        (1, vec![root], root),
+        (1, vec![other], other),
+        (1, vec![TABLE], TABLE),
+        (first_table, vec![TABLE], TABLE),
+        (first_table, vec![root, TABLE], TABLE),
+    ] {
+        let dest = tempfile::tempdir().unwrap();
+        let budget = OnPart::new(|n, folder: &Path| {
+            if n == nth {
+                for f in &planted {
+                    plant(folder, f);
+                }
+            }
+        });
+        let (new, none) = (fresh(&p.origin), AtomicBool::new(false));
+        let r = copy_with(&p, dest.path(), &new, 1, &budget, &none, &|_| {});
+        let folder = std::fs::canonicalize(only_folder(dest.path())).unwrap();
+        assert_occupied(&r, &folder.join(blocking));
+        let mut want = planted.clone();
+        want.sort_unstable();
+        assert_eq!(walk(&folder), want, "{nth}");
+        for f in planted {
+            assert_eq!(std::fs::read(folder.join(f)).unwrap(), b"temoin", "{f}");
+        }
+    }
+}
+
+/// Un fichier étranger posé pendant la copie à la place d'un segment, puis une annulation, que la copie
+/// l'ait déjà rencontré ou non : aucune reprise ne le prend pour le sien.
+#[ma_trace::covers("COPY.SAFE.01")]
+#[test]
+fn a_foreign_segment_seen_by_a_stopped_copy_stays_foreign() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    // Après les originaux et la table.
+    let first_segment = p.pages.len() + 2;
+    let seg = "v1/seg-00002.ts";
+    for done in [1, 2] {
+        let dest = tempfile::tempdir().unwrap();
+        let budget = OnPart::new(|n, folder: &Path| {
+            if n == first_segment {
+                plant(folder, seg);
+            }
+        });
+        let (new, stop) = (fresh(&p.origin), AtomicBool::new(false));
+        let r = copy_with(&p, dest.path(), &new, 1, &budget, &stop, &|x| {
+            stop.store(x.files_done >= done, Ordering::SeqCst);
+        });
+        assert!(matches!(r, Err(CopyError::Net(_))), "{r:?}");
+        let folder = std::fs::canonicalize(only_folder(dest.path())).unwrap();
+        let mine = folder.join(seg);
+        assert!(!table(&folder).head.done);
+        for _ in 0..2 {
+            let out = again(&p, &folder, NO_LIMIT).expect("reprise");
+            assert_eq!(std::fs::read(&mine).unwrap(), b"temoin", "{done}");
+            let taken = MissingReason::Occupied { path: mine.clone() };
+            assert_eq!(reason(&out, &server.url(&fx.segment(0, 1))), taken);
+            assert_eq!(out.missing.len(), 1, "{:?}", out.missing);
+        }
+    }
+}
+
+/// Un fichier étranger posé pendant la copie à la place du manifeste à ouvrir : la copie échoue, ou est
+/// annulée avant de l'atteindre, et chaque reprise le refuse ; retiré, la copie se finit.
+#[ma_trace::covers("COPY.SAFE.01")]
+#[test]
+fn a_foreign_manifest_seen_by_a_stopped_copy_stays_foreign() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 1));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let first_segment = p.pages.len() + 2;
+    for (name, cancelled) in [
+        ("master.m3u8", false),
+        ("master.m3u8", true),
+        ("v2/index.m3u8", false),
+    ] {
+        let dest = tempfile::tempdir().unwrap();
+        let budget = OnPart::new(|n, folder: &Path| {
+            if n == first_segment {
+                plant(folder, name);
+            }
+        });
+        let (new, stop) = (fresh(&p.origin), AtomicBool::new(false));
+        let r = copy_with(&p, dest.path(), &new, 1, &budget, &stop, &|x| {
+            stop.store(cancelled && x.files_done >= 1, Ordering::SeqCst);
+        });
+        let folder = std::fs::canonicalize(only_folder(dest.path())).unwrap();
+        let mine = folder.join(name);
+        if cancelled {
+            assert!(matches!(r, Err(CopyError::Net(_))), "{r:?}");
+        } else {
+            assert_occupied(&r, &mine);
+        }
+        // Ouvert, ce n'est pas la copie.
+        assert!(matches!(find(&mine), Ok(Found::Ordinary)), "{name}");
+        for _ in 0..2 {
+            assert_occupied(&again(&p, &folder, NO_LIMIT), &mine);
+            assert_eq!(std::fs::read(&mine).unwrap(), b"temoin", "{name}");
+        }
+        std::fs::remove_file(&mine).unwrap();
+        let out = again(&p, &folder, NO_LIMIT).expect("place libre");
+        assert!(out.missing.is_empty(), "{:?}", out.missing);
+        assert!(table(&folder).head.done);
+    }
+}
+
+/// Un fil qui panique n'a pas dit l'issue de sa ressource : la copie échoue, elle n'attribue pas à une
+/// ressource l'issue d'une autre.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn a_panicking_worker_fails_the_copy() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 4));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let (new, none) = (fresh(&p.origin), AtomicBool::new(false));
+    let once = AtomicBool::new(true);
+    let budget = OnPart::new(|n, _: &Path| {
+        // Partiel du deuxième segment.
+        assert!(
+            n != 5 || !once.swap(false, Ordering::SeqCst),
+            "panique voulue"
+        );
+    });
+    let r = copy_with(&p, dest.path(), &new, 2, &budget, &none, &|_| {});
+    // Ni « table irrecevable » : la cause est le fil.
+    assert!(
+        matches!(&r, Err(CopyError::Io(e)) if e.kind() == std::io::ErrorKind::Other),
+        "{r:?}"
+    );
+    let folder = only_folder(dest.path());
+    assert!(!table(&folder).head.done);
+    let out = again(&p, &folder, NO_LIMIT).expect("reprise");
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
 }

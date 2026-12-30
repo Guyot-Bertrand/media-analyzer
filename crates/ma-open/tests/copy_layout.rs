@@ -12,6 +12,7 @@ use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::dir::CopyDir;
 use ma_open::ott::copy::names::{CopyDate, CopyName, LocalName, Names};
+use ma_open::ott::copy::open::{Found, find};
 use ma_open::ott::copy::table::{Entry, Read, TABLE, Table, Why, read};
 use ma_open::ott::copy::{
     CopyChoice, CopyError, CopyOutcome, CopyPlan, CopyTarget, DashCopyChoice, LocationCause,
@@ -129,7 +130,10 @@ fn entry<'t>(t: &'t Table, url: &Url) -> &'t Entry {
         let (Entry::Copied { url: u, .. }
         | Entry::Absent { url: u, .. }
         | Entry::Expected { url: u, .. }
-        | Entry::Remote { url: u }) = e;
+        | Entry::Remote { url: u }) = e
+        else {
+            return false;
+        };
         u == url
     };
     t.entries.iter().find(is).expect("ligne de la table")
@@ -736,7 +740,6 @@ fn a_link_put_during_the_copy_is_not_followed() {
 #[covers("COPY.OPEN.01")]
 #[test]
 fn a_written_copy_is_found_by_its_table() {
-    use ma_open::ott::copy::open::{Found, find};
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
     let server = TestServer::start(fx.dir().to_path_buf());
     let dest = tempfile::tempdir().unwrap();

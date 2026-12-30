@@ -175,6 +175,11 @@ fn find_in(
         Read::Bad(fault) => return Err(OpenError::CopyTable(fault)),
         Read::Good(table) => table,
     };
+    // Fichier d'un autre programme à la place du manifeste : ordinaire.
+    let is_foreign = |e: &Entry| matches!(e, Entry::Foreign { local } if local == name);
+    if table.entries.iter().any(is_foreign) {
+        return Ok(None);
+    }
     let cited = |m: &ManifestLine| m.local == *name || m.original == *name;
     let Some(opened) = table.head.manifests.iter().position(cited) else {
         return Ok(None);
@@ -210,12 +215,12 @@ impl LocalCopy {
         let mut index = HashMap::with_capacity(head.manifests.len() + entries.len());
         let manifests = head.manifests.iter().enumerate();
         let manifests = manifests.map(|(i, m)| (&m.url, Row::Manifest(i)));
-        let resources = entries.iter().enumerate().map(|(i, e)| {
-            let (Entry::Copied { url, .. }
+        let resources = entries.iter().enumerate().filter_map(|(i, e)| match e {
+            Entry::Copied { url, .. }
             | Entry::Absent { url, .. }
             | Entry::Remote { url }
-            | Entry::Expected { url, .. }) = e;
-            (url, Row::Entry(i))
+            | Entry::Expected { url, .. } => Some((url, Row::Entry(i))),
+            Entry::Foreign { .. } => None,
         });
         for (url, row) in manifests.chain(resources) {
             if let Slot::Vacant(slot) = index.entry(key(url)) {
@@ -248,6 +253,8 @@ impl LocalCopy {
                 }
                 Entry::Absent { why, .. } => State::Absent(why),
                 Entry::Remote { .. } => State::Remote,
+                // Sans adresse : jamais trouvée par elle.
+                Entry::Foreign { .. } => State::NotCopied(NotCopied::Unlisted),
                 Entry::Expected { local, .. } => match self.dir.read(local) {
                     Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                         State::NotCopied(NotCopied::Pending)
@@ -337,7 +344,7 @@ impl LocalCopy {
             Row::Manifest(i) => &self.head.manifests[i].original,
             Row::Entry(i) => match &self.entries[i] {
                 Entry::Copied { local, .. } | Entry::Expected { local, .. } => local,
-                Entry::Absent { .. } | Entry::Remote { .. } => return None,
+                Entry::Absent { .. } | Entry::Foreign { .. } | Entry::Remote { .. } => return None,
             },
         };
         Some(self.dir.shown().join(name.as_str()))

@@ -157,8 +157,8 @@ fn a_part_is_committed_read_and_removed() {
             d.commit(p, &name(n), false).unwrap();
             assert_eq!(text(&d, n), n);
         }
-        d.commit_table(part(&d, "un")).unwrap();
-        d.commit_table(part(&d, "deux")).unwrap();
+        d.commit_table(part(&d, "un"), false).unwrap();
+        d.commit_table(part(&d, "deux"), true).unwrap();
         let mut table = String::new();
         d.read_table().unwrap().read_to_string(&mut table).unwrap();
         assert_eq!(table, "deux");
@@ -385,6 +385,67 @@ fn only_a_misplaced_file_is_removed() {
     }
 }
 
+/// Fichier posé, puis impossible à relire (ici, le dossier de la copie n'est plus traversable) : il est
+/// dit posé, puisqu'il l'est. (Root le relit quand même.)
+#[covers("COPY.SAFE.01")]
+#[test]
+fn a_placed_file_that_cannot_be_read_again_is_placed() {
+    for how in BOTH {
+        let at = Place::new(how);
+        let mut d = at.open();
+        d.commit(part(&d, "a"), &name("v1/w.ts"), false).unwrap();
+        let mode = |copy: &Path, bits| {
+            fs::set_permissions(copy, std::os::unix::fs::PermissionsExt::from_mode(bits)).unwrap();
+        };
+        let copy = at.copy();
+        d.placed_hook = Some(Box::new(move || mode(&copy, 0o000)));
+        let done = d.commit(part(&d, "b"), &name("v1/x.ts"), false);
+        mode(&at.copy(), 0o755);
+        assert!(done.is_ok(), "{done:?}");
+        assert_eq!(text(&d, "v1/x.ts"), "b");
+    }
+}
+
+/// Seuls les fichiers posés par la copie, verrou compris, sont retirés, s'ils sont encore les siens.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn discard_removes_only_what_was_placed() {
+    let swap = |path: &Path| {
+        let other = path.with_file_name("autre");
+        fs::write(&other, "autre").unwrap();
+        fs::rename(&other, path).unwrap();
+    };
+    for how in BOTH {
+        let at = Place::new(how);
+        let d = at.open();
+        let lock = d.lock().unwrap();
+        let made: Vec<Placed> = ["origine/a.mpd", "origine/b.mpd"]
+            .map(|n| d.commit(part(&d, "a"), &name(n), false).unwrap())
+            .into();
+        swap(&at.copy().join("origine/b.mpd"));
+        fs::write(at.copy().join(TABLE), "autre").unwrap();
+        d.discard(&made);
+        assert_eq!(d.files(10).unwrap(), ["origine/b.mpd"]);
+        assert_eq!(text(&d, "origine/b.mpd"), "autre");
+        assert_eq!(fs::read_to_string(at.copy().join(TABLE)).unwrap(), "autre");
+        assert!(!at.copy().join(LOCK).exists());
+        drop(lock);
+
+        // Un verrou qui était déjà là n'est pas à elle.
+        fs::write(at.copy().join(LOCK), "autre").unwrap();
+        let d = at.open();
+        let _lock = d.lock().unwrap();
+        d.discard(&[]);
+        assert_eq!(fs::read_to_string(at.copy().join(LOCK)).unwrap(), "autre");
+        // Rien d'autre dedans : le dossier part aussi.
+        let at = Place::new(how);
+        let d = at.open();
+        let _lock = d.lock().unwrap();
+        d.discard(&[]);
+        assert!(!at.copy().exists());
+    }
+}
+
 /// Montage dans le dossier ouvert : `/proc` sous la racine du système, lue seulement.
 #[covers("COPY.SAFE.01")]
 #[test]
@@ -509,7 +570,7 @@ fn link_planted_around_a_part() {
         }
         assert_link(d.lock(), &at.copy().join(LOCK));
         assert_link(d.read_table(), &at.copy().join(TABLE));
-        assert_link(d.commit_table(part(&d, "a")), &at.copy().join(TABLE));
+        assert_link(d.commit_table(part(&d, "a"), true), &at.copy().join(TABLE));
         assert_eq!(at.state(), before);
     }
 }
@@ -567,7 +628,7 @@ fn racing_links_never_escape() {
             for i in 0..ROUNDS {
                 let n = name(&format!("v1/seg-{i:05}.ts"));
                 match d.commit(part(&d, "a"), &n, i % 2 == 0) {
-                    Ok(()) => placed += 1,
+                    Ok(_) => placed += 1,
                     Err(DirError::Link { .. } | DirError::Io(_)) => refused += 1,
                     Err(e) => panic!("{e:?}"),
                 }
@@ -738,7 +799,14 @@ fn first_table_never_overwrites() {
             move || fs::write(&table, "autre").unwrap()
         };
         let d = at.open().hooked(hook);
-        assert_occupied(d.commit_table(part(&d, "a")), &table, false);
+        for replace in [true, false] {
+            let _ = fs::remove_file(&table);
+            assert_occupied(d.commit_table(part(&d, "a"), replace), &table, false);
+            assert_eq!(fs::read_to_string(&table).unwrap(), "autre");
+        }
+        // Déjà là au contrôle : seule une copie qui a sa table la remplace.
+        let d = at.open();
+        assert_occupied(d.commit_table(part(&d, "a"), false), &table, false);
         assert_eq!(fs::read_to_string(&table).unwrap(), "autre");
     }
 }
@@ -820,7 +888,7 @@ fn files_lists_links_and_unknown_folders() {
         for n in ["master.m3u8", "v1/x.ts", "v1/y.ts", "origine/master.m3u8"] {
             d.commit(part(&d, n), &name(n), false).unwrap();
         }
-        d.commit_table(part(&d, "")).unwrap();
+        d.commit_table(part(&d, ""), false).unwrap();
         let _lock = d.lock().unwrap();
         let _part = part(&d, "");
         fs::create_dir_all(at.copy().join("Photos/été")).unwrap();

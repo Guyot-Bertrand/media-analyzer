@@ -4,7 +4,8 @@
 //! Ordre : dossier et verrou ; originaux ; table `en-cours`, toutes ses lignes attendues ;
 //! ressources, en parallèle ; manifestes réécrits, la racine en dernier ; table `finie`. Le manifeste à
 //! ouvrir n'existe donc que si tout ce qu'il cite a été traité, et une copie arrêtée se reconnaît à sa
-//! table. Arrêtée avant sa table, une copie neuve ne laisse rien.
+//! table. Arrêtée avant sa table, une copie neuve ne laisse rien ; après, sa table note les fichiers
+//! étrangers vus à ses places ([`Shared::note_foreign`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -17,7 +18,7 @@ use ma_io::NetErrorKind;
 use ma_net::HttpClient;
 use url::Url;
 
-use super::dir::{CopyDir, DirError, Part};
+use super::dir::{CopyDir, DirError, Part, Placed};
 use super::names::{CopyName, LocalName};
 use super::table::{Entry, Head, Read, Table, Why, read, write};
 use super::{
@@ -187,6 +188,17 @@ fn why(reason: &MissingReason) -> Why {
     }
 }
 
+/// Raison d'une ressource dont la place échoue par `e`.
+fn misplaced(e: DirError) -> MissingReason {
+    match e {
+        DirError::Link { path, outside } => MissingReason::Link { path, outside },
+        DirError::Occupied { path, .. } => MissingReason::Occupied { path },
+        DirError::Mount { .. } | DirError::Busy { .. } | DirError::Io(_) => {
+            MissingReason::Unwritable
+        }
+    }
+}
+
 /// Pourquoi le corps reçu dans `file` n'est pas gardé : un manifeste à la place d'un segment ou
 /// d'un init, ou un corps illisible, donc impossible à juger ; `None` : gardé.
 fn refused_body(file: &File) -> Option<MissingReason> {
@@ -291,13 +303,7 @@ impl<'a> Shared<'a> {
     fn misplaced(&self, e: DirError) -> Fetch {
         match e {
             DirError::Io(e) if disk_full(&e) => self.fatal(self.no_space()),
-            DirError::Link { path, outside } => {
-                Fetch::Missing(MissingReason::Link { path, outside })
-            }
-            DirError::Occupied { path, .. } => Fetch::Missing(MissingReason::Occupied { path }),
-            DirError::Mount { .. } | DirError::Busy { .. } | DirError::Io(_) => {
-                Fetch::Missing(MissingReason::Unwritable)
-            }
+            e => Fetch::Missing(misplaced(e)),
         }
     }
 
@@ -408,12 +414,13 @@ impl<'a> Shared<'a> {
         self.refund(n + DISK_BLOCK);
     }
 
-    /// Écrit un fichier entier : `text` le produit, `commit` lui donne son nom. Rend sa taille.
+    /// Écrit un fichier entier : `text` le produit, `commit` lui donne son nom. Rend sa taille, et ce
+    /// qui est posé.
     fn put(
         &self,
         text: &dyn Fn(&mut dyn Write) -> std::io::Result<()>,
-        commit: &dyn Fn(Part) -> Result<(), DirError>,
-    ) -> Result<u64, CopyError> {
+        commit: &dyn Fn(Part) -> Result<Placed, DirError>,
+    ) -> Result<(u64, Placed), CopyError> {
         self.go_on()?;
         let mut part = self.part().map_err(|e| self.failed(e))?;
         let path = part.path().to_owned();
@@ -432,9 +439,9 @@ impl<'a> Shared<'a> {
             .and_then(|()| self.go_on())
             .and_then(|()| commit(part).map_err(CopyError::from));
         match placed {
-            Ok(()) => {
+            Ok(placed) => {
                 self.budget.kept(&path);
-                Ok(n)
+                Ok((n, placed))
             }
             Err(e) => {
                 let e = self.go_on().err().unwrap_or_else(|| self.failed(e));
@@ -445,19 +452,50 @@ impl<'a> Shared<'a> {
     }
 
     /// Écrit le manifeste ou l'original `name`.
-    fn put_page(&self, name: &LocalName, bytes: &[u8]) -> Result<(), CopyError> {
+    fn put_page(&self, name: &LocalName, bytes: &[u8]) -> Result<Placed, CopyError> {
         self.charge_folder(name);
         let replace = self.listed.contains_key(name);
-        self.put(&|w| w.write_all(bytes), &|p| {
+        let put = self.put(&|w| w.write_all(bytes), &|p| {
             self.dir.commit(p, name, replace)
         })?;
-        Ok(())
+        Ok(put.1)
     }
 
-    /// Écrit la table ; rend la place qu'elle occupe. `InvalidInput` : elle serait illisible.
-    fn put_table(&self, table: &Table) -> Result<u64, CopyError> {
-        let n = self.put(&|w| write(table, w), &|p| self.dir.commit_table(p))?;
+    /// Écrit la table ; rend la place qu'elle occupe. `replace` : la copie en a déjà une.
+    /// `InvalidInput` : elle serait illisible.
+    fn put_table(&self, table: &Table, replace: bool) -> Result<u64, CopyError> {
+        let commit = |p| self.dir.commit_table(p, replace);
+        let (n, _) = self.put(&|w| write(table, w), &commit)?;
         Ok(n + DISK_BLOCK)
+    }
+
+    /// Copie arrêtée après sa table : réécrit celle-ci si un fichier étranger est à une place qu'elle dit
+    /// attendue, ou à celle d'un manifeste ; sans quoi la reprise le remplacerait. `ends`, `pages` : ce
+    /// que cette exécution a écrit. Ni l'annulation ni le budget ne l'empêchent : elle prend la place de
+    /// la table en cours. Un échec la laisse telle quelle.
+    fn note_foreign(&self, head: &Head, ends: &[Fetch], pages: &HashSet<LocalName>) {
+        let mut table = self.table(head, &[]);
+        table.head.done = false;
+        if !set_apart(self, &mut table, ends, pages).unwrap_or(false) {
+            return;
+        }
+        let Ok(mut part) = self.dir.part() else {
+            return;
+        };
+        let path = part.path().to_owned();
+        self.budget.opened(&path, part.file());
+        let written = write(&table, BufWriter::with_capacity(64 << 10, part.file_mut()));
+        let placed = if written.is_ok() {
+            self.dir.commit_table(part, true).is_ok()
+        } else {
+            drop(part);
+            false
+        };
+        if placed {
+            self.budget.kept(&path);
+        } else {
+            self.budget.removed(&path);
+        }
     }
 
     /// Copie d'une ressource ; celle d'une copie précédente est jugée d'abord ([`Shared::present`]).
@@ -553,7 +591,7 @@ impl<'a> Shared<'a> {
                     self.fatal(self.no_space())
                 }
                 None => match self.dir.commit(part, &item.name, replace) {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.budget.kept(&path);
                         let last = Some(meta.final_url)
                             .filter(|u| web(u) && u.as_str().len() <= MAX_URI_BYTES);
@@ -589,12 +627,14 @@ impl<'a> Shared<'a> {
         end
     }
 
-    /// Copie toutes les ressources du plan, `connections` au plus à la fois ; rend l'issue de chacune.
-    fn fetch_all(&self, connections: usize) -> Result<Vec<Fetch>, CopyError> {
+    /// Copie toutes les ressources du plan, `connections` au plus à la fois ; rend l'issue de chacune, à
+    /// son rang ([`Fetch::Stop`] : pas traitée), et ce qui a arrêté la copie.
+    fn fetch_all(&self, connections: usize) -> (Vec<Fetch>, Result<(), CopyError>) {
         let items = &self.plan.items;
         let next = AtomicUsize::new(0);
-        let got: Mutex<Vec<(usize, Fetch)>> = Mutex::new(Vec::with_capacity(items.len()));
+        let ends: Mutex<Vec<Fetch>> = Mutex::new(items.iter().map(|_| Fetch::Stop).collect());
         let finished = AtomicBool::new(false);
+        let mut lost = false;
         std::thread::scope(|s| {
             // Surveillance : l'annulation lève le jeton des lectures.
             s.spawn(|| {
@@ -607,6 +647,7 @@ impl<'a> Shared<'a> {
                 }
             });
             let worker = || {
+                let _guard = HaltOnPanic(&self.halt);
                 while !self.halt.load(Ordering::SeqCst) && !self.cancel.load(Ordering::SeqCst) {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(item) = items.get(i) else { break };
@@ -614,7 +655,7 @@ impl<'a> Shared<'a> {
                     if matches!(end, Fetch::Stop) {
                         break;
                     }
-                    locked(&got).push((i, end));
+                    locked(&ends)[i] = end;
                     self.one_done();
                 }
             };
@@ -622,21 +663,25 @@ impl<'a> Shared<'a> {
                 .map(|_| s.spawn(worker))
                 .collect();
             for w in workers {
-                let _ = w.join();
+                lost |= w.join().is_err();
             }
             finished.store(true, Ordering::SeqCst);
         });
+        let ends = ends.into_inner().unwrap_or_else(PoisonError::into_inner);
         // Annulée : la permission rendue pendant la mesure de la place ne dit rien de la place.
-        if self.cancel.load(Ordering::SeqCst) {
-            return Err(cancelled(&self.plan.origin));
-        }
-        if let Some(e) = locked(&self.fatal).take() {
-            return Err(e);
-        }
-        self.go_on()?;
-        let mut got = got.into_inner().unwrap_or_else(PoisonError::into_inner);
-        got.sort_unstable_by_key(|(i, _)| *i);
-        Ok(got.into_iter().map(|(_, end)| end).collect())
+        let stopped = if self.cancel.load(Ordering::SeqCst) {
+            Err(cancelled(&self.plan.origin))
+        } else if let Some(e) = locked(&self.fatal).take() {
+            Err(e)
+        } else if lost {
+            // L'issue de sa ressource est inconnue.
+            Err(CopyError::Io(std::io::Error::other(
+                "fil de copie interrompu",
+            )))
+        } else {
+            self.go_on()
+        };
+        (ends, stopped)
     }
 
     /// Table de la copie ; `ends` : l'issue de chaque ressource, vide tant que rien n'est reçu.
@@ -677,6 +722,17 @@ impl<'a> Shared<'a> {
     }
 }
 
+/// Arrête les autres fils de la copie si le sien panique.
+struct HaltOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for HaltOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 fn unwritable_table(e: &CopyError) -> bool {
     matches!(e, CopyError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput)
 }
@@ -701,14 +757,25 @@ fn pages_free(dir: &CopyDir, plan: &CopyPlan, listed: &Listed) -> Result<(), Cop
     Ok(())
 }
 
-/// Dit absentes de la table en cours les ressources dont un fichier étranger tient la place : une ligne
-/// « attendu » dirait à la prochaine reprise que ce fichier est à la copie.
-fn set_apart(sh: &Shared<'_>, started: &mut Table) {
-    for e in &mut started.entries {
+/// Note dans la table en cours les places que tient un fichier étranger : ni cité par la copie d'avant,
+/// ni écrit par cette exécution (`ends`, `pages`). Une ligne « attendu », ou un manifeste sans marque,
+/// dirait à la prochaine reprise que ce fichier est à la copie. Rend vrai s'il y en a.
+fn set_apart(
+    sh: &Shared<'_>,
+    table: &mut Table,
+    ends: &[Fetch],
+    pages: &HashSet<LocalName>,
+) -> Result<bool, DirError> {
+    let there: HashSet<String> = sh.dir.files(usize::MAX)?.into_iter().collect();
+    let foreign = |n: &LocalName| there.contains(n.as_str()) && !sh.listed.contains_key(n);
+    let mut found = false;
+    // Les ressources d'abord, dans l'ordre du plan.
+    for (i, e) in table.entries.iter_mut().enumerate() {
         if let Entry::Expected { local, url } = e
-            && !sh.listed.contains_key(local)
-            && taken(sh.dir, local)
+            && !matches!(ends.get(i), Some(Fetch::Done { .. }))
+            && foreign(local)
         {
+            found = true;
             *e = Entry::Absent {
                 local: local.clone(),
                 why: Why::Place,
@@ -717,6 +784,14 @@ fn set_apart(sh: &Shared<'_>, started: &mut Table) {
             };
         }
     }
+    for line in sh.plan.pages.iter().map(|p| &p.line) {
+        if foreign(&line.local) && !pages.contains(&line.local) {
+            found = true;
+            let local = line.local.clone();
+            table.entries.push(Entry::Foreign { local });
+        }
+    }
+    Ok(found)
 }
 
 /// Fichiers d'une copie à compléter, d'après sa table ; `Occupied` si le dossier n'est pas une copie
@@ -752,6 +827,10 @@ fn listed(dir: &CopyDir, plan: &CopyPlan) -> Result<Listed, CopyError> {
             }
             // La copie n'a pas de fichier là : s'il y en a un, il n'est pas d'elle.
             Entry::Absent { .. } | Entry::Remote { .. } => {}
+            // Après les manifestes, dont il cite le nom.
+            Entry::Foreign { local } => {
+                out.remove(&local);
+            }
         }
     }
     Ok(out)
@@ -822,7 +901,7 @@ pub fn run_copy(
     out
 }
 
-/// [`run_copy`] dans `dir` ; `made` : originaux écrits, `None` dès que la table les décrit.
+/// [`run_copy`] dans `dir` ; `made` : originaux posés, `None` dès que la table les décrit.
 #[allow(clippy::too_many_arguments)]
 fn in_folder(
     client: &HttpClient,
@@ -833,7 +912,7 @@ fn in_folder(
     budget: &dyn CopyBudget,
     cancel: &AtomicBool,
     progress: &(dyn Fn(CopyProgress) + Sync),
-    made: &Mutex<Option<Vec<LocalName>>>,
+    made: &Mutex<Option<Vec<Placed>>>,
 ) -> Result<CopyOutcome, CopyError> {
     if !fresh {
         // Avant le verrou, qui écrit : un dossier ordinaire n'est pas touché.
@@ -855,11 +934,10 @@ fn in_folder(
         sh.charge(2 * DISK_BLOCK);
     }
     for page in &plan.pages {
-        // Noté d'abord : un échec peut laisser le fichier en place.
+        let placed = sh.put_page(&page.line.original, &page.received)?;
         if let Some(made) = locked(made).as_mut() {
-            made.push(page.line.original.clone());
+            made.push(placed);
         }
-        sh.put_page(&page.line.original, &page.received)?;
     }
     let head = Head {
         done: false,
@@ -873,9 +951,9 @@ fn in_folder(
     let mut started = sh.table(&head, &[]);
     started.head.done = false;
     if !fresh {
-        set_apart(&sh, &mut started);
+        set_apart(&sh, &mut started, &[], &HashSet::new())?;
     }
-    let old = sh.put_table(&started).map_err(|e| {
+    let old = sh.put_table(&started, !fresh).map_err(|e| {
         if unwritable_table(&e) {
             over(BudgetCause::Plan, plan.narrowable())
         } else {
@@ -885,26 +963,11 @@ fn in_folder(
     drop(started);
     locked(made).take();
 
-    let ends = sh.fetch_all(connections)?;
-    // La racine en dernier.
-    for page in plan.pages.iter().skip(1).chain(plan.pages.first()) {
-        sh.put_page(&page.line.local, page.text.as_bytes())?;
-        sh.one_done();
-    }
-    let mut table = sh.table(&head, &ends);
-    match sh.put_table(&table) {
-        // Adresses finales trop longues, toutes ensemble : la table s'en passe.
-        Err(e) if unwritable_table(&e) => {
-            for e in &mut table.entries {
-                if let Entry::Copied { url, last, .. } = e {
-                    last.clone_from(url);
-                }
-            }
-            sh.put_table(&table)?;
-        }
-        done => {
-            done?;
-        }
+    let (ends, fetched) = sh.fetch_all(connections);
+    let mut pages = HashSet::new();
+    if let Err(e) = fetched.and_then(|()| finish(&sh, &head, &ends, &mut pages)) {
+        sh.note_foreign(&head, &ends, &pages);
+        return Err(e);
     }
     sh.refund(old);
     sh.report();
@@ -932,6 +995,38 @@ fn in_folder(
         foreign: Vec::new(),
         foreign_more: 0,
     })
+}
+
+/// Manifestes réécrits, notés dans `pages` une fois posés, puis table finie.
+fn finish(
+    sh: &Shared<'_>,
+    head: &Head,
+    ends: &[Fetch],
+    pages: &mut HashSet<LocalName>,
+) -> Result<(), CopyError> {
+    // La racine en dernier.
+    let all = &sh.plan.pages;
+    for page in all.iter().skip(1).chain(all.first()) {
+        sh.put_page(&page.line.local, page.text.as_bytes())?;
+        pages.insert(page.line.local.clone());
+        sh.one_done();
+    }
+    let mut table = sh.table(head, ends);
+    match sh.put_table(&table, true) {
+        // Adresses finales trop longues, toutes ensemble : la table s'en passe.
+        Err(e) if unwritable_table(&e) => {
+            for e in &mut table.entries {
+                if let Entry::Copied { url, last, .. } = e {
+                    last.clone_from(url);
+                }
+            }
+            sh.put_table(&table, true)?;
+        }
+        done => {
+            done?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

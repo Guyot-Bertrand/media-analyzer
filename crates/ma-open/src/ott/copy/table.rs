@@ -4,7 +4,8 @@
 //! UTF-8, lignes terminées par LF, champs séparés par une tabulation (une URL sérialisée n'en
 //! contient pas). Première ligne, puis `etat`, `format`, `adresse`, `copie`, `direct`, `choix`,
 //! les lignes `manifeste`, « -- », et une ligne par ressource : `copie`, `absent`, `distant` ou,
-//! dans une table `en-cours` seulement, `attendu`. « = » : adresse finale égale à la demandée.
+//! dans une table `en-cours` seulement, `attendu` et `etranger` (nom déjà cité, dont le fichier n'est
+//! pas de la copie). « = » : adresse finale égale à la demandée.
 //!
 //! **Lue, elle n'est pas sûre** : noms relus par [`LocalName::parse`], bornes d'en-tête, de corps,
 //! de ligne et de nombre de lignes, aucune allocation d'après une valeur annoncée. [`write`]
@@ -154,6 +155,9 @@ pub enum Entry {
     Remote { url: Url },
     /// Pas encore reçue quand la table a été écrite (table `en-cours` seulement).
     Expected { local: LocalName, url: Url },
+    /// Un fichier que la copie n'a pas écrit tient la place d'un de ses manifestes (table `en-cours`
+    /// seulement) : une reprise ne le prend pas pour le sien.
+    Foreign { local: LocalName },
 }
 
 /// Cause d'une absence.
@@ -341,6 +345,7 @@ fn entry_line(e: &Entry) -> Option<String> {
         ),
         Entry::Remote { url } => format!("distant\t-\t-\t{url}\t="),
         Entry::Expected { local, url } => format!("attendu\t{}\t-\t{url}\t=", local.as_str()),
+        Entry::Foreign { local } => format!("etranger\t{}\t-\t-\t=", local.as_str()),
     })
 }
 
@@ -709,6 +714,13 @@ impl Parser {
                 local: self.resource(local)?,
                 url: web(url).ok_or(bad)?,
             },
+            "etranger" if !done && info == "-" && url == "-" && last == "=" => {
+                let local = self.local(local)?;
+                if !self.names.contains(&local) {
+                    return Err(bad);
+                }
+                Entry::Foreign { local }
+            }
             _ => return Err(bad),
         })
     }
@@ -782,6 +794,7 @@ impl fmt::Debug for Entry {
                 .field("local", local)
                 .field("url", &Masked(url))
                 .finish(),
+            Entry::Foreign { local } => f.debug_struct("Foreign").field("local", local).finish(),
         }
     }
 }
@@ -890,6 +903,9 @@ mod tests {
             Entry::Expected {
                 local: name("a1/seg-00001.aac"),
                 url: url.clone(),
+            },
+            Entry::Foreign {
+                local: name("v1/index.m3u8"),
             },
         ]);
         let manifest = |local: &str| ManifestLine {
@@ -1014,6 +1030,12 @@ mod tests {
                 Line { line: 11 },
             ),
             ("distant\t-\t-", "distant\tx\t-", Line { line: 12 }),
+            // « etranger » dans une table finie.
+            (
+                "absent\tv1/seg-00004.m4s\thttp-404\thttps://demo:motdepasse@exemple.invalid/4.m4s",
+                "etranger\tmanifest.mpd\t-\t-",
+                Line { line: 11 },
+            ),
             ("cle\t=\n", "cle\t=", Line { line: 12 }),
             ("cle\t=\n", "cle\t=\t=\n", Line { line: 12 }),
             ("cle\t=\n", "cle\t=\n\n", Line { line: 13 }),
@@ -1025,6 +1047,13 @@ mod tests {
                 "{to}"
             );
         }
+        // Table en cours : seul un nom cité peut être étranger.
+        let foreign = |n: &str| {
+            let t = good.replace("finie", "en-cours") + &format!("etranger\t{n}\t-\t-\t=\n");
+            read_str(&t)
+        };
+        assert!(matches!(foreign("manifest.mpd"), Read::Good(_)));
+        assert_eq!(foreign("v1/x.ts"), Read::Bad(Line { line: 13 }));
         let mut bytes = good.into_bytes();
         let at = bytes.len() - 4;
         bytes[at] = 0xff;

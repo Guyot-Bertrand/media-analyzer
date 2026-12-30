@@ -14,7 +14,7 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxAttributes,
@@ -90,6 +90,8 @@ pub struct CopyDir {
     shown: PathBuf,
     how: Confinement,
     naming: Naming,
+    /// Fichier de verrou que ce [`CopyDir`] a créé lui-même.
+    lock: OnceLock<Identity>,
     /// Appelé entre le contrôle d'un emplacement et son usage.
     #[cfg(test)]
     hook: Option<Box<dyn Fn() + Send + Sync>>,
@@ -176,6 +178,20 @@ fn misplaced(e: &DirError) -> bool {
 
 /// Système de fichiers et inœud.
 type Identity = (u64, u64);
+
+/// Fichier que [`CopyDir::commit`] vient de poser : [`CopyDir::discard`] ne supprime que lui.
+#[derive(Debug)]
+pub struct Placed {
+    name: String,
+    id: Identity,
+}
+
+/// Supprime `name`, dans `at`, si c'est encore `id` ; même limite qu'[`unlink_ours`].
+fn unlink_same(at: &OwnedFd, name: &str, id: Identity) {
+    if statat(at, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| identity(&s) == id) {
+        let _ = unlinkat(at, name, AtFlags::empty());
+    }
+}
 
 fn identity(s: &Stat) -> Identity {
     (s.st_dev, s.st_ino)
@@ -339,6 +355,7 @@ impl CopyDir {
             shown,
             how,
             naming: Naming::Exclusive,
+            lock: OnceLock::new(),
             #[cfg(test)]
             hook: None,
             #[cfg(test)]
@@ -366,6 +383,13 @@ impl CopyDir {
     /// `Busy` : tenue ailleurs, ou par un autre [`CopyDir`] de ce processus ; `Link` ou `Occupied`
     /// si autre chose tient la place du fichier de verrou ; `Io`.
     pub fn lock(&self) -> Result<Option<CopyLock>, DirError> {
+        // En exclusif d'abord : seul un fichier créé ici sera retiré par [`CopyDir::discard`].
+        let new = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL;
+        if let Ok(fd) = self.open_at(&self.root, LOCK, new)
+            && let Ok(s) = fstat(&fd)
+        {
+            let _ = self.lock.set(identity(&s));
+        }
         let flags = OFlags::RDWR | OFlags::CREATE;
         for _ in 0..CREATE_ATTEMPTS {
             let file = self.open_file(&self.root, LOCK, LOCK, flags)?;
@@ -439,27 +463,28 @@ impl CopyDir {
 
     /// Donne à `p` son nom final, en créant son sous-dossier. Sans `replace`, rien n'est jamais
     /// remplacé ; avec, seul un fichier ordinaire présent au contrôle l'est. En cas d'échec, `p` est
-    /// supprimé, sauf si son nom désigne désormais autre chose, ou si une panne empêche de relire le
-    /// fichier déjà posé.
+    /// supprimé, sauf si son nom désigne désormais autre chose. Une fois `p` renommé, une panne
+    /// (trop de fichiers ouverts, disque) qui empêche de le relire n'est pas un échec : il est posé.
     ///
     /// Limite de `replace` : si un autre programme échange le fichier présent entre le contrôle et le
     /// renommage, c'est le sien (fichier, ou lien lui-même, jamais sa cible) qui est remplacé.
     ///
     /// # Errors
     /// `Link` ou `Occupied`, sur la place voulue, son dossier ou le fichier partiel ; `Mount` ; `Io`.
-    pub fn commit(&self, p: Part, n: &LocalName, replace: bool) -> Result<(), DirError> {
+    pub fn commit(&self, p: Part, n: &LocalName, replace: bool) -> Result<Placed, DirError> {
         self.commit_at(p, n.as_str(), replace)
     }
 
-    /// [`CopyDir::commit`] de la table, qui remplace la précédente, et rien si elle n'existait pas.
+    /// [`CopyDir::commit`] de la table ; `replace` : la copie en a déjà une. Sinon, ce qui porte son
+    /// nom n'est pas à elle.
     ///
     /// # Errors
     /// Celles de [`CopyDir::commit`].
-    pub fn commit_table(&self, p: Part) -> Result<(), DirError> {
-        self.commit_at(p, TABLE, true)
+    pub fn commit_table(&self, p: Part, replace: bool) -> Result<Placed, DirError> {
+        self.commit_at(p, TABLE, replace)
     }
 
-    fn commit_at(&self, mut p: Part, rel: &str, replace: bool) -> Result<(), DirError> {
+    fn commit_at(&self, mut p: Part, rel: &str, replace: bool) -> Result<Placed, DirError> {
         if let Some((folder, _)) = rel.split_once('/') {
             match mkdirat(&*self.root, folder, Mode::from_raw_mode(0o777)) {
                 Ok(()) | Err(Errno::EXIST) => {}
@@ -490,17 +515,26 @@ impl CopyDir {
         p.placed = true;
         // Relevée sous le nom final, pas sur `p` : là où un lien dur a remplacé le renommage, des
         // systèmes de fichiers (sshfs) lui donnent un autre inœud.
-        let id = identity(&statat(&*at, name, AtFlags::SYMLINK_NOFOLLOW)?);
+        let id = match statat(&*at, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(s) => identity(&s),
+            Err(Errno::NOENT) => return Err(Errno::NOENT.into()),
+            Err(_) => identity(&fstat(&p.file)?),
+        };
         #[cfg(test)]
         if let Some(hook) = &self.placed_hook {
             hook();
         }
-        // Sinon, le fichier est dans un dossier déplacé depuis : retiré, s'il y est encore.
-        self.leads_to(rel, &at, id).inspect_err(|e| {
-            if misplaced(e) {
+        match self.leads_to(rel, &at, id) {
+            // Le fichier est dans un dossier déplacé depuis : retiré, s'il y est encore.
+            Err(e) if misplaced(&e) => {
                 unlink_ours(&at, name, &p.file);
+                Err(e)
             }
-        })
+            Ok(()) | Err(_) => Ok(Placed {
+                name: rel.to_owned(),
+                id,
+            }),
+        }
     }
 
     /// Vérifie que `rel`, relu depuis la racine, mène au dossier tenu `held` et au fichier `id` qui
@@ -568,17 +602,18 @@ impl CopyDir {
     }
 
     /// Retire ce que l'application a mis dans une copie qu'elle vient de créer et qui échoue avant sa
-    /// table : les fichiers `made`, `origine/`, le verrou, puis le dossier. Ce qu'un autre programme y
-    /// a posé reste, et le dossier avec : seul un dossier vide est supprimé.
-    pub fn discard(&self, made: &[LocalName]) {
-        for n in made {
-            let _ = self.remove(n);
+    /// table : les fichiers `made` et le verrou, tant que ce sont encore les siens, `origine/`, puis
+    /// le dossier. Ce qu'un autre programme y a posé reste, et le dossier avec : seul un dossier vide
+    /// est supprimé.
+    pub fn discard(&self, made: &[Placed]) {
+        for f in made {
+            if let Ok((at, name)) = self.enter(&f.name) {
+                unlink_same(&at, name, f.id);
+            }
         }
         let _ = unlinkat(&*self.root, "origine", AtFlags::REMOVEDIR);
-        for name in [TABLE, LOCK] {
-            if let Ok(Some(FileType::RegularFile)) = kind_of(&self.root, name) {
-                let _ = unlinkat(&*self.root, name, AtFlags::empty());
-            }
+        if let Some(&id) = self.lock.get() {
+            unlink_same(&self.root, LOCK, id);
         }
         let cwd = rustix::fs::CWD;
         let here = statat(cwd, &self.shown, AtFlags::SYMLINK_NOFOLLOW);
