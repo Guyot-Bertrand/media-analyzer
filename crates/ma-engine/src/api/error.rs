@@ -172,6 +172,10 @@ pub enum RequestField {
     Points,
     /// Ajout v1 (M8f) : fenêtre qui finit avant de commencer (`timing_series`).
     To,
+    /// Ajout v1 (M8g) : date qui n'est pas un jour « AAAA-MM-JJ » (`download_plan`, `download_plan_dash`).
+    Date,
+    /// Ajout v1 (M8g) : nom de dossier de copie que l'application n'a pas pu annoncer (`download_start`).
+    Folder,
 }
 
 impl RequestField {
@@ -203,6 +207,8 @@ impl RequestField {
             Self::Curves => "curves",
             Self::Points => "points",
             Self::To => "to",
+            Self::Date => "date",
+            Self::Folder => "folder",
         }
     }
 }

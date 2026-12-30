@@ -2753,7 +2753,7 @@ download-cause-link = non écrit : « { $path } » est un lien symbolique { $
     [yes] qui mène hors du dossier de destination
    *[no] que la copie ne suit pas
 }
-download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé ; supprimez-le ou choisissez une autre destination
+download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé : rien ne prouve que la copie l’a écrit tel quel (modifié, tronqué ou venu d’ailleurs) ; supprimez-le ou déplacez-le, puis relancez la copie pour le recevoir
 download-cause-unreadable = manifeste illisible
 download-cause-uncopiable = Representation impossible à copier : ses adresses ne se calculent pas, ou aucun MPD réécrit ne peut les désigner
 download-cause-mount = non écrit : « { $path } » est un autre disque, monté dans la copie

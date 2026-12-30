@@ -232,6 +232,48 @@ impl<R: io::Read> io::Read for Watched<'_, R> {
     }
 }
 
+/// Dossier où irait une copie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    /// Chemin complet, sous la destination résolue.
+    pub path: PathBuf,
+    /// Nom à donner à [`launch`] : celui du dossier, sauf une copie à reprendre dont le nom n'est pas de
+    /// l'alphabet ; c'est alors celui qu'aurait une copie neuve.
+    pub name: CopyName,
+    /// Copie à compléter ; sinon le dossier n'existe pas encore.
+    pub resumed: bool,
+}
+
+/// Dossier que prendrait [`launch`] pour la copie `plan`, sans rien créer. `make` : comme pour
+/// [`launch`], appelé si la copie à reprendre a d'autres choix.
+///
+/// # Errors
+/// Celles de [`launch`].
+pub fn folder(
+    dest: &Path,
+    plan: &CopyPlan,
+    name: &CopyName,
+    make: &Make<'_>,
+    cancel: &AtomicBool,
+) -> Result<Folder, CopyError> {
+    let dest = place::resolved(dest).map_err(CopyError::Io)?;
+    let free = || CopyDir::free_name(&dest, name);
+    if let Some(found) = twin(&dest, plan, false, make, cancel)? {
+        let own = found.path.file_name().and_then(|n| n.to_str());
+        return Ok(Folder {
+            name: own.and_then(CopyName::parse).map_or_else(free, Ok)?,
+            path: found.path,
+            resumed: true,
+        });
+    }
+    let name = free()?;
+    Ok(Folder {
+        path: dest.join(name.as_str()),
+        name,
+        resumed: false,
+    })
+}
+
 /// Dossier `path` et sa table entière, si elle est valide.
 fn whole(
     path: &Path,

@@ -18,7 +18,7 @@ use ma_io::NetErrorKind;
 use ma_open::ott::RepRef;
 use ma_open::ott::copy::dir::CopyDir;
 use ma_open::ott::copy::names::{CopyDate, CopyName, Names};
-use ma_open::ott::copy::resume::{Launch, candidates, launch, sweep_copies};
+use ma_open::ott::copy::resume::{Folder, Launch, candidates, folder, launch, sweep_copies};
 use ma_open::ott::copy::table::{Entry, TABLE, TableChoice, Why};
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyOutcome, CopyPlan, CopyTarget,
@@ -998,4 +998,47 @@ fn an_older_copy_is_tried_before_a_new_one() {
     let l = h.launch(&variants(&[1]));
     assert_eq!(l.target, CopyTarget::Existing(first));
     assert_eq!(l.plan.choice, TableChoice::Hls(variants(&[0, 1])));
+}
+
+/// Le dossier annoncé avant le lancement est celui que prend le lancement : neuf, repris, repris pour un
+/// choix élargi, plus ancien, ou neuf parce que la variante gardée a changé. Rien n'est créé.
+#[covers("COPY.PATH.01", "COPY.RESUME.01")]
+#[test]
+fn the_announced_folder_is_the_one_launched() {
+    let h = hls(2, 1);
+    let name = CopyName::new(&h.url(), &CopyDate::parse("2026-12-30").unwrap());
+    let dest = std::fs::canonicalize(h.dest.path()).unwrap();
+    let announced = |choice: &CopyChoice| {
+        let (c, url, none) = (client(), h.url(), AtomicBool::new(false));
+        // Comme la fenêtre de choix : sans sonder les segments.
+        let make = |choice: &TableChoice, names: Names| match choice {
+            TableChoice::Hls(h) => plan_hls(&c, &url, h, names, false, &none),
+            TableChoice::Dash(_) => panic!("{choice:?}"),
+        };
+        folder(&dest, &h.plan(choice), &name, &make, &none)
+    };
+    let same = |choice: &CopyChoice, resumed: bool| {
+        let before = std::fs::read_dir(&dest).unwrap().count();
+        let told: Folder = announced(choice).expect("annonce");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), before);
+        let out = h.run(choice);
+        assert_eq!((&told.path, told.resumed), (&out.folder, resumed));
+        assert_eq!(told.path.file_name().unwrap(), told.name.as_str());
+        out.folder
+    };
+    let path = h.fx.dir().join(h.fx.media(0));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (zero, one) = (variants(&[0]), variants(&[1]));
+    let first = same(&zero, false);
+    assert_eq!(same(&zero, true), first);
+    std::fs::write(&path, text.replacen("#EXTINF", "# changé\n#EXTINF", 1)).unwrap();
+    let second = same(&zero, false);
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(same(&one, true), first);
+    std::fs::write(&path, text.replacen("#EXTINF", "# autre\n#EXTINF", 1)).unwrap();
+    let third = same(&one, false);
+    assert!(third != first && third != second);
+    // Une playlist que le serveur ne rend plus : dit dès l'annonce.
+    h.server.fault(&h.fx.media(1), Fault::Status(503));
+    assert!(matches!(announced(&one), Err(CopyError::Net(_))));
 }

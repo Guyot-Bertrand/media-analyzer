@@ -51,6 +51,7 @@ use ma_decode::DecoderFactory;
 use ma_decode::{NavStats, Readiness};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::ManifestKind;
+use ma_open::ott::copy::names::CopyName;
 use ma_open::ott::copy::open::{CopyResolver, Found, LocalCopy, find};
 use ma_open::ott::{
     DashClock, DashIndexes, NetResolver, OttManifest, SystemClock, VariantInput, VariantRef,
@@ -2703,7 +2704,8 @@ impl Engine {
     ///
     /// # Errors
     /// `InvalidRequest { url }` : URL illisible, ou d'un autre schéma que `http`, `https` ;
-    /// `InvalidRequest { dash }` : copies HLS et DASH demandées ensemble. Les autres
+    /// `InvalidRequest { dash }` : copies HLS et DASH demandées ensemble ; `InvalidRequest { folder }` :
+    /// nom de dossier que l'application n'a pas pu annoncer. Les autres
     /// échecs (espace, client, réseau, place) rendent le téléchargement `failed`.
     // Signature fixée par le plan M8c (Tâche 9b) : la requête du contrat, passée par valeur.
     #[allow(clippy::needless_pass_by_value)]
@@ -2723,6 +2725,12 @@ impl Engine {
             (Some(c), None) => Some(download::LocalCopy::hls(c)),
             (None, Some(c)) => Some(download::LocalCopy::dash(c)),
             (None, None) => None,
+        };
+        let folder = match &request.folder {
+            Some(f) => Some(CopyName::parse(f).ok_or(ApiError::InvalidRequest {
+                field: RequestField::Folder,
+            })?),
+            None => None,
         };
         let core = &self.core;
         let entry = core
@@ -2763,20 +2771,21 @@ impl Engine {
             journal: Arc::clone(&core.journal),
             read_timeout_ms,
             copy,
+            folder,
         });
         Ok(id)
     }
 
     /// Plan d'une copie locale HLS (M8c, `NET.DL.02`) : lit le maître (ou la playlist média)
     /// `url` et les playlists des variantes, rend les variantes proposées, l'estimation de la
-    /// taille de `choice` et la place disponible dans `dest`. Délai borné (réglages réseau, et
-    /// 60 s pour l'ensemble).
+    /// taille de `choice`, la place disponible dans `dest` et le dossier où la copie s'écrira, au nom
+    /// de la date `date`. Délai borné (réglages réseau, et 60 s pour l'ensemble).
     ///
     /// # Errors
-    /// `InvalidRequest { url }` : URL autre que `http(s)` ; `Io { net }` : lecture impossible
+    /// `InvalidRequest { url }` : URL autre que `http(s)` ; `InvalidRequest { date }` : pas un jour
+    /// « AAAA-MM-JJ » ; `Io { net }` : lecture impossible
     /// (`Protocol` si ce n'est pas une playlist HLS) ; `Workspace` : destination introuvable ;
-    /// `Download` : manifeste hors budget, ou emplacement que des lecteurs liraient autrement
-    /// (dossier choisi, ou adresse du serveur).
+    /// `Download` : manifeste hors budget, ou dossier choisi que des lecteurs liraient autrement.
     // Signature de la table des méthodes : la requête est passée par valeur.
     #[allow(clippy::needless_pass_by_value)]
     pub fn download_plan(
@@ -2784,9 +2793,11 @@ impl Engine {
         url: String,
         choice: HlsCopyChoice,
         dest: DownloadDest,
+        date: Option<String>,
     ) -> Result<HlsCopyPlanView, ApiError> {
-        let (plan, free) = self.copy_plan(&url, download::LocalCopy::hls(&choice), dest)?;
-        Ok(download::plan_view(&plan, free))
+        let copy = download::LocalCopy::hls(&choice);
+        let planned = self.copy_plan(&url, copy, dest, date.as_deref())?;
+        Ok(download::plan_view(planned))
     }
 
     /// Retire les fichiers partiels de téléchargements laissés par une instance tuée (`NET.DL.01`,
@@ -2815,31 +2826,35 @@ impl Engine {
         url: String,
         choice: DashCopyChoiceView,
         dest: DownloadDest,
+        date: Option<String>,
     ) -> Result<DashCopyPlanView, ApiError> {
-        let (plan, free) = self.copy_plan(&url, download::LocalCopy::dash(&choice), dest)?;
-        Ok(download::plan_view_dash(&plan, free))
+        let copy = download::LocalCopy::dash(&choice);
+        let planned = self.copy_plan(&url, copy, dest, date.as_deref())?;
+        Ok(download::plan_view_dash(planned))
     }
 
-    /// Plan de la copie `copy` de `url`, et place disponible dans `dest`.
+    /// Plan de la copie `copy` de `url`, son dossier et la place disponible dans `dest`.
     fn copy_plan(
         &self,
         url: &str,
         copy: download::LocalCopy,
         dest: DownloadDest,
-    ) -> Result<(ma_open::ott::copy::CopyPlan, u64), ApiError> {
+        date: Option<&str>,
+    ) -> Result<download::Planned, ApiError> {
         let url = url::Url::parse(url)
             .ok()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
             .ok_or(ApiError::InvalidRequest {
                 field: RequestField::Url,
             })?;
+        let name = download::copy_name(&url, date)?;
         let core = &self.core;
         let target = match dest {
             DownloadDest::Workspace => download::Target::Workspace(core.session_workspace()?),
             DownloadDest::Downloads => download::Target::Dir(core.user_downloads.clone()),
         };
         let client = core.http_client()?;
-        download::plan(&core.downloads, &client, &url, copy, &target)
+        download::plan(&core.downloads, &client, &url, copy, &target, name)
     }
 
     /// Arrête le téléchargement `download` (M8c) : son fichier partiel est supprimé, l'état

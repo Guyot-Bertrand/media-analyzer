@@ -106,9 +106,9 @@ use super::{
     VideoCheck, VideoSequenceView, VideoSequences, VideoSheet,
 };
 use super::{
-    DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
-    DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice,
-    MissingCause, MissingResource,
+    CopyFolder, CopyPathRisk, DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey,
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
+    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -468,6 +468,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     MissingResource,
     MissingCause,
     DashRepKey,
+    CopyFolder,
+    CopyPathRisk,
     DashCopyChoiceView,
     DashRepChoice,
     DashCopyPlanView,

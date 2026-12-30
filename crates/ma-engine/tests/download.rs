@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use common::{TestEngine, WAIT};
 use ma_engine::api::{
-    ApiError, DashContentName, DashCopyChoiceView, DashRepKey, DownloadDest, DownloadId,
-    DownloadInfo, DownloadRequest, DownloadState, Event, HlsCopyChoice, HlsVariantChoice,
-    JobResult, LogSettings, ManifestRef, MissingCause, NetworkSettings, ParamValue, Reply,
-    ReportFilter, ReportFrom, ReportPage, RequestField, SessionId, SessionState, Settings,
-    Severity,
+    ApiError, CopyFolder, CopyPathRisk, DashContentName, DashCopyChoiceView, DashRepKey,
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, Event, HlsCopyChoice,
+    HlsVariantChoice, JobResult, LogSettings, ManifestRef, MissingCause, NetworkSettings,
+    ParamValue, Reply, ReportFilter, ReportFrom, ReportPage, RequestField, SessionId, SessionState,
+    Settings, Severity,
 };
 use ma_engine::events::EventReceiver;
 use ma_net::{HttpClient, HttpConfig};
@@ -155,6 +155,7 @@ fn request(url: &str, dest: DownloadDest) -> DownloadRequest {
         dest,
         hls: None,
         dash: None,
+        folder: None,
     }
 }
 
@@ -165,6 +166,7 @@ fn hls_request(url: &str, dest: DownloadDest, choice: HlsCopyChoice) -> Download
         dest,
         hls: Some(choice),
         dash: None,
+        folder: None,
     }
 }
 
@@ -989,6 +991,7 @@ fn estimate_and_refusal() {
             url.clone(),
             HlsCopyChoice::default(),
             DownloadDest::Workspace,
+            None,
         )
         .expect("download_plan");
     // Σ BANDWIDTH × durée / 8 : (1 + 2) Mbit/s × 6 s / 8.
@@ -1022,6 +1025,7 @@ fn estimate_and_refusal() {
                 ..HlsCopyChoice::default()
             },
             DownloadDest::Workspace,
+            None,
         )
         .unwrap();
     assert_eq!(one.estimate_bytes, 750_000);
@@ -1035,7 +1039,8 @@ fn estimate_and_refusal() {
         t.download_plan(
             "file:///home/demo/a.m3u8".to_owned(),
             HlsCopyChoice::default(),
-            DownloadDest::Workspace
+            DownloadDest::Workspace,
+            None
         ),
         Err(ApiError::InvalidRequest { .. })
     ));
@@ -1046,6 +1051,7 @@ fn estimate_and_refusal() {
             url.clone(),
             HlsCopyChoice::default(),
             DownloadDest::Workspace,
+            None,
         )
         .unwrap();
     assert!(view.free_bytes < view.estimate_bytes, "{view:?}");
@@ -1151,6 +1157,7 @@ fn hls_copy_stops_at_workspace_budget() {
             url.clone(),
             HlsCopyChoice::default(),
             DownloadDest::Workspace,
+            None,
         )
         .unwrap();
     assert!(view.estimate_bytes < view.free_bytes, "{view:?}");
@@ -1893,6 +1900,368 @@ fn copy_to_downloads_never_replaces_a_file() {
     assert_eq!(kept, b"temoin");
 }
 
+/// Copie lancée au nom de dossier annoncé, et son état final.
+fn started_in(t: &TestEngine, r: DownloadRequest, folder: &CopyFolder) -> DownloadInfo {
+    let r = DownloadRequest {
+        folder: Some(folder.name.clone()),
+        ..r
+    };
+    let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    info
+}
+
+/// Dossier annoncé pour la copie HLS de `url`, toutes les variantes.
+fn announced(t: &TestEngine, url: &str, dest: DownloadDest, date: Option<&str>) -> CopyFolder {
+    let all = HlsCopyChoice::default();
+    let view = t.download_plan(url.to_owned(), all, dest, date.map(str::to_owned));
+    view.expect("plan").folder.expect("dossier annoncé")
+}
+
+/// Le dossier annoncé par le plan est celui de la copie, dit dès qu'il existe, dans les deux
+/// destinations, HLS comme DASH ; un plan n'écrit rien.
+#[ma_trace::covers("COPY.PATH.01", "NET.DL.02", "NET.DL.03")]
+#[test]
+fn plan_announces_the_folder_that_is_written() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let hls = TestServer::start(fx.dir().to_owned());
+    let (_fx, dash) = dash_server("dash_template_number", &[]);
+    let (hls_url, mpd) = (hls.url(fx.master()), dash.url("/manifest.mpd"));
+    let ws = workspace();
+    let downloads = tempfile::tempdir().unwrap();
+    let t = engine(&ws, Some(downloads.path().to_owned()));
+    let day = Some("2026-12-30");
+    for (to, dir) in [
+        (DownloadDest::Workspace, ws.dir().join("downloads")),
+        (DownloadDest::Downloads, downloads.path().to_owned()),
+    ] {
+        let told = announced(&t, hls_url.as_str(), to, day);
+        let view = t.download_plan_dash(mpd.to_string(), dash_all(), to, day.map(str::to_owned));
+        let told_dash = view.unwrap().folder.expect("dossier annoncé");
+        assert_eq!(names(&dir), Vec::<String>::new());
+        let all = HlsCopyChoice::default();
+        for (r, told, server) in [
+            (hls_request(hls_url.as_str(), to, all), told, &hls),
+            (dash_request(mpd.as_str(), to), told_dash, &dash),
+        ] {
+            let name = format!("127.0.0.1-{}-2026-12-30", server.port());
+            let path = dir.canonicalize().unwrap().join(&name);
+            let want = CopyFolder {
+                path: path.to_str().unwrap().to_owned(),
+                name,
+                resumed: false,
+                risks: Vec::new(),
+            };
+            assert_eq!(told, want);
+            let info = started_in(&t, r, &told);
+            assert_eq!(info.folder, Some(told.path));
+            assert_eq!(Path::new(&info.path.unwrap()).parent(), Some(&*path));
+            assert_eq!((info.foreign, info.foreign_more), (Some(vec![]), Some(0)));
+        }
+    }
+}
+
+/// Une copie déjà là est annoncée reprise, dans son dossier, même renommé ; un direct DASH, jamais.
+#[ma_trace::covers("COPY.PATH.01", "COPY.RESUME.01")]
+#[test]
+fn plan_says_resumed() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let url = server.url(fx.master()).to_string();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    let first = announced(&t, &url, to, Some("2026-12-29"));
+    let r = hls_request(&url, to, HlsCopyChoice::default());
+    started_in(&t, r.clone(), &first);
+    // Un autre jour : la même copie.
+    let again = announced(&t, &url, to, Some("2026-12-30"));
+    let resumed = CopyFolder {
+        resumed: true,
+        ..first.clone()
+    };
+    assert_eq!(again, resumed);
+    let info = started_in(&t, r.clone(), &again);
+    assert_eq!(info.folder.as_deref(), Some(&*first.path));
+    // Renommé par l'utilisateur hors de l'alphabet : le nom rendu reste accepté, et sert de repli.
+    let renamed = Path::new(&first.path).with_file_name("Mes films");
+    std::fs::rename(&first.path, &renamed).unwrap();
+    let told = announced(&t, &url, to, Some("2026-12-30"));
+    assert_eq!(
+        (&*told.path, told.resumed),
+        (renamed.to_str().unwrap(), true)
+    );
+    assert_eq!(told.name, format!("127.0.0.1-{}-2026-12-30", server.port()));
+    let info = started_in(&t, r, &told);
+    assert_eq!(info.folder.as_deref(), renamed.to_str());
+
+    let (_fx, server) = dash_server("dash_dynamic", &[]);
+    let mpd = server.url("/manifest.mpd").to_string();
+    let plan = || {
+        let day = Some("2026-12-30".to_owned());
+        let view = t.download_plan_dash(mpd.clone(), dash_all(), to, day);
+        view.unwrap().folder.unwrap()
+    };
+    let one = plan();
+    started_in(&t, dash_request(&mpd, to), &one);
+    let two = plan();
+    assert!(!two.resumed);
+    assert_eq!(two.name, format!("{}-2", one.name));
+}
+
+/// Nom annoncé pris avant le lancement : le suivant libre, et le bilan dit le vrai dossier.
+#[ma_trace::covers("COPY.PATH.01", "COPY.SAFE.01")]
+#[test]
+fn folder_taken_meanwhile_is_told() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 1));
+    let server = TestServer::start(fx.dir().to_owned());
+    let url = server.url(fx.master()).to_string();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    let base = announced(&t, &url, to, Some("2026-12-30"));
+    std::fs::create_dir(&base.path).unwrap();
+    let second = announced(&t, &url, to, Some("2026-12-30"));
+    assert_eq!(second.path, format!("{}-2", base.path));
+    std::fs::write(&second.path, b"temoin").unwrap();
+    let r = hls_request(&url, to, HlsCopyChoice::default());
+    let info = started_in(&t, r, &second);
+    assert_eq!(info.folder, Some(format!("{}-3", base.path)));
+    assert_eq!(std::fs::read(&second.path).unwrap(), b"temoin");
+}
+
+/// Le dossier est dit pendant la copie ; une copie arrêtée ne garde que celui qui existe.
+#[ma_trace::covers("COPY.PATH.01")]
+#[test]
+fn folder_is_told_while_it_exists() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let url = server.url(fx.master()).to_string();
+    let segment = format!("/{}", fx.segment(0, 0));
+    server.fault(&segment, Fault::OnWhole(Box::new(Fault::Hold)));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let r = hls_request(&url, DownloadDest::Workspace, HlsCopyChoice::default());
+    let id = t.download_start(r.clone()).unwrap();
+    wait_get(&server, &segment);
+    let running = t.download_info(id).unwrap();
+    let folder = only_folder(&ws.dir().join("downloads").canonicalize().unwrap());
+    assert_eq!(running.state, DownloadState::Running);
+    assert_eq!(running.folder.as_deref(), folder.to_str());
+    t.download_cancel(id).unwrap();
+    let info = wait_download(&t.rx, id).1;
+    assert_eq!(info.state, DownloadState::Cancelled);
+    assert_eq!(info.folder, running.folder);
+    assert_eq!(info.foreign, None);
+    // Refusée avant d'écrire : aucun dossier.
+    std::fs::remove_dir_all(&folder).unwrap();
+    ws.set_max_bytes(Some(1));
+    let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
+    assert_eq!(error_id(&info), "download-no-space");
+    assert_eq!(info.folder, None);
+}
+
+/// Le nom du dossier porte la date envoyée, celle de l'utilisateur ; sans elle, la date UTC.
+#[ma_trace::covers("COPY.PATH.01", "COPY.NAME.01")]
+#[test]
+fn folder_carries_the_date_sent() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 1));
+    let server = TestServer::start(fx.dir().to_owned());
+    let url = server.url(fx.master()).to_string();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    let told = announced(&t, &url, to, Some("2031-02-03"));
+    assert!(told.name.ends_with("-2031-02-03"), "{told:?}");
+    let utc = || {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let now = ma_dash::format_datetime(ma_dash::DateTime {
+            unix_ns: i128::try_from(now).unwrap(),
+        });
+        now[..10].to_owned()
+    };
+    let before = utc();
+    let told = announced(&t, &url, to, None);
+    let days = [before, utc()];
+    assert!(days.iter().any(|d| told.name.ends_with(&**d)), "{told:?}");
+}
+
+/// Date illisible : refusée avant toute requête.
+#[ma_trace::covers("COPY.PATH.01")]
+#[test]
+fn bad_date_is_an_invalid_request() {
+    let (_fx, server) = dash_server("dash_template_number", &[]);
+    let url = server.url("/manifest.mpd").to_string();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    let field = RequestField::Date;
+    for bad in [
+        "",
+        "2026-02-30",
+        "30/12/2026",
+        "2026-12-30T00:00",
+        "../../x-yz",
+    ] {
+        let day = Some(bad.to_owned());
+        let hls = t.download_plan(url.clone(), HlsCopyChoice::default(), to, day.clone());
+        assert_eq!(
+            hls.unwrap_err(),
+            ApiError::InvalidRequest { field },
+            "{bad}"
+        );
+        let dash = t.download_plan_dash(url.clone(), dash_all(), to, day);
+        assert_eq!(
+            dash.unwrap_err(),
+            ApiError::InvalidRequest { field },
+            "{bad}"
+        );
+    }
+    assert_eq!(server.requests(), []);
+}
+
+/// Nom de dossier que l'application n'a pas pu fabriquer : refusé avant tout téléchargement.
+#[ma_trace::covers("COPY.PATH.01", "COPY.SAFE.01")]
+#[test]
+fn bad_folder_name_is_an_invalid_request() {
+    let (_fx, server) = dash_server("dash_template_number", &[]);
+    let url = server.url("/manifest.mpd").to_string();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    for bad in ["../x", "A", "", "..", "a/b", ".x", "/tmp"] {
+        for r in [dash_request(&url, to), request(&url, to)] {
+            let folder = Some(bad.to_owned());
+            let r = t.download_start(DownloadRequest { folder, ..r });
+            let field = RequestField::Folder;
+            assert_eq!(r.unwrap_err(), ApiError::InvalidRequest { field }, "{bad}");
+        }
+    }
+    assert_eq!(server.requests(), []);
+}
+
+/// Copie DASH vers un chemin à « & » ou « $$ » : le risque est dit et la copie se fait ; rien à dire
+/// d'une copie HLS.
+#[ma_trace::covers("COPY.PATH.01")]
+#[test]
+fn path_risks_are_told_and_do_not_refuse() {
+    let (_fx, dash) = dash_server("dash_template_number", &[]);
+    let mpd = dash.url("/manifest.mpd").to_string();
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 1));
+    let hls = TestServer::start(fx.dir().to_owned());
+    let home = tempfile::tempdir().unwrap();
+    let to = DownloadDest::Downloads;
+    for (name, risks) in [
+        ("Tom & Jerry", vec![CopyPathRisk::Ampersand]),
+        ("a$$b", vec![CopyPathRisk::Dollars]),
+        (
+            "a&b$$",
+            vec![CopyPathRisk::Ampersand, CopyPathRisk::Dollars],
+        ),
+    ] {
+        let dir = home.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let ws = workspace();
+        let t = engine(&ws, Some(dir));
+        let view = t.download_plan_dash(mpd.clone(), dash_all(), to, None);
+        let told = view.unwrap().folder.unwrap();
+        assert_eq!(told.risks, risks, "{name}");
+        started_in(&t, dash_request(&mpd, to), &told);
+        let told = announced(&t, hls.url(fx.master()).as_str(), to, None);
+        assert_eq!(told.risks, [], "{name}");
+    }
+}
+
+/// Fichiers du dossier qui ne sont pas de la copie : dits, jamais touchés.
+#[ma_trace::covers("COPY.SAFE.01", "COPY.RESUME.01")]
+#[test]
+fn foreign_files_are_told() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 1));
+    let server = TestServer::start(fx.dir().to_owned());
+    let url = server.url(fx.master()).to_string();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    let told = announced(&t, &url, to, None);
+    let r = hls_request(&url, to, HlsCopyChoice::default());
+    started_in(&t, r.clone(), &told);
+    let folder = PathBuf::from(&told.path);
+    std::fs::write(folder.join("notes.txt"), b"temoin").unwrap();
+    for k in 0..100 {
+        std::fs::write(folder.join(format!("v1/z{k:03}.txt")), b"").unwrap();
+    }
+    let info = started_in(&t, r, &told);
+    assert_eq!(info.foreign.as_ref().map(Vec::len), Some(100));
+    assert_eq!(info.foreign_more, Some(1));
+    assert_eq!(std::fs::read(folder.join("notes.txt")).unwrap(), b"temoin");
+    // Une ressource seule n'a ni dossier ni fichiers étrangers.
+    let segment = server.url(&fx.segment(0, 0));
+    let id = t.download_start(request(segment.as_str(), to)).unwrap();
+    let info = wait_download(&t.rx, id).1;
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    assert_eq!(
+        (info.folder, info.foreign, info.foreign_more),
+        (None, None, None)
+    );
+}
+
+/// Dossier de segments remplacé par un lien : la copie relancée ne le suit pas et le donne comme la
+/// raison, avec son chemin, qu'un manifeste ou seulement des segments y aillent. La copie elle-même
+/// remplacée par un lien n'est pas reprise : un dossier neuf.
+#[ma_trace::covers("NET.DL.02", "NET.DL.03", "COPY.SAFE.01")]
+#[test]
+fn linked_folder_is_named_as_the_reason() {
+    let outside = tempfile::tempdir().unwrap();
+    let link = |dir: &Path, name: &str| {
+        std::fs::rename(dir, outside.path().join(name)).unwrap();
+        std::os::unix::fs::symlink(outside.path().join(name), dir).unwrap();
+        dir.to_str().unwrap().to_owned()
+    };
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let to = DownloadDest::Workspace;
+    let copy = |r: &DownloadRequest| wait_download(&t.rx, t.download_start(r.clone()).unwrap()).1;
+
+    let (_fx, server) = dash_server("dash_template_number", &[]);
+    let dash = dash_request(server.url("/manifest.mpd").as_str(), to);
+    let folder = PathBuf::from(copy(&dash).folder.unwrap());
+    let path = link(&folder.join("v1"), "dash-v1");
+    let before = names(&outside.path().join("dash-v1"));
+    let info = copy(&dash);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let detail = info.missing_detail.unwrap();
+    // L'init et les segments de la vidéo.
+    assert_eq!(detail.len(), before.len(), "{detail:?}");
+    let outside_yes = true;
+    for m in &detail {
+        let (path, outside) = (path.clone(), outside_yes);
+        assert_eq!(m.cause, MissingCause::Link { path, outside });
+    }
+    assert_eq!(names(&outside.path().join("dash-v1")), before);
+
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let hls = hls_request(
+        server.url(fx.master()).as_str(),
+        to,
+        HlsCopyChoice::default(),
+    );
+    let folder = PathBuf::from(copy(&hls).folder.unwrap());
+    let path = link(&folder.join("v1"), "hls-v1");
+    let info = copy(&hls);
+    let e = info.error.expect("refus");
+    assert_eq!(e.message().id, "download-link");
+    assert_eq!(text_param(&e, "path"), path);
+    assert_eq!(text_param(&e, "outside"), "yes");
+
+    link(&folder, "copie");
+    let info = copy(&hls);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let next = folder.with_file_name(format!("{name}-2"));
+    assert_eq!(info.folder.as_deref(), next.to_str());
+}
+
 /// MPD du corpus servi, avec ses éditions `(de, vers)`.
 fn dash_server(source: &str, edits: &[(&str, &str)]) -> (DashFixture, TestServer) {
     let mut spec = DashSpec::new(source);
@@ -1915,6 +2284,7 @@ fn dash_request(url: &str, dest: DownloadDest) -> DownloadRequest {
         dest,
         hls: None,
         dash: Some(dash_all()),
+        folder: None,
     }
 }
 
@@ -1945,7 +2315,7 @@ fn dash_plan_view() {
     let t = engine(&ws, None);
     let url = server.url("/manifest.mpd").to_string();
     let plan = |choice: DashCopyChoiceView| {
-        t.download_plan_dash(url.clone(), choice, DownloadDest::Workspace)
+        t.download_plan_dash(url.clone(), choice, DownloadDest::Workspace, None)
             .expect("plan")
     };
     let view = plan(DashCopyChoiceView::default());
@@ -2171,14 +2541,14 @@ fn refused_location_is_named_at_plan() {
         let to = DownloadDest::Downloads;
         let start = t.download_start(dash_request(&mpd, to)).unwrap();
         let mut refused = vec![
-            t.download_plan_dash(mpd.clone(), dash_all(), to)
+            t.download_plan_dash(mpd.clone(), dash_all(), to, None)
                 .unwrap_err(),
             wait_download(&t.rx, start).1.error.expect("refus"),
         ];
         // Un modèle d'adresses n'existe qu'en DASH.
         if cause != "identifier" {
             let all = HlsCopyChoice::default();
-            refused.push(t.download_plan(hls.clone(), all, to).unwrap_err());
+            refused.push(t.download_plan(hls.clone(), all, to, None).unwrap_err());
         }
         for e in refused {
             assert_eq!(e.message().id, "download-location-refused", "{e:?}");
@@ -2191,8 +2561,9 @@ fn refused_location_is_named_at_plan() {
     let ws = workspace();
     let t = engine(&ws, None);
     let to = DownloadDest::Workspace;
-    t.download_plan_dash(mpd, dash_all(), to).expect("plan");
-    t.download_plan(hls, HlsCopyChoice::default(), to)
+    t.download_plan_dash(mpd, dash_all(), to, None)
+        .expect("plan");
+    t.download_plan(hls, HlsCopyChoice::default(), to, None)
         .expect("plan");
 }
 
@@ -2211,7 +2582,7 @@ fn dash_budget_names_the_mpd() {
     let t = engine(&ws, None);
     let url = server.url("/manifest.mpd").to_string();
     let e = t
-        .download_plan_dash(url, dash_all(), DownloadDest::Workspace)
+        .download_plan_dash(url, dash_all(), DownloadDest::Workspace, None)
         .expect_err("trop de segments");
     assert_eq!(e.message().id, "download-manifest-budget");
     assert_eq!(text_param(&e, "kind"), "dash");
@@ -2235,7 +2606,7 @@ fn too_many_representations_are_refused() {
         reps: Some(Vec::new()),
         ..DashCopyChoiceView::default()
     };
-    let r = t.download_plan_dash(url, none, DownloadDest::Workspace);
+    let r = t.download_plan_dash(url, none, DownloadDest::Workspace, None);
     let e = r
         .map(|p| p.reps.len())
         .expect_err("trop de Representations");
@@ -2255,7 +2626,7 @@ fn file_sizes_are_asked_once() {
     let t = engine(&ws, None);
     let plan = |path: &str| {
         let url = server.url(path).to_string();
-        let p = t.download_plan_dash(url, dash_all(), DownloadDest::Workspace);
+        let p = t.download_plan_dash(url, dash_all(), DownloadDest::Workspace, None);
         p.unwrap().estimate_bytes
     };
     let heads = || {
@@ -2281,7 +2652,7 @@ fn failed_file_sizes_are_asked_again() {
     let t = engine(&ws, None);
     let plan = |choice: DashCopyChoiceView| {
         let url = server.url("/manifest.mpd").to_string();
-        let p = t.download_plan_dash(url, choice, DownloadDest::Workspace);
+        let p = t.download_plan_dash(url, choice, DownloadDest::Workspace, None);
         p.unwrap().estimate_bytes
     };
     let heads = || {

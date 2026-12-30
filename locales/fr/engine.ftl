@@ -731,7 +731,7 @@ download-link = Copie impossible : rien n’est écrit, car « { $path } » e
     }. Remplacez ce lien par un vrai dossier, ou choisissez une autre destination.
 download-occupied = Copie impossible : « { $path } » { $folder ->
         [yes] est un dossier que la copie ne peut pas remplacer ; il n’a pas été déplacé. Déplacez-le, ou choisissez une autre destination.
-       *[no] existe déjà et n’a pas été remplacé, car il peut venir d’ailleurs que d’une copie précédente. Supprimez-le ou déplacez-le, ou choisissez une autre destination.
+       *[no] existe déjà et n’a pas été remplacé : rien ne prouve que la copie l’a écrit tel quel (fichier modifié, venu d’ailleurs, ou copie déplacée sans ses dates). Supprimez-le ou déplacez-le, puis relancez la copie, ou choisissez une autre destination.
     }
 download-copy-busy = Copie impossible : une autre copie s’écrit déjà dans « { $path } ». Attendez sa fin, ou annulez-la.
 download-mount = Copie impossible : un autre disque est monté sur « { $path } », dans la copie. Démontez-le, ou choisissez une autre destination.

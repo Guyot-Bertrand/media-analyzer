@@ -1163,6 +1163,42 @@ mod tests {
         }
     }
 
+    /// Chaque défaut d'une table a son propre texte, dans les deux langues ; la ligne y est si elle sert.
+    #[ma_trace::covers("COPY.TABLE.01")]
+    #[test]
+    fn every_table_fault_has_its_text() {
+        use crate::api::Locale;
+        use crate::fluent::Renderer;
+        use ma_open::ott::copy::table::TableFault;
+        let line = 4217;
+        let mut all = std::collections::HashSet::new();
+        for lang in [Locale::Fr, Locale::En] {
+            for fault in [
+                TableFault::Version,
+                TableFault::TooLarge,
+                TableFault::Line { line },
+                TableFault::Name { line },
+                TableFault::Duplicate { line },
+                TableFault::Fingerprint,
+                TableFault::Link,
+                TableFault::Io(std::io::ErrorKind::PermissionDenied),
+                TableFault::Io(std::io::ErrorKind::Other),
+            ] {
+                let e = open_error(&OpenError::CopyTable(fault));
+                let text = Renderer::new(lang).render(&e.message());
+                let numbered = matches!(
+                    fault,
+                    TableFault::Line { .. }
+                        | TableFault::Name { .. }
+                        | TableFault::Duplicate { .. }
+                );
+                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                assert_eq!(digits == "4217", numbered, "{text}");
+                assert!(all.insert(text.clone()), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn open_errors_are_typed() {
         let os = |k| OpenError::Io(IoError::Os(std::io::Error::from(k)));

@@ -31,7 +31,7 @@ use super::{CREATE_ATTEMPTS, MAX_SWEPT_ENTRIES, abandoned, orphan_pid, part_name
 /// Fichier verrouillé tant qu'une copie s'écrit, et son journal ([`super::journal`]) ; gardé ensuite.
 const LOCK: &str = ".verrou";
 /// Noms essayés au plus par [`CopyDir::create`].
-const MAX_NUMBERED: u32 = 10_000;
+const MAX_NUMBERED: usize = 10_000;
 
 /// Moyen de rester dans le dossier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,12 +282,7 @@ impl CopyDir {
     ) -> Result<(CopyDir, CopyName), DirError> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let parent = retry_on_intr(|| rustix::fs::open(dest, flags, Mode::empty()))?;
-        for n in 1..=MAX_NUMBERED {
-            let name = if n == 1 {
-                wanted.clone()
-            } else {
-                wanted.numbered(n)
-            };
+        for name in wanted.tries().take(MAX_NUMBERED) {
             match mkdirat(&parent, name.as_str(), Mode::from_raw_mode(0o777)) {
                 Ok(()) => {
                     let shown = dest.join(name.as_str());
@@ -311,6 +306,21 @@ impl CopyDir {
                     return Ok((dir, name));
                 }
                 Err(Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(io::Error::from(io::ErrorKind::AlreadyExists).into())
+    }
+
+    /// Nom que prendrait maintenant [`CopyDir::create`] ; rien n'est créé.
+    ///
+    /// # Errors
+    /// `Io` : `dest` illisible, ou aucun nom libre.
+    pub fn free_name(dest: &Path, wanted: &CopyName) -> Result<CopyName, DirError> {
+        for name in wanted.tries().take(MAX_NUMBERED) {
+            match std::fs::symlink_metadata(dest.join(name.as_str())) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(name),
                 Err(e) => return Err(e.into()),
             }
         }

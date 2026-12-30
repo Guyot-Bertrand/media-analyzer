@@ -35,7 +35,8 @@
 //! requête de segment (`download-no-space`) ; puis [`ma_open::ott::copy::run_copy`],
 //! [`ma_open::ott::NET_CONNECTIONS`] requêtes au plus, dans le dossier d'une copie de la même adresse
 //! aux mêmes manifestes, complétée ([`ma_open::ott::copy::resume::launch`]), ou dans un dossier neuf de
-//! la destination, au nom de l'hôte et du jour. Le chemin choisi est jugé avant la première requête. Annulée, la copie garde ses fichiers complets ; finie,
+//! la destination, au nom annoncé par le plan ([`plan`]), sinon à celui de l'hôte et du jour. Le chemin
+//! choisi est jugé avant la première requête. Annulée, la copie garde ses fichiers complets ; finie,
 //! `path` est le manifeste local et `missing` les ressources absentes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -50,13 +51,13 @@ use std::time::{Duration, Instant};
 use ma_net::download::{Linked, link_new, local_name, unique_path};
 use ma_net::{HttpClient, NetError, NetErrorKind};
 use ma_open::ott::copy::names::{CopyDate, CopyName, Names};
-use ma_open::ott::copy::resume::{Launch, launch, sweep_copies};
+use ma_open::ott::copy::resume::{self, Launch, launch, sweep_copies};
 use ma_open::ott::copy::table::TableChoice;
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, DISK_BLOCK,
-    DashCopyChoice, FileSizes, LocationCause, ManifestKind, Missing, MissingReason, PlanLimits,
-    check_destination, create_part, head_of, manifest_kind, plan_dash_sized, plan_hls, run_copy,
-    sweep_dead_parts,
+    DashCopyChoice, FileSizes, LocationCause, ManifestKind, Missing, MissingReason, PathRisk,
+    PlanLimits, check_destination, create_part, head_of, manifest_kind, plan_dash_sized, plan_hls,
+    run_copy, sweep_dead_parts,
 };
 use ma_open::ott::{ContentKind, RepRef};
 use ma_open::ott::{DashClock, NET_CONNECTIONS, SystemClock};
@@ -65,10 +66,10 @@ use ma_store::{Disk, Workspace};
 use url::Url;
 
 use crate::api::{
-    ApiError, DashContentName, DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey,
-    DownloadDest, DownloadId, DownloadInfo, DownloadState, Event, HlsCopyChoice, HlsCopyPlanView,
-    HlsVariantChoice, IoKind, LifecycleMessage, MissingCause, MissingResource, MsgRef, ParamValue,
-    RequestField, Severity,
+    ApiError, CopyFolder, CopyPathRisk, DashContentName, DashCopyChoiceView, DashCopyPlanView,
+    DashRepChoice, DashRepKey, DownloadDest, DownloadId, DownloadInfo, DownloadState, Event,
+    HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice, IoKind, LifecycleMessage, MissingCause,
+    MissingResource, MsgRef, ParamValue, RequestField, Severity,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -302,6 +303,9 @@ impl Downloads {
                 online: None,
                 replaced: None,
                 unverified: None,
+                folder: None,
+                foreign: None,
+                foreign_more: None,
                 error: None,
             }),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -594,6 +598,22 @@ pub(crate) struct Job {
     pub(crate) read_timeout_ms: u32,
     /// Copie locale (`NET.DL.02`, `NET.DL.03`) ; `None` : ressource seule.
     pub(crate) copy: Option<LocalCopy>,
+    /// Nom annoncé pour le dossier de la copie ; `None` : fabriqué, à la date UTC.
+    pub(crate) folder: Option<CopyName>,
+}
+
+/// Nom d'une copie neuve de `url`, à la date `date` de l'interface, sinon à la date UTC.
+///
+/// # Errors
+/// `InvalidRequest { date }` : pas un jour « AAAA-MM-JJ ».
+pub(crate) fn copy_name(url: &Url, date: Option<&str>) -> Result<CopyName, ApiError> {
+    let date = match date {
+        Some(d) => CopyDate::parse(d).ok_or(ApiError::InvalidRequest {
+            field: RequestField::Date,
+        })?,
+        None => CopyDate::utc(SystemClock.now().unix_ns),
+    };
+    Ok(CopyName::new(url, &date))
 }
 
 /// Copie locale demandée : format et choix, vus par `ma-open`.
@@ -685,8 +705,9 @@ impl LocalCopy {
 /// Issue d'un téléchargement.
 enum Outcome {
     Done(PathBuf, u64),
-    /// Copie finie : manifeste local, octets, fichiers traités, ressources absentes.
+    /// Copie finie : dossier, manifeste local, octets, fichiers traités, ressources absentes.
     Copied {
+        folder: PathBuf,
         path: PathBuf,
         bytes: u64,
         files: u32,
@@ -698,6 +719,9 @@ enum Outcome {
         /// Fichiers d'une copie précédente : remplacés, gardés sans vérification.
         replaced: u32,
         unverified: u32,
+        /// Fichiers du dossier étrangers à la copie, et le compte de ceux qui ne sont pas listés.
+        foreign: Vec<String>,
+        foreign_more: u64,
     },
     Cancelled,
     Failed(ApiError),
@@ -743,6 +767,8 @@ fn run(job: &Job) {
     };
     job.downloads.finished(&job.entry);
     report_insecure(job);
+    let folder = job.entry.info().folder;
+    let left = folder.filter(|f| std::fs::symlink_metadata(f).is_ok());
     let info = job.entry.update(|i| match outcome {
         Outcome::Done(path, bytes) => {
             i.state = DownloadState::Done;
@@ -752,6 +778,7 @@ fn run(job: &Job) {
             i.path = Some(path.to_string_lossy().into_owned());
         }
         Outcome::Copied {
+            folder,
             path,
             bytes,
             files,
@@ -760,6 +787,8 @@ fn run(job: &Job) {
             online,
             replaced,
             unverified,
+            foreign,
+            foreign_more,
         } => {
             i.state = DownloadState::Done;
             i.received = bytes;
@@ -772,10 +801,18 @@ fn run(job: &Job) {
             i.online = online;
             i.replaced = Some(replaced);
             i.unverified = Some(unverified);
+            i.folder = Some(folder.to_string_lossy().into_owned());
+            i.foreign = Some(foreign);
+            i.foreign_more = Some(foreign_more);
         }
-        Outcome::Cancelled => i.state = DownloadState::Cancelled,
+        // Arrêtée avant sa table, une copie neuve retire son dossier.
+        Outcome::Cancelled => {
+            i.state = DownloadState::Cancelled;
+            i.folder = left;
+        }
         Outcome::Failed(e) => {
             i.state = DownloadState::Failed;
+            i.folder = left;
             i.error = Some(e);
         }
     });
@@ -1034,6 +1071,12 @@ impl CopyBudget for Grant<'_> {
         self.ceiling
     }
 
+    fn folder(&self, path: &Path) {
+        let path = path.to_string_lossy().into_owned();
+        let info = self.job.entry.update(|i| i.folder = Some(path));
+        emit(&self.job.hub, info);
+    }
+
     fn opened(&self, part: &Path, file: &File) {
         self.job.downloads.files().opened(self.id(), part, file);
     }
@@ -1222,21 +1265,41 @@ fn transfer(job: &Job) -> Outcome {
     }
 }
 
-/// Plan d'une copie lu sur un fil auxiliaire, au plus [`PLAN_TIMEOUT`] (annulé au-delà).
+/// Plan d'une copie, tel que la fenêtre de choix le montre.
+pub(crate) struct Planned {
+    plan: CopyPlan,
+    folder: CopyFolder,
+    /// Place disponible.
+    free: u64,
+}
+
+/// Plan d'une copie dans `dir` et son dossier, `name` s'il est neuf, lus sur un fil auxiliaire, au plus
+/// [`PLAN_TIMEOUT`] (annulés au-delà).
 fn plan_bounded(
     client: &Arc<HttpClient>,
     url: &Url,
     copy: LocalCopy,
+    (dir, name): (PathBuf, CopyName),
     sizes: Arc<FileSizes>,
     cancel: &Arc<AtomicBool>,
-) -> Result<CopyPlan, ApiError> {
+) -> Result<(CopyPlan, CopyFolder), ApiError> {
     let kind = copy.kind();
     let (tx, rx) = mpsc::channel();
     let (c, u, k) = (Arc::clone(client), url.clone(), Arc::clone(cancel));
     std::thread::Builder::new()
         .name("ma-download-plan".into())
         .spawn(move || {
-            let _ = tx.send(copy.plan(&c, &u, Names::new(), false, &sizes, &k));
+            let make = |choice: &TableChoice, names: Names| {
+                LocalCopy::of(choice).plan(&c, &u, names, false, &sizes, &k)
+            };
+            let read = || {
+                let plan = make(&copy.choice(), Names::new())?;
+                let folder = resume::folder(&dir, &plan, &name, &make, &k)?;
+                // Le chemin entier : une copie reprise a pu être renommée.
+                let risks = check_destination(plan.format, &folder.path)?;
+                Ok((plan, copy_folder(&folder, &risks)))
+            };
+            let _ = tx.send(read());
         })
         .map_err(|_| ApiError::Internal {
             message: MsgRef::plain(messages::API_INTERNAL),
@@ -1253,21 +1316,35 @@ fn plan_bounded(
     }))
 }
 
-/// Plan de `copy`, une fois la destination jugée, et place disponible.
+fn copy_folder(f: &resume::Folder, risks: &[PathRisk]) -> CopyFolder {
+    let risk = |r: &PathRisk| match r {
+        PathRisk::Ampersand => CopyPathRisk::Ampersand,
+        PathRisk::Dollars => CopyPathRisk::Dollars,
+    };
+    CopyFolder {
+        path: f.path.to_string_lossy().into_owned(),
+        name: f.name.as_str().to_owned(),
+        resumed: f.resumed,
+        risks: risks.iter().map(risk).collect(),
+    }
+}
+
+/// Plan de `copy`, une fois la destination jugée, son dossier (`name` s'il est neuf), et place disponible.
 pub(crate) fn plan(
     downloads: &Downloads,
     client: &Arc<HttpClient>,
     url: &Url,
     copy: LocalCopy,
     target: &Target,
-) -> Result<(CopyPlan, u64), ApiError> {
+    name: CopyName,
+) -> Result<Planned, ApiError> {
     let (dir, ws) = dest_dir(target)?;
     let kind = copy.kind();
     // Avant la première requête : le serveur n'y change rien.
     check_destination(copy.format(), &dir).map_err(|e| copy_error(&e, 0, kind))?;
     let cancel = Arc::new(AtomicBool::new(false));
     let sizes = downloads.sizes(url, copy.is_empty());
-    let plan = plan_bounded(client, url, copy, sizes, &cancel)?;
+    let (plan, folder) = plan_bounded(client, url, copy, (dir.clone(), name), sizes, &cancel)?;
     let _room = downloads.lock_room();
     // Aucun téléchargement n'a l'identifiant 0 : toutes les promesses comptent. Jeton jamais
     // levé ici : la mesure va au bout.
@@ -1281,11 +1358,12 @@ pub(crate) fn plan(
             &AtomicBool::new(false),
         )
         .unwrap_or(0);
-    Ok((plan, free))
+    Ok(Planned { plan, folder, free })
 }
 
 /// `download_plan` : variantes proposées, estimation du choix, place disponible.
-pub(crate) fn plan_view(plan: &CopyPlan, free_bytes: u64) -> HlsCopyPlanView {
+pub(crate) fn plan_view(planned: Planned) -> HlsCopyPlanView {
+    let plan = &planned.plan;
     HlsCopyPlanView {
         variants: plan
             .variants
@@ -1298,15 +1376,17 @@ pub(crate) fn plan_view(plan: &CopyPlan, free_bytes: u64) -> HlsCopyPlanView {
             })
             .collect(),
         estimate_bytes: plan.estimate_bytes,
-        free_bytes,
+        free_bytes: planned.free,
         live: plan.live,
         // Toujours : une copie a ses propres noms.
         master_rewritten: Some(true),
+        folder: Some(planned.folder),
     }
 }
 
 /// `download_plan_dash` : Representations proposées, estimation du choix, place disponible.
-pub(crate) fn plan_view_dash(plan: &CopyPlan, free_bytes: u64) -> DashCopyPlanView {
+pub(crate) fn plan_view_dash(planned: Planned) -> DashCopyPlanView {
+    let plan = &planned.plan;
     DashCopyPlanView {
         reps: plan
             .reps
@@ -1326,11 +1406,12 @@ pub(crate) fn plan_view_dash(plan: &CopyPlan, free_bytes: u64) -> DashCopyPlanVi
             })
             .collect(),
         estimate_bytes: plan.estimate_bytes,
-        free_bytes,
+        free_bytes: planned.free,
         live: plan.live,
         mpd_rewritten: true,
         xlinks: plan.xlinks,
         online: plan.online,
+        folder: Some(planned.folder),
     }
 }
 
@@ -1399,8 +1480,13 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
     if let Err(e) = check_destination(copy.format(), &dir) {
         return failed(&e, 0);
     }
-    let today = CopyDate::utc(SystemClock.now().unix_ns);
-    let name = CopyName::new(&job.url, &today);
+    let name = match &job.folder {
+        Some(n) => n.clone(),
+        None => match copy_name(&job.url, None) {
+            Ok(n) => n,
+            Err(e) => return Outcome::Failed(e),
+        },
+    };
     let sizes = FileSizes::default();
     let make = |choice: &TableChoice, names: Names| {
         LocalCopy::of(choice).plan(&job.client, &job.url, names, true, &sizes, cancel)
@@ -1460,6 +1546,7 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
         Ok(out) => {
             let p = meter.latest();
             Outcome::Copied {
+                folder: out.folder,
                 path: out.manifest,
                 bytes: p.map_or(0, |p| p.bytes),
                 files: p.map_or(files_total, |p| p.files_done),
@@ -1468,6 +1555,8 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
                 online: matches!(copy, LocalCopy::Dash(_)).then_some(out.online),
                 replaced: out.replaced,
                 unverified: out.unverified,
+                foreign: out.foreign,
+                foreign_more: out.foreign_more,
             }
         }
         Err(e) => failed(&e, estimate),
@@ -1771,6 +1860,45 @@ mod tests {
         assert_eq!(cause(MissingReason::Uncopiable), MissingCause::Uncopiable);
     }
 
+    /// Chaque refus d'une copie a son propre texte, dans les deux langues, et y nomme ce qu'il faut.
+    #[ma_trace::covers("COPY.PATH.01", "COPY.SAFE.01")]
+    #[test]
+    fn every_refusal_of_a_copy_has_its_text() {
+        use crate::api::Locale;
+        use crate::fluent::Renderer;
+        let path = || PathBuf::from("/home/demo/copie");
+        let at = |c| CopyError::Location { cause: c };
+        let errors = [
+            at(LocationCause::Character('#')),
+            at(LocationCause::Character('&')),
+            at(LocationCause::Character('\\')),
+            at(LocationCause::Identifier),
+            at(LocationCause::Dots),
+            CopyError::Busy { path: path() },
+            CopyError::Mount { path: path() },
+            CopyError::Occupied {
+                path: path(),
+                folder: false,
+            },
+            CopyError::Occupied {
+                path: path(),
+                folder: true,
+            },
+        ];
+        let mut all = HashSet::new();
+        for lang in [Locale::Fr, Locale::En] {
+            for e in &errors {
+                let text = Renderer::new(lang).render(&copy_error(e, 0, "dash").message());
+                let cut = text.contains("FFmpeg coupe") || text.contains("FFmpeg cuts");
+                let hash = matches!(e, CopyError::Location { cause } if *cause == LocationCause::Character('#'));
+                assert_eq!(cut, hash, "{text}");
+                let named = text.contains("/home/demo/copie");
+                assert_eq!(named, !matches!(e, CopyError::Location { .. }), "{text}");
+                assert!(!text.contains('$') && all.insert(text.clone()), "{text}");
+            }
+        }
+    }
+
     /// Revue finale M-9 : « choisissez moins de variantes » seulement quand cela peut aider.
     #[test]
     fn manifest_budget_says_when_fewer_variants_help() {
@@ -1980,6 +2108,7 @@ mod tests {
             journal: Arc::new(Journal::new(hub)),
             read_timeout_ms: 10_000,
             copy: None,
+            folder: None,
         };
         let h = std::thread::spawn(move || run(&job));
         // Le `HEAD` est parti : il ne reste que la place à demander.

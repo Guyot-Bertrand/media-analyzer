@@ -309,7 +309,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash" | "sequence" | "audio" | "curves" | "points" | "to";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash" | "sequence" | "audio" | "curves" | "points" | "to" | "date" | "folder";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -4236,7 +4236,13 @@ hls?: HlsCopyChoice | null,
  * Copie locale DASH (`NET.DL.03`) : MPD et segments choisis, rangés de même. Avec `hls` : requête
  * refusée. Ajout de M8d (Tâche 17).
  */
-dash?: DashCopyChoiceView | null, };
+dash?: DashCopyChoiceView | null,
+/**
+ * Copie locale : nom de dossier annoncé par le plan ([`CopyFolder::name`]), pris pour une copie
+ * neuve ; s'il est pris entre-temps, le suivant libre (`DownloadInfo::folder` le dit). `None` : nom
+ * fabriqué au lancement, à la date UTC. Sans effet sur une ressource seule. Ajout de M8g.
+ */
+folder?: string | null, };
 
 /**
  * État d'un téléchargement.
@@ -4295,7 +4301,7 @@ missing_detail?: Array<MissingResource> | null,
 missing_more?: number | null,
 /**
  * Representations d'une copie DASH finie lues en ligne (adresses restées
- * distantes) ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
+ * distantes), toujours 0 depuis M8g ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
  */
 online?: number | null,
 /**
@@ -4309,6 +4315,20 @@ replaced?: number | null,
  * seule. Ajout de M8d (Tâche 19).
  */
 unverified?: number | null,
+/**
+ * Dossier de la copie (chemin complet), dès qu'il existe ; `null` pour une ressource seule, ou si
+ * une copie arrêtée n'a rien laissé. Ajout de M8g.
+ */
+folder?: string | null,
+/**
+ * Copie finie : fichiers de son dossier qui n'en font pas partie, jamais touchés (chemins dans ce
+ * dossier, 100 au plus) ; `null` sinon. Ajout de M8g.
+ */
+foreign?: Array<string> | null,
+/**
+ * Fichiers de même sorte au-delà de ceux listés ; `null` hors d'une copie finie. Ajout de M8g.
+ */
+foreign_more?: number | null,
 /**
  * Cause d'un échec (`Failed`).
  */
@@ -4371,7 +4391,11 @@ live: boolean,
  * Le manifeste copié est réécrit, toujours : la copie a ses propres noms. L'original est gardé
  * dans `origine/`. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que grandir).
  */
-master_rewritten?: boolean | null, };
+master_rewritten?: boolean | null,
+/**
+ * Dossier où la copie s'écrira. Ajout de M8g.
+ */
+folder?: CopyFolder | null, };
 
 /**
  * Ressource absente d'une copie (`DownloadInfo::missing_detail`).
@@ -4391,6 +4415,35 @@ export type MissingCause = { "type": "refused" } | { "type": "unreachable", net:
  * Representation d'un MPD, par ses rangs dans le document (à partir de 0).
  */
 export type DashRepKey = { period: number, aset: number, rep: number, };
+
+/**
+ * Dossier d'une copie, annoncé avant de la lancer (`COPY.PATH.01`). Ajout de M8g.
+ */
+export type CopyFolder = {
+/**
+ * Chemin complet.
+ */
+path: string,
+/**
+ * Nom à rendre dans [`DownloadRequest::folder`] : celui du dossier, sauf une copie reprise que
+ * l'utilisateur a renommée hors de l'alphabet de l'application ; c'est alors le nom qu'aurait une
+ * copie neuve, si elle ne pouvait plus être reprise au lancement.
+ */
+name: string,
+/**
+ * Copie de la même adresse, déjà là, qui sera complétée ; sinon le dossier sera créé.
+ */
+resumed: boolean,
+/**
+ * Ce que d'autres lecteurs peuvent faire du chemin ; n'empêche rien.
+ */
+risks: Array<CopyPathRisk>, };
+
+/**
+ * Risque du chemin d'une copie DASH : `FFmpeg` peut lire un dossier voisin au lieu de la copie. Ajout de
+ * M8g.
+ */
+export type CopyPathRisk = "ampersand" | "dollars";
 
 /**
  * Choix d'une copie locale DASH (`NET.DL.03`).
@@ -4459,9 +4512,13 @@ mpd_rewritten: boolean,
 xlinks: number,
 /**
  * Representations choisies lues en ligne (adresses que la copie ne peut pas rendre locales) : elle
- * ne sera pas lisible entièrement hors ligne.
+ * ne sera pas lisible entièrement hors ligne. Toujours 0 depuis M8g.
  */
-online: number, };
+online: number,
+/**
+ * Dossier où la copie s'écrira. Ajout de M8g.
+ */
+folder?: CopyFolder | null, };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
@@ -4903,14 +4960,22 @@ export type DownloadInfoRequest = { download: DownloadId, };
  * playlists des variantes, rend les variantes proposées, l'estimation de la taille de `choice`
  * et la place disponible dans `dest` ; délai borné.
  */
-export type DownloadPlanRequest = { url: string, choice: HlsCopyChoice, dest: DownloadDest, };
+export type DownloadPlanRequest = { url: string, choice: HlsCopyChoice, dest: DownloadDest,
+/**
+ * Date locale « AAAA-MM-JJ » du nom de dossier annoncé ; absente : date UTC. Ajout de M8g.
+ */
+date?: string | null, };
 
 /**
  * `download_plan_dash` (M8d, NET.DL.03) : lit le MPD `url` (une requête, et la taille annoncée des
  * fichiers entiers), rend ses Representations, l'estimation de la taille de `choice` et la place
  * disponible dans `dest` ; délai borné.
  */
-export type DownloadDashPlanRequest = { url: string, choice: DashCopyChoiceView, dest: DownloadDest, };
+export type DownloadDashPlanRequest = { url: string, choice: DashCopyChoiceView, dest: DownloadDest,
+/**
+ * Date locale « AAAA-MM-JJ » du nom de dossier annoncé ; absente : date UTC. Ajout de M8g.
+ */
+date?: string | null, };
 
 /**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.

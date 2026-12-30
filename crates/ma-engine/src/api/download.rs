@@ -42,6 +42,38 @@ pub struct DownloadRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub dash: Option<DashCopyChoiceView>,
+    /// Copie locale : nom de dossier annoncé par le plan ([`CopyFolder::name`]), pris pour une copie
+    /// neuve ; s'il est pris entre-temps, le suivant libre (`DownloadInfo::folder` le dit). `None` : nom
+    /// fabriqué au lancement, à la date UTC. Sans effet sur une ressource seule. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub folder: Option<String>,
+}
+
+/// Dossier d'une copie, annoncé avant de la lancer (`COPY.PATH.01`). Ajout de M8g.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CopyFolder {
+    /// Chemin complet.
+    pub path: String,
+    /// Nom à rendre dans [`DownloadRequest::folder`] : celui du dossier, sauf une copie reprise que
+    /// l'utilisateur a renommée hors de l'alphabet de l'application ; c'est alors le nom qu'aurait une
+    /// copie neuve, si elle ne pouvait plus être reprise au lancement.
+    pub name: String,
+    /// Copie de la même adresse, déjà là, qui sera complétée ; sinon le dossier sera créé.
+    pub resumed: bool,
+    /// Ce que d'autres lecteurs peuvent faire du chemin ; n'empêche rien.
+    pub risks: Vec<CopyPathRisk>,
+}
+
+/// Risque du chemin d'une copie DASH : `FFmpeg` peut lire un dossier voisin au lieu de la copie. Ajout de
+/// M8g.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyPathRisk {
+    /// Le chemin contient « & », qu'il peut retirer.
+    Ampersand,
+    /// Le chemin contient « $$ », qu'il peut lire « $ ».
+    Dollars,
 }
 
 /// Representation d'un MPD, par ses rangs dans le document (à partir de 0).
@@ -101,8 +133,12 @@ pub struct DashCopyPlanView {
     /// Éléments `xlink:href` : ni résolus ni copiés.
     pub xlinks: u32,
     /// Representations choisies lues en ligne (adresses que la copie ne peut pas rendre locales) : elle
-    /// ne sera pas lisible entièrement hors ligne.
+    /// ne sera pas lisible entièrement hors ligne. Toujours 0 depuis M8g.
     pub online: u32,
+    /// Dossier où la copie s'écrira. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub folder: Option<CopyFolder>,
 }
 
 /// Choix d'une copie locale HLS (`NET.DL.02`).
@@ -149,6 +185,10 @@ pub struct HlsCopyPlanView {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub master_rewritten: Option<bool>,
+    /// Dossier où la copie s'écrira. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub folder: Option<CopyFolder>,
 }
 
 /// État d'un téléchargement.
@@ -202,7 +242,7 @@ pub struct DownloadInfo {
     #[ts(optional = nullable, type = "number | null")]
     pub missing_more: Option<u64>,
     /// Representations d'une copie DASH finie lues en ligne (adresses restées
-    /// distantes) ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
+    /// distantes), toujours 0 depuis M8g ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
     #[serde(default)]
     #[ts(optional = nullable)]
     pub online: Option<u32>,
@@ -217,6 +257,20 @@ pub struct DownloadInfo {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub unverified: Option<u32>,
+    /// Dossier de la copie (chemin complet), dès qu'il existe ; `null` pour une ressource seule, ou si
+    /// une copie arrêtée n'a rien laissé. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub folder: Option<String>,
+    /// Copie finie : fichiers de son dossier qui n'en font pas partie, jamais touchés (chemins dans ce
+    /// dossier, 100 au plus) ; `null` sinon. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub foreign: Option<Vec<String>>,
+    /// Fichiers de même sorte au-delà de ceux listés ; `null` hors d'une copie finie. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable, type = "number | null")]
+    pub foreign_more: Option<u64>,
     /// Cause d'un échec (`Failed`).
     pub error: Option<ApiError>,
 }
@@ -251,8 +305,8 @@ pub enum MissingCause {
     /// Non écrite : `path`, dans la destination, est un lien symbolique, que la copie ne suit pas ;
     /// `outside` : il mène hors du dossier de destination. Ajout de M8d (Tâche 19).
     Link { path: String, outside: bool },
-    /// Non écrite : `path` existe déjà et n'a pas été remplacé (dossier, ou fichier d'une autre
-    /// taille hors de l'espace de travail, peut-être à l'utilisateur). Ajout de M8d (Tâche 19).
+    /// Non écrite : `path` existe déjà et n'a pas été remplacé (dossier, ou fichier dont rien ne prouve
+    /// que la copie l'a écrit tel quel : modifié, tronqué, peut-être à l'utilisateur). Ajout de M8d (Tâche 19).
     Occupied { path: String },
     /// Manifeste illisible : playlist choisie (pas une playlist média HLS), ou MPD.
     Unreadable,

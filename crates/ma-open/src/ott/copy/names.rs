@@ -132,6 +132,19 @@ impl CopyName {
         CopyName(name)
     }
 
+    /// Ce nom, puis ceux à essayer s'il est pris : « -2 », « -3 »… Un nom qui porte déjà un numéro
+    /// après sa date continue de là.
+    pub(super) fn tries(&self) -> impl Iterator<Item = CopyName> {
+        let numbered = self.0.rsplit_once('-').and_then(|(base, n)| {
+            let date = base.get(base.len().checked_sub(10)?..)?;
+            let n: u32 = n.parse().ok().filter(|n| *n >= 2)?;
+            CopyDate::parse(date).map(|_| (CopyName(base.to_owned()), n))
+        });
+        let (base, n) = numbered.unwrap_or_else(|| (self.clone(), 1));
+        let next = (n.saturating_add(1)..=u32::MAX).map(move |n| base.numbered(n));
+        std::iter::once(self.clone()).chain(next)
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

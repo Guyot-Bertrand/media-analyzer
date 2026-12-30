@@ -2753,7 +2753,7 @@ download-cause-link = not written: “{ $path }” is a symbolic link { $outside
     [yes] that leads outside the destination folder
    *[no] that the copy does not follow
 }
-download-cause-occupied = not written: “{ $path }” already exists and was not replaced; delete it or choose another destination
+download-cause-occupied = not written: “{ $path }” already exists and was not replaced: nothing proves that the copy wrote it as it is (modified, truncated or from elsewhere); delete or move it, then start the copy again to receive it
 download-cause-unreadable = unreadable manifest
 download-cause-uncopiable = Representation impossible to copy: its addresses cannot be computed, or no rewritten MPD can designate them
 download-cause-mount = not written: “{ $path }” is another disk, mounted inside the copy

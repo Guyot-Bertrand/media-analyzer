@@ -70,6 +70,11 @@ pub trait CopyBudget: Sync {
     /// longueur annoncée le dépasse (refusée dès ses en-têtes).
     fn ceiling(&self) -> u64;
 
+    /// La copie s'écrit dans le dossier `path` (chemin complet), qui existe et qu'elle a verrouillé.
+    fn folder(&self, path: &Path) {
+        let _ = path;
+    }
+
     /// Fichier `file` créé par la copie à `part`, encore vide : appelé avant toute écriture ; ou son
     /// fichier de verrou, qui peut avoir déjà un contenu, qu'elle compte alors.
     /// Toute place mesurée sur le disque peut ainsi écarter les fichiers de la copie, déjà
@@ -1165,6 +1170,7 @@ fn in_folder(
         listed(dir, plan, cancel)?;
     }
     let lock = dir.lock()?;
+    budget.folder(dir.shown());
     let old = if fresh {
         None
     } else {

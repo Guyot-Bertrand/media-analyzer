@@ -731,7 +731,7 @@ download-link = Copy not possible: nothing is written, because “{ $path }” i
     }. Replace this link with a real folder, or choose another destination.
 download-occupied = Copy not possible: “{ $path }” { $folder ->
         [yes] is a folder that the copy cannot replace; it was not moved. Move it, or choose another destination.
-       *[no] already exists and was not replaced, because it may come from something other than a previous copy. Delete or move it, or choose another destination.
+       *[no] already exists and was not replaced: nothing proves that the copy wrote it as it is (file modified, from elsewhere, or copy moved without its dates). Delete or move it, then start the copy again, or choose another destination.
     }
 download-copy-busy = Copy not possible: another copy is already being written to “{ $path }”. Wait for it to finish, or cancel it.
 download-mount = Copy not possible: another disk is mounted on “{ $path }”, inside the copy. Unmount it, or choose another destination.

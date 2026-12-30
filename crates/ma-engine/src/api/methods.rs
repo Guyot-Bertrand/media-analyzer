@@ -932,11 +932,15 @@ pub struct DownloadPlanRequest {
     pub url: String,
     pub choice: HlsCopyChoice,
     pub dest: DownloadDest,
+    /// Date locale « AAAA-MM-JJ » du nom de dossier annoncé ; absente : date UTC. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub date: Option<String>,
 }
 request!(
     DownloadPlanRequest,
     download_plan -> HlsCopyPlanView,
-    |r| (r.url, r.choice, r.dest)
+    |r| (r.url, r.choice, r.dest, r.date)
 );
 
 /// `download_plan_dash` (M8d, NET.DL.03) : lit le MPD `url` (une requête, et la taille annoncée des
@@ -947,11 +951,15 @@ pub struct DownloadDashPlanRequest {
     pub url: String,
     pub choice: DashCopyChoiceView,
     pub dest: DownloadDest,
+    /// Date locale « AAAA-MM-JJ » du nom de dossier annoncé ; absente : date UTC. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub date: Option<String>,
 }
 request!(
     DownloadDashPlanRequest,
     download_plan_dash -> DashCopyPlanView,
-    |r| (r.url, r.choice, r.dest)
+    |r| (r.url, r.choice, r.dest, r.date)
 );
 
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
