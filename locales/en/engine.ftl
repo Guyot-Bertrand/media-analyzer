@@ -1211,6 +1211,13 @@ vid-pass-au-skipped = Video check: { $count ->
     [one] { $count } picture was not fully checked because it is unreadable or too large (picture { $first }, decoding order, from 0)
    *[other] { $count } pictures were not fully checked because they are unreadable or too large (the first one: picture { $first }, decoding order, from 0)
 }.
+vid-pass-before-access = Video check: { $count ->
+    [one] { $count } picture was not judged (picture { $first }, decoding order, from 0)
+   *[other] { $count } pictures were not judged (the first one: picture { $first }, decoding order, from 0)
+}. { $access ->
+    [none] Parameters (SPS, PPS) are missing, and no access point was read in the file: a longer capture that contains one will allow the video to be judged
+   *[later] Before the first access point, parameters (SPS, PPS) are missing: this is normal for a capture taken while on air
+}.
 vid-pass-au-cut = Video check: { $count ->
     [one] { $count } picture contains more than { $limit } units (picture { $first }, decoding order, from 0). Only the first { $limit } were checked
    *[other] { $count } pictures contain more than { $limit } units (the first one: picture { $first }, decoding order, from 0). Only the first { $limit } of each were checked
@@ -1761,6 +1768,7 @@ buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe 
     [start-lost] the start of the picture is lost: it is not judged, and is not used to judge the others
     [capture-start] first picture, cut by the start of the capture: nothing is missing from the stream
     [before-pmt] the start of the picture is before the table (PMT) that declares the video, and was not read: the picture is not judged, and is not used to judge the others
+    [near-pmt] the start of the picture is before the table (PMT) that declares the video, received less than 0.5 s after the start of the capture: this is normal, and nothing is missing from the stream
     [before-access] the stream starts before the first access point: these pictures cannot be decoded on their own
     [access-late] the first access point comes more than 10 s after the start of the stream
     [before-pcr] the first PCR has not arrived yet: the arrival time of the packets is unknown
@@ -1943,6 +1951,7 @@ export-timing-why = { $reason ->
     [start_lost] the start of the picture is lost: it is not judged, and is not used to judge the others
     [capture_start] first picture, cut by the start of the capture: nothing is missing from the stream
     [before_pmt] the start of the picture is before the table (PMT) that declares the video, and was not read: the picture is not judged, and is not used to judge the others
+    [near_pmt] the start of the picture is before the table (PMT) that declares the video, received less than 0.5 s after the start of the capture: this is normal, and nothing is missing from the stream
    *[other] reason this version cannot name
 }
 export-diag-title = Media Analyzer diagnostic

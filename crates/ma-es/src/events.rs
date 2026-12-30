@@ -13,7 +13,9 @@
 //! - (c) Les fautes de dépendance (`*-pps-missing`, `*-sps-missing`, `syn-hevc-sps-vps-missing`,
 //!   `syn-not-interpretable`) : une fois par (règle, valeur), réarmées à la réception d'un jeu
 //!   du genre et de l'identifiant cités ; table bornée à [`MAX_ONCE`] entrées, la plus ancienne
-//!   chassée.
+//!   chassée. Avant le premier point d'accès d'une capture ([`crate::AuFramer::access_from`]), l'absence d'un
+//!   jeu est rendue à chaque AU et ne compte pas : l'appelant ne la tient pas pour une faute, et le point
+//!   d'accès a la sienne si le jeu manque toujours.
 //!
 //! En niveau [`SyntaxLevel::IndexOnly`], aucune faute n'est rendue. Les événements en attente
 //! sont bornés ([`MAX_PENDING_EVENTS`], [`MAX_PENDING_EVENT_BYTES`]) : au-delà, les nouveaux sont
@@ -80,6 +82,19 @@ pub fn fault_message(codec: Codec, f: &FaultEvent) -> Message {
     Message::new(&rule.def, rule.severity, Family::Syntax, sub_family(codec))
         .param("clause", Param::Text(rule.clause.to_owned()))
         .param("value", Param::Int(f.fault.value))
+}
+
+/// La règle `id` dit absent un jeu de paramètres que cite une image ou un autre jeu.
+#[must_use]
+pub fn is_missing_set(id: &str) -> bool {
+    [
+        ma_h264::rules::SLICE_PPS_MISSING.def.id,
+        ma_h264::rules::PPS_SPS_MISSING.def.id,
+        ma_h265::rules::SLICE_PPS_MISSING.def.id,
+        ma_h265::rules::PPS_SPS_MISSING.def.id,
+        ma_h265::rules::SPS_VPS_MISSING.def.id,
+    ]
+    .contains(&id)
 }
 
 /// Événements en attente au plus, par découpeur.
@@ -256,6 +271,8 @@ pub(crate) struct Events {
     once: VecDeque<(&'static str, Option<ParamKind>, i64)>,
     /// Événements perdus, file pleine.
     dropped: u64,
+    /// Voir [`Events::access_from`].
+    access: u64,
 }
 
 impl Events {
@@ -270,7 +287,13 @@ impl Events {
             seen: Vec::new(),
             once: VecDeque::new(),
             dropped: 0,
+            access: 0,
         }
+    }
+
+    /// Les unités d'avant l'offset d'ES `at` précèdent le premier point d'accès.
+    pub(crate) fn access_from(&mut self, at: u64) {
+        self.access = at;
     }
 
     pub(crate) fn level(&self) -> SyntaxLevel {
@@ -329,7 +352,7 @@ impl Events {
         let key = self
             .rearm
             .iter()
-            .find(|(r, _)| *r == id)
+            .find(|(r, _)| *r == id && !(is_missing_set(id) && f.es_offset < self.access))
             .map(|(_, kinds)| (id, subject.or(kinds.first().copied()), f.fault.value));
         if key.is_some_and(|k| self.once.contains(&k)) || !self.room(0) {
             return false;

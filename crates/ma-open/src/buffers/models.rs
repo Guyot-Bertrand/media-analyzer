@@ -283,7 +283,7 @@ impl Models {
         self.in_band |= !self.in_band && has_sets(self.codec, u.bytes);
         if let Some(why) = u.start_lost {
             // Avant le premier point d'accès, ou coupée par le début de la capture : rien n'a commencé.
-            if u.before.is_none() && why != UnjudgedWhy::CaptureStart {
+            if u.before.is_none() && !why.is_edge() {
                 self.lose(why.into(), at, out);
             }
             self.leave(why.into(), at, out);

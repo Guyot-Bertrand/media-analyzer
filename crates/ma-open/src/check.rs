@@ -170,6 +170,8 @@ struct Entry {
     /// Une perte a touché l'entrée, ou emporté des jeux de paramètres pas encore revenus : une faute
     /// lue ici peut venir d'elle.
     suspect: bool,
+    /// Avant le premier point d'accès : les jeux de paramètres qu'elle cite peuvent être d'avant la capture.
+    early: bool,
 }
 
 /// Entrée précédente d'une piste.
@@ -260,6 +262,8 @@ struct TrackPass<'a> {
     /// Une entrée illisible est la cause de `stale` ; numéro du 1er paquet lu après elle.
     unread: bool,
     resumed_at: Option<u64>,
+    /// Aucun point d'accès n'a encore été lu. Jamais dans un MP4, qui a ses jeux à part.
+    early: bool,
 }
 
 impl<'a> TrackPass<'a> {
@@ -276,6 +280,7 @@ impl<'a> TrackPass<'a> {
             stale: false,
             unread: false,
             resumed_at: None,
+            early: !matches!(track.of, Carrier::Bmff(_)),
         }
     }
 }
@@ -579,6 +584,19 @@ impl Target {
         }
     }
 
+    /// L'entrée `i` est un point d'accès (TS et ES brut).
+    fn is_access_point(&self, t: &Track, i: u32) -> bool {
+        let entry = match (self, t.pid()) {
+            (Target::Ts { sources, .. }, Some(pid)) => {
+                let index = sources.index();
+                index.with_video(pid, |v| v.entry(i)).flatten()
+            }
+            (Target::Es { source, .. }, _) => source.index().entry(i),
+            _ => None,
+        };
+        entry.is_some_and(|e| e.rap != RapKind::None)
+    }
+
     /// Position de l'entrée `i` de la piste.
     fn place(&self, t: &Track, i: u32) -> Result<Place, SyntaxError> {
         let lane = ReadLane::Analysis;
@@ -748,6 +766,7 @@ impl Target {
             located: Located::Bmff(map),
             cause: None,
             suspect: lost || state.unsure,
+            early: p.early,
         };
         let inserted: Vec<u8> = fed
             .sets
@@ -829,8 +848,8 @@ fn feed_ts(
     };
     if let Integrity::StartLost(lost) = au.integrity {
         fed.start_lost = Some(lost.why);
-        // Rien ne précède une image coupée par le début de la capture : elle n'emporte rien.
-        if lost.why != LostWhy::CaptureStart {
+        // Rien ne manque devant une image coupée par le début de la capture : elle n'emporte rien.
+        if !lost.why.is_edge() {
             // Avant la PMT, rien n'est perdu, seulement pas lu : une perte entre cette image et la suivante a
             // sa propre entrée.
             let damaged = lost.why != LostWhy::BeforePmt;
@@ -888,6 +907,7 @@ fn feed_ts(
         located: Located::Ts(map),
         cause,
         suspect: lost || p.stale,
+        early: p.early,
     };
     p.check.begin(i, entry, buf.len() as u64);
     p.check.feed(buf);
@@ -930,6 +950,7 @@ fn feed_es(
         located: Located::Es { start: au.start },
         cause: None,
         suspect: p.stale,
+        early: p.early,
     };
     p.check.begin(i, entry, size);
     let mut at = au.start;
@@ -1008,6 +1029,8 @@ struct TrackCheck {
     ev: Vec<EsEvent>,
     /// Messages des entrées rattachées, et si l'entrée est suspecte ([`Entry::suspect`]).
     ready: Vec<(Message, bool)>,
+    /// Images d'avant le premier point d'accès dont les paramètres manquent : non jugées.
+    early: Skipped,
 }
 
 impl TrackCheck {
@@ -1018,13 +1041,15 @@ impl TrackCheck {
             Carrier::Bmff(_) => events.on_track(),
             Carrier::Ts(_) | Carrier::Raw => events,
         };
+        let options = FramerOptions {
+            syntax: SyntaxLevel::Full,
+        };
+        let mut framer = ma_es::framer_with(codec, options);
+        if !matches!(t.of, Carrier::Bmff(_)) {
+            framer.access_from(u64::MAX);
+        }
         TrackCheck {
-            framer: ma_es::framer_with(
-                codec,
-                FramerOptions {
-                    syntax: SyntaxLevel::Full,
-                },
-            ),
+            framer,
             events,
             pushed: VecDeque::new(),
             next_attach: 0,
@@ -1034,6 +1059,7 @@ impl TrackCheck {
             out: Vec::new(),
             ev: Vec::new(),
             ready: Vec::new(),
+            early: Skipped::default(),
         }
     }
 
@@ -1104,8 +1130,20 @@ impl TrackCheck {
         {
             self.events.attach(p.end, p.decode_idx, p.entry.cause);
             let suspect = p.entry.suspect;
-            let new = self.events.take_messages().into_iter();
-            self.ready.extend(new.map(|m| (m, suspect)));
+            let (idx, mut unjudged) = (p.decode_idx, None);
+            for m in self.events.take_messages() {
+                if p.entry.early && ma_es::is_missing_set(m.id) {
+                    unjudged.get_or_insert(Place {
+                        offset: m.offset.unwrap_or(0),
+                        packet: m.packet,
+                    });
+                } else {
+                    self.ready.push((m, suspect));
+                }
+            }
+            if let Some(place) = unjudged {
+                self.early.add(idx, place);
+            }
             self.attached = p.decode_idx + 1;
             self.next_attach += 1;
         }
@@ -1785,6 +1823,10 @@ impl Walk<'_> {
                 p.check.drain(p.conform.as_ref(), sink);
                 p.check = TrackCheck::new(t, codec);
             }
+            if p.early && target.is_access_point(t, i) {
+                p.early = false;
+                p.check.framer.access_from(p.check.total);
+            }
             let fed = target.feed(&self.reader, p, i, &mut self.buf, stopped)?;
             if let Some(why) = fed.start_lost {
                 if let Some(c) = &mut p.conform {
@@ -1826,8 +1868,12 @@ impl Walk<'_> {
         if let Some(c) = &mut p.conform {
             c.finish(from.place, sink)?;
         }
-        let skipped = p.skipped.message(t.of);
-        for m in skipped.into_iter().chain(p.unreachable.message(t.of)) {
+        let early = p.check.early.before_access(t.of, !p.early);
+        if let Some(c) = p.conform.as_mut().filter(|_| early.is_some()) {
+            c.before_access(!p.early);
+        }
+        let skipped = p.skipped.message(t.of).into_iter();
+        for m in skipped.chain(p.unreachable.message(t.of)).chain(early) {
             sink.push(m);
         }
         Ok(())

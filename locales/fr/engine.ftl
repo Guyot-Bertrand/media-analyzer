@@ -1211,6 +1211,13 @@ vid-pass-au-skipped = Contrôle vidéo : { $count ->
     [one] { $count } image n'a pas été contrôlée en entier, car elle est illisible ou trop grande (image { $first }, ordre de décodage, à partir de 0)
    *[other] { $count } images n'ont pas été contrôlées en entier, car elles sont illisibles ou trop grandes (la première : image { $first }, ordre de décodage, à partir de 0)
 }.
+vid-pass-before-access = Contrôle vidéo : { $count ->
+    [one] { $count } image n'a pas été jugée (image { $first }, ordre de décodage, à partir de 0)
+   *[other] { $count } images n'ont pas été jugées (la première : image { $first }, ordre de décodage, à partir de 0)
+}. { $access ->
+    [none] Des paramètres (SPS, PPS) manquent, et aucun point d'accès n'a été lu dans le fichier : une capture plus longue, qui en contient un, permettra de juger la vidéo
+   *[later] Avant le premier point d'accès, des paramètres (SPS, PPS) manquent : c'est normal pour une capture prise en cours de diffusion
+}.
 vid-pass-au-cut = Contrôle vidéo : { $count ->
     [one] { $count } image contient plus de { $limit } unités (image { $first }, ordre de décodage, à partir de 0). Seules les { $limit } premières ont été contrôlées
    *[other] { $count } images contiennent plus de { $limit } unités (la première : image { $first }, ordre de décodage, à partir de 0). Seules les { $limit } premières de chacune ont été contrôlées
@@ -1777,6 +1784,7 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
     [start-lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
     [capture-start] première image, coupée par le début de la capture : rien ne manque au flux
     [before-pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
+    [near-pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, reçue moins de 0,5 s après le début de la capture : c'est normal, et rien ne manque au flux
     [before-access] le flux commence avant le premier point d'accès : ces images ne peuvent pas être décodées seules
     [access-late] le premier point d'accès vient plus de 10 s après le début du flux
     [before-pcr] le premier PCR n'est pas encore arrivé : l'heure d'arrivée des paquets est inconnue
@@ -1959,6 +1967,7 @@ export-timing-why = { $reason ->
     [start_lost] le début de l'image est perdu : elle n'est pas jugée, et ne sert pas à juger les autres
     [capture_start] première image, coupée par le début de la capture : rien ne manque au flux
     [before_pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, et n'a pas été lu : l'image n'est pas jugée, et ne sert pas à juger les autres
+    [near_pmt] le début de l'image est avant la table (PMT) qui déclare la vidéo, reçue moins de 0,5 s après le début de la capture : c'est normal, et rien ne manque au flux
    *[other] raison que cette version ne sait pas nommer
 }
 export-diag-title = Diagnostic de Media Analyzer

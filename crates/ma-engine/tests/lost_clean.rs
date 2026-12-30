@@ -17,7 +17,7 @@ use ma_open::{
 };
 use ma_store::{MessageFilter, PageFrom, StoreOptions, Workspace};
 use ma_testkit::cut::{
-    coded_pictures, cut_before, drop_packets, picture_map, pmt_after, split_heads,
+    coded_pictures, cut_before, drop_packets, first_pmt_after, picture_map, pmt_after, split_heads,
 };
 use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_testkit::{
@@ -357,6 +357,14 @@ fn damaged_streams() -> Vec<(&'static str, Vec<u8>)> {
             "PMT après le début d'une image",
             pmt_after(&plain, map[20].packets[2]),
         ),
+        (
+            "PMT aussitôt après le début d'une image",
+            // Le flux synthétique commence par 0,5 s sans vidéo.
+            first_pmt_after(
+                &plain[map[0].packets[0] as usize * 188..],
+                map[2].packets[2] - map[0].packets[0],
+            ),
+        ),
         ("11 s perdues", without(&frames(400, |_| 3600), 30..305)),
         (
             "deux fichiers bout à bout",
@@ -379,6 +387,7 @@ fn names(integrity: Integrity) -> Option<[&'static str; 2]> {
         LostWhy::Nothing => "Nothing",
         LostWhy::CaptureStart => "CaptureStart",
         LostWhy::BeforePmt => "BeforePmt",
+        LostWhy::NearPmt => "NearPmt",
     };
     let count = match lost.count {
         LostCount::One => "One",
@@ -407,7 +416,7 @@ fn every_message_is_raised() {
     let codes =
         (0..=u8::MAX).flat_map(|c| (0..=8).filter_map(move |d| Integrity::from_parts(c, 0, d)));
     let every: BTreeSet<_> = codes.filter_map(names).flatten().collect();
-    assert_eq!(every.len(), 11);
+    assert_eq!(every.len(), 12);
     assert_eq!(found, every);
 }
 

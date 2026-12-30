@@ -59,6 +59,7 @@ const CAUSES = [
   "syn-mpeg2-seq-size",
   "vid-order-param-unavailable",
   "vid-pass-encrypted",
+  "vid-pass-before-access",
 ] as const;
 /** Messages lus pour y trouver celui de la séquence. */
 const CAUSES_READ = 200;

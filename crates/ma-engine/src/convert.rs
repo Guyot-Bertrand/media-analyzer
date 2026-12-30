@@ -647,7 +647,7 @@ pub(crate) fn lost_why(why: LostWhy) -> LostWhyName {
         LostWhy::PesStart => LostWhyName::PesStart,
         LostWhy::Nothing => LostWhyName::Nothing,
         LostWhy::CaptureStart => LostWhyName::CaptureStart,
-        LostWhy::BeforePmt => LostWhyName::BeforePmt,
+        LostWhy::BeforePmt | LostWhy::NearPmt => LostWhyName::BeforePmt,
     }
 }
 

@@ -506,21 +506,20 @@ fn a_capture_cut_at_both_ends_stays_green() {
         let pid = |n: usize| u16::from_be_bytes([bytes[n * 188 + 1], bytes[n * 188 + 2]]) & 0x1FFF;
         let last = (0..count).rev().find(|&n| pid(n) == VIDEO_PID).unwrap();
         for from in [count / 7, count / 5] {
-            // Coupe brute : si une image commence avant la PMT, elle n'est pas lue, et ce n'est plus un bord.
-            // Elle seule empêche « conforme », et le reste est jugé.
+            // Coupe brute : une image commencée avant la PMT n'est pas lue. La PMT arrive aussitôt : c'est un
+            // bord, et tout le reste est jugé.
             let raw = open("raw.ts", &bytes[from * 188..last * 188]);
             let s = analysed(raw.media.as_ref(), VIDEO);
             assert_eq!(s.faults(), [""; 0], "{name} {from}");
             let head = raw.media.frame_info(VIDEO, 0).unwrap().unwrap().integrity;
-            let before = matches!(head, Integrity::StartLost(l) if l.why == LostWhy::BeforePmt);
+            let before = matches!(head, Integrity::StartLost(l) if l.why == LostWhy::NearPmt);
             unread += u32::from(before);
-            let want: &[_] = if before { &[("before-pmt", 1)] } else { &[] };
             for rule in rules.iter().chain(&["buf-tb-overflow", "buf-eb-underflow"]) {
-                let real = (s.unjudged.iter()).filter(|u| u.rule == *rule && !u.edge);
-                let real: Vec<_> = real.map(|u| (u.why.as_str(), u.count)).collect();
-                assert_eq!(real, want, "{name} {from} {rule}");
-                let judged = s.rules.iter().find(|r| r.rule == *rule);
-                assert!(judged.is_some_and(|r| r.judged), "{name} {from} {rule}");
+                let of = || s.unjudged.iter().filter(|u| u.rule == *rule);
+                assert!(of().all(|u| u.edge), "{name} {from} {rule}");
+                let near = of().any(|u| u.why == "near-pmt" && u.count == 1);
+                assert_eq!(near, before, "{name} {from} {rule}");
+                assert_eq!(s.verdict(rule), Verdict::Green, "{name} {from} {rule}");
             }
 
             let cut = cut_before(&bytes[..last * 188], from as u64);

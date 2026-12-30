@@ -23,7 +23,7 @@ import { useSheetShown, useSheetState } from "./SheetProvider";
 import { type SheetState, useVideoSheet } from "./useVideoSheet";
 import { VERDICTS, VERDICT_LABELS } from "./verdict";
 import { VerdictMark } from "./VerdictMark";
-import { gapsText } from "./why";
+import { EDGE_TEXTS, gapsText } from "./why";
 import "./VideoSheet.css";
 
 const THEMES = {
@@ -501,11 +501,13 @@ function SheetHead({
               <span>{gaps}</span>
             </span>
           )}
-          {latest.unjudged?.some((u) => u.why === "capture_start") === true && (
-            <span className="vsh-count">
-              <span>{t("sheet-capture-start")}</span>
-            </span>
-          )}
+          {Object.entries(EDGE_TEXTS)
+            .filter(([why]) => latest.unjudged?.some((u) => u.why === why) === true)
+            .map(([why, id]) => (
+              <span key={why} className="vsh-count">
+                <span>{t(id)}</span>
+              </span>
+            ))}
           {pending > 0 && (
             <span className="vsh-count">
               <VerdictMark verdict="pending" size={11} />

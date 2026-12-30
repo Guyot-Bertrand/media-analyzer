@@ -842,6 +842,12 @@ pub(crate) const PASS_AU_SKIPPED: MsgDef = MsgDef {
     id: "vid-pass-au-skipped",
     params: &["count", "first"],
 };
+/// Contrôle vidéo : images d'avant le premier point d'accès qui citent des jeux de paramètres absents, non
+/// jugées ; `access` : `later`, ou `none` si le fichier n'a aucun point d'accès.
+pub(crate) const PASS_BEFORE_ACCESS: MsgDef = MsgDef {
+    id: "vid-pass-before-access",
+    params: &["count", "first", "access"],
+};
 /// Conformité : entrées de trop d'unités, dont la fin n'est pas examinée ; `limit` : unités
 /// examinées par entrée.
 pub(crate) const PASS_AU_CUT: MsgDef = MsgDef {
@@ -978,6 +984,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_DECL_FRAME_RATE,
     MP4_DECL_LIMIT,
     PASS_AU_SKIPPED,
+    PASS_BEFORE_ACCESS,
     PASS_AU_CUT,
     PASS_SEQUENCES_CUT,
     PASS_ENCRYPTED,

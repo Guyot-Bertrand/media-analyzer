@@ -38,7 +38,8 @@ use ma_io::{NetErrorKind, NotCopied};
 use ma_store::{MeasuredRow, StoreSink, Verdict};
 
 use crate::messages::{
-    PASS_AU_CUT, PASS_AU_SKIPPED, PASS_ENCRYPTED, PASS_SEGMENTS_UNREACHABLE, PASS_SEQUENCES_CUT,
+    PASS_AU_CUT, PASS_AU_SKIPPED, PASS_BEFORE_ACCESS, PASS_ENCRYPTED, PASS_SEGMENTS_UNREACHABLE,
+    PASS_SEQUENCES_CUT,
 };
 use crate::ott::error_code;
 use crate::pass_reader::LostSegment;
@@ -66,6 +67,13 @@ const START_LOST: &str = "start_lost";
 const CAPTURE_START: &str = "capture_start";
 /// le début de la première image est avant la PMT : pas lu, qu'il ait été reçu ou non.
 const BEFORE_PMT: &str = "before_pmt";
+/// de même, et la PMT arrive aussitôt après le début de la capture : aucune séquence n'en manque.
+const NEAR_PMT: &str = "near_pmt";
+/// des images d'avant le premier point d'accès citent des jeux de paramètres d'avant la capture : aucune
+/// séquence n'en manque ;
+const BEFORE_ACCESS: &str = "before_access";
+/// de même, et la vidéo n'a aucun point d'accès : rien n'y est jugé.
+const NO_ACCESS_POINT: &str = "no_access_point";
 /// la piste est chiffrée : aucune de ses images n'est lue.
 const ENCRYPTED: &str = "encrypted";
 /// profil que les règles ne connaissent pas ([`rule::PROFILE_UNJUDGED`] le dit) : jamais écrite en base,
@@ -201,6 +209,18 @@ impl Skipped {
             ("first", Param::UInt(idx.into())),
         ];
         Some(info(&PASS_AU_SKIPPED, of, (idx, place), params))
+    }
+
+    /// Le même, pour des images d'avant le premier point d'accès ; `found` : la vidéo en a un.
+    pub fn before_access(&self, of: Carrier, found: bool) -> Option<Message> {
+        let (idx, place) = self.first?;
+        let access = if found { "later" } else { "none" };
+        let params = [
+            ("count", Param::UInt(self.count)),
+            ("first", Param::UInt(idx.into())),
+            ("access", Param::Text(access.into())),
+        ];
+        Some(info(&PASS_BEFORE_ACCESS, of, (idx, place), params))
     }
 }
 
@@ -452,6 +472,16 @@ impl Conform {
         }
     }
 
+    /// Des images d'avant le premier point d'accès n'ont pas été jugées ; `found` : la vidéo en a un.
+    pub fn before_access(&mut self, found: bool) {
+        let why = if found {
+            BEFORE_ACCESS
+        } else {
+            NO_ACCESS_POINT
+        };
+        self.gaps.insert(Gap::whole(why));
+    }
+
     /// Ce qui n'a pas été jugé, une fois la piste finie ([`Self::finish`]).
     pub fn gaps(&self) -> Vec<Gap> {
         self.gaps.iter().copied().collect()
@@ -689,8 +719,8 @@ impl Conform {
         self.messages(from.place, sink)
     }
 
-    /// Entrée `idx`, au début perdu pour la raison `why` : ni lue, ni jugée. Celle que coupe le début de la
-    /// capture n'est rien pour les suivantes.
+    /// Entrée `idx`, au début perdu pour la raison `why` : ni lue, ni jugée. Un bord normal
+    /// de la capture n'est rien pour les suivantes.
     pub fn start_lost(
         &mut self,
         idx: u32,
@@ -702,8 +732,10 @@ impl Conform {
             return Ok(());
         }
         let code = match why {
-            LostWhy::CaptureStart => {
-                self.gaps.insert(Gap::whole(CAPTURE_START));
+            LostWhy::CaptureStart | LostWhy::NearPmt => {
+                let near = why == LostWhy::NearPmt;
+                let code = if near { NEAR_PMT } else { CAPTURE_START };
+                self.gaps.insert(Gap::whole(code));
                 return Ok(());
             }
             LostWhy::BeforePmt => BEFORE_PMT,

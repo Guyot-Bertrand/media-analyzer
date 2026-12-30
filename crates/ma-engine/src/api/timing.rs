@@ -182,6 +182,8 @@ pub enum TimingReason {
     CaptureStart,
     /// Le début de l'image est avant la PMT qui déclare la vidéo : pas lu, qu'il ait été reçu ou non.
     BeforePmt,
+    /// Ajout v1 (M8g) : de même, et cette PMT arrive moins de 0,5 s après le début de la capture : bord normal.
+    NearPmt,
     /// Raison que cette version du contrat ne nomme pas.
     Other,
 }

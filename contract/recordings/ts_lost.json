@@ -234,6 +234,7 @@
             {
               "pass": {"type": "done"},
               "unjudged": [
+                {"partial": false, "rule": null, "why": "before_access"},
                 {"partial": false, "rule": null, "why": "capture_start"},
                 {"partial": true, "rule": "vid-level-measured-rate", "why": "start_lost"},
                 {"partial": true, "rule": "vid-level-rate", "why": "start_lost"},
@@ -286,7 +287,7 @@
                 "children": [
                   {
                     "children": [],
-                    "errors": 2,
+                    "errors": 1,
                     "id": "pid:256",
                     "kind": {
                       "analysis": "indexed",
@@ -303,14 +304,14 @@
                     "warnings": 48
                   }
                 ],
-                "errors": 2,
+                "errors": 1,
                 "id": "prog:1",
                 "kind": {"pcr_pid": 256, "pmt_pid": 4096, "program": 1, "provider": "FFmpeg", "service_name": "Service01", "type": "program"},
                 "state": "error",
                 "warnings": 48
               }
             ],
-            "errors": 2,
+            "errors": 1,
             "id": "ts",
             "kind": {"packet_size": 188, "ts_id": 1, "type": "transport_stream"},
             "state": "error",
@@ -4064,19 +4065,23 @@
               "arrival": null,
               "cause": null,
               "description": {
-                "id": "syn-h264-slice-pps-missing",
+                "id": "vid-pass-before-access",
                 "params": [
                   [
-                    "clause",
-                    {"type": "text", "value": "H.264 §7.4.3"}
+                    "count",
+                    {"type": "uint", "value": 19}
                   ],
                   [
-                    "value",
-                    {"type": "int", "value": 0}
+                    "first",
+                    {"type": "uint", "value": 1}
+                  ],
+                  [
+                    "access",
+                    {"type": "text", "value": "later"}
                   ]
                 ]
               },
-              "family": "syntax",
+              "family": "video",
               "frame": {"decode_idx": 1, "pres_idx": 1, "video": 256},
               "indicator": null,
               "offset": 12408,
@@ -4085,8 +4090,8 @@
               "program": null,
               "run": 4,
               "seq": 51,
-              "severity": "error",
-              "sub_family": "h264",
+              "severity": "info",
+              "sub_family": "pass",
               "tr_priority": null
             }
           ],
@@ -4375,8 +4380,8 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "errors": 2,
-          "infos": 2,
+          "errors": 1,
+          "infos": 3,
           "muted": 0,
           "runs": [0, 1, 2, 3, 4],
           "warnings": 48
@@ -4722,8 +4727,8 @@
     {"generation": 3, "session": 1, "type": "structure_changed"},
     {
       "counts": {
-        "errors": 2,
-        "infos": 2,
+        "errors": 1,
+        "infos": 3,
         "muted": 0,
         "runs": [0, 1, 2, 3, 4],
         "warnings": 48

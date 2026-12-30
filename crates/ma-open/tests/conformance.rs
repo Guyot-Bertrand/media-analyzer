@@ -10,13 +10,13 @@ use ma_bits::{BitWriter, escape};
 use ma_core::facts::{FactId, MAX_SEQUENCES};
 use ma_core::{Family, Integrity, LostWhy, Param, Severity};
 use ma_open::{
-    CheckOptions, CheckState, Enabled, FactsQuality, FsResolver, Launch, Location, MediaFile,
+    CheckOptions, CheckState, Enabled, FactsQuality, FsResolver, Gap, Launch, Location, MediaFile,
     OpenError, OpenOptions, Registry, SubFamily, SyntaxAnalysis,
 };
 use ma_store::{
     MessageFilter, PageFrom, RunStatus, Store, StoreOptions, StoredMessage, VerdictRow, Workspace,
 };
-use ma_testkit::cut::{first_pmt_after, picture_map};
+use ma_testkit::cut::{cut_before, first_pmt_after, picture_map};
 use ma_testkit::tstd_mux::VIDEO_PID;
 use ma_testkit::{all, corpus_file, corpus_file_if_present, ffmpeg_es};
 use ma_trace::covers;
@@ -706,6 +706,96 @@ fn syntax_fault_after_a_head_before_the_pmt_is_the_streams() {
     // Le vert, lui, reste empêché.
     let gaps = media.syntax_analysis().unwrap().gaps(run, video).unwrap();
     assert!(gaps.iter().any(|g| g.why == "before_pmt"), "{gaps:?}");
+}
+
+/// Ce que dit la passe, par son message `id`, d'images d'avant le 1er point d'accès : fautes de paramètres absents, avec leur image ;
+/// compte et 1re image des images non jugées, et si un point d'accès suit ; raisons de la vidéo.
+type Early = (Vec<(String, u32)>, Vec<(u64, u64, String)>, Vec<Gap>);
+
+fn early(path: &Path, id: &str) -> Early {
+    let media = open(path);
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let missing = messages(media.store(), Family::Syntax)
+        .into_iter()
+        .filter(|m| m.id.ends_with("-missing"))
+        .map(|m| (m.id.clone(), m.decode_idx.unwrap()))
+        .collect();
+    let access = |m: &StoredMessage| {
+        let found = m.params.iter().find(|p| p.0 == "access").unwrap();
+        let Param::Text(t) = &found.1 else {
+            panic!("{found:?}")
+        };
+        t.clone()
+    };
+    let said = messages(media.store(), Family::Video)
+        .into_iter()
+        .filter(|m| m.id == id)
+        .map(|m| {
+            assert_eq!(m.severity, Severity::Info);
+            (uint(&m, "count"), uint(&m, "first"), access(&m))
+        })
+        .collect();
+    let video = first_video(media.as_ref());
+    let gaps = media.syntax_analysis().unwrap().gaps(run, video).unwrap();
+    (missing, said, gaps)
+}
+
+/// Capture prise en cours de GOP : les images d'avant le premier point d'accès citent des paramètres d'avant le
+/// fichier. Elles ne sont pas jugées, et c'est dit ; le flux n'en est pas accusé.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn pictures_before_the_first_access_point_are_not_accused() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        let k = second - 5;
+        assert!(map[k].packets.len() > 2, "{name}");
+        // Coupée dans l'image, puis sur son début.
+        for (from, head) in [(map[k].packets[1], 1), (map[k].packets[0], 0)] {
+            let cut = write_temp(&dir, "cut.ts", &cut_before(&ts, from));
+            let (missing, said, gaps) = early(&cut, "vid-pass-before-access");
+            let what = format!("{name}, tête : {head}");
+            assert_eq!(missing, [], "{what}");
+            assert_eq!(said, [(5 - head, head, "later".to_owned())], "{what}");
+            assert!(
+                gaps.iter().any(|g| g.why == "before_access"),
+                "{what} : {gaps:?}"
+            );
+        }
+    }
+}
+
+/// SPS et PPS reçus trop tard : l'image du premier point d'accès, elle, est en faute, une seule fois.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_parameter_set_missing_at_the_access_point_is_a_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    let early = |path: &Path| early(path, "vid-pass-before-access");
+    // Images d'un GOP de 8 ; les jeux ne viennent que devant la dernière.
+    let pictures = |all: std::ops::Range<u64>| -> Vec<u8> {
+        let last = all.end - 1;
+        let one = |i: u64| {
+            let before = if i == last { sets(40) } else { Vec::new() };
+            [before, slice(i.is_multiple_of(8), i % 8)].concat()
+        };
+        all.flat_map(one).collect()
+    };
+    let (missing, said, _) = early(&write_temp(&dir, "none.h264", &pictures(3..30)));
+    assert_eq!(missing, [("syn-h264-slice-pps-missing".to_owned(), 5)]);
+    assert_eq!(said, [(5, 0, "later".to_owned())]);
+
+    // Sans point d'accès, rien n'est jugé, et ce n'est pas un bord sans effet.
+    let (missing, said, gaps) = early(&write_temp(&dir, "short.h264", &pictures(3..8)));
+    assert_eq!(missing, []);
+    assert_eq!(said, [(4, 0, "none".to_owned())]);
+    assert!(gaps.iter().any(|g| g.why == "no_access_point"), "{gaps:?}");
+
+    // Point d'accès en tête : comme avant.
+    let (missing, said, _) = early(&write_temp(&dir, "whole.h264", &pictures(0..20)));
+    assert_eq!(missing, [("syn-h264-slice-pps-missing".to_owned(), 0)]);
+    assert_eq!(said, []);
 }
 
 /// PQ dont chaque point d'accès a perdu le paquet de ses métadonnées : leur absence n'est pas
