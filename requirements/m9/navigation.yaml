@@ -344,7 +344,7 @@
 
 - id: TS.BR.04
   title: "Source du débit annoncé"
-  description: "Le débit annoncé est celui du manifeste, sinon celui du descripteur, sinon celui du flux ; sa source est écrite à côté. Sans annonce, le tireté est la moyenne mesurée, dite « moyen »."
+  description: "Le débit annoncé est celui du manifeste (seulement si la piste est seule dans sa variante : il porte sur la variante entière), sinon celui du descripteur, sinon celui du flux ; sa source est écrite à côté. Sans annonce, le tireté est la moyenne mesurée, dite « moyen »."
   domain: F6
   lot: V1
   acceptance:
