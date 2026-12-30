@@ -8,8 +8,8 @@
 //!
 //! Texte, en ajout seul : [`MAGIC`], puis « nom ⇥ taille ⇥ date » en nanosecondes. Un nom peut avoir
 //! plusieurs lignes : arrêtée entre la ligne et le renommage, la copie a encore l'ancien fichier. Une
-//! dernière ligne coupée est retirée. **Lu, il n'est pas sûr** : bornes de taille, de ligne et de
-//! nombre de noms ; ce qui ne se lit pas ne prouve rien.
+//! dernière ligne coupée est retirée. **Lu, il n'est pas sûr** : bornes de taille, de ligne, de
+//! nombre de noms et de preuves par nom ; ce qui ne se lit pas ne prouve rien.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -26,6 +26,9 @@ const MAGIC: &[u8] = b"media-analyzer journal 1\n";
 const MAX_BYTES: u64 = 256 << 20;
 /// Octets d'une ligne au plus : un nom, deux nombres.
 const MAX_LINE: u64 = 256;
+/// Preuves gardées par nom, les dernières : l'ancien fichier, et ceux de quelques arrêts entre la ligne
+/// et le renommage.
+const MAX_STAMPS: usize = 4;
 /// Noms gardés au plus : autant que de lignes d'une table.
 const MAX_NAMES: usize = 1_100_000;
 
@@ -82,6 +85,15 @@ fn line(text: &[u8]) -> Option<(LocalName, Stamp)> {
     fields.next().is_none().then_some((name, stamp))
 }
 
+/// Ajoute `stamp`, la plus récente, à `stamps`.
+fn keep(stamps: &mut Vec<Stamp>, stamp: Stamp) {
+    stamps.retain(|s| *s != stamp);
+    if stamps.len() >= MAX_STAMPS {
+        stamps.remove(0);
+    }
+    stamps.push(stamp);
+}
+
 impl Journal {
     /// Journal du fichier de verrou `file`, vide ou déjà commencé.
     pub(super) fn open(mut file: File, cancel: &AtomicBool) -> Result<Journal, Refusal> {
@@ -129,10 +141,7 @@ impl Journal {
                         && let Some((name, stamp)) = line(&text)
                         && (known.len() < MAX_NAMES || known.contains_key(&name))
                     {
-                        let stamps = known.entry(name).or_default();
-                        if !stamps.contains(&stamp) {
-                            stamps.push(stamp);
-                        }
+                        keep(known.entry(name).or_default(), stamp);
                     }
                 }
             }
@@ -164,7 +173,7 @@ impl Journal {
         self.file.write_all_at(&text, s.at)?;
         let n = text.len() as u64;
         s.at += n;
-        s.known.entry(name.clone()).or_default().push(stamp);
+        keep(s.known.entry(name.clone()).or_default(), stamp);
         Ok(n)
     }
 
@@ -184,6 +193,7 @@ impl Journal {
     }
 
     /// La copie a écrit, ou voulu écrire, un fichier de ce nom.
+    #[cfg(test)]
     pub(super) fn names(&self, name: &LocalName) -> bool {
         self.state().known.contains_key(name)
     }
@@ -231,6 +241,32 @@ mod tests {
         std::fs::write(&path, &whole).unwrap();
         let j = open(&path).unwrap();
         assert!(j.holds(&a, one) && j.holds(&a, two) && !j.names(&b));
+    }
+
+    /// Lignes sans fin pour un même nom : seules les dernières sont gardées, à la lecture comme ensuite.
+    #[ma_trace::covers("COPY.SAFE.01")]
+    #[test]
+    fn only_the_last_stamps_of_a_name_are_kept() {
+        let path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let mut text = MAGIC.to_vec();
+        for k in 1..=1000 {
+            text.extend(format!("index.m3u8\t{k}\t7\n").bytes());
+        }
+        std::fs::write(&path, text).unwrap();
+        let n = name("index.m3u8");
+        let holds = |j: &Journal, len| j.holds(&n, Stamp { len, mtime_ns: 7 });
+        let j = open(&path).unwrap();
+        for k in 1..=1000 {
+            assert_eq!(holds(&j, k), k > 996, "{k}");
+        }
+        // Relue, une preuve ancienne redevient récente.
+        let stamp = |len| Stamp { len, mtime_ns: 7 };
+        j.record(&n, stamp(997)).unwrap();
+        j.record(&n, stamp(1)).unwrap();
+        for j in [&j, &open(&path).unwrap()] {
+            let kept: Vec<u64> = (1..=1000).filter(|&k| holds(j, k)).collect();
+            assert_eq!(kept, [1, 997, 999, 1000]);
+        }
     }
 
     /// Le fichier d'un autre programme n'est pas complété ; des lignes hostiles ne prouvent rien.

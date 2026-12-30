@@ -26,7 +26,7 @@ use url::Url;
 use super::dir::{CopyDir, DirError, Part, Placed};
 use super::journal::{Journal, Refusal, Stamp};
 use super::names::{CopyName, LocalName, Media};
-use super::resume::same_manifests;
+use super::resume::{Watched, same_manifests};
 use super::table::{Entry, Head, Read, Table, Why, read, write};
 use super::{
     BudgetCause, CopyError, CopyItem, CopyOutcome, CopyPlan, CopyProgress, MAX_FOREIGN_LISTED,
@@ -390,19 +390,18 @@ impl<'a> Shared<'a> {
     }
 
     /// Donne à `part` le nom `name`, noté d'abord au journal. `replace` : à la place du fichier de la
-    /// copie, jugé de nouveau à l'instant.
+    /// copie, s'il y est, jugé de nouveau à l'instant, après la demande de place, qui peut durer.
     fn place(&self, part: Part, name: &LocalName, replace: bool) -> Result<Placed, DirError> {
-        if replace {
-            match self.dir.read(name) {
-                Ok(now) if self.proven(name, &now) => {}
-                Ok(_) => return Err(self.taken(name)),
-                Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-        }
         let more = self.journal.record(name, Stamp::of(part.file())?)?;
         self.charge(more);
-        self.dir.commit(part, name, replace)
+        let over = replace
+            && match self.dir.read(name) {
+                Ok(now) if self.proven(name, &now) => true,
+                Ok(_) => return Err(self.taken(name)),
+                Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            };
+        self.dir.commit(part, name, over)
     }
 
     /// Un fichier d'un autre programme est à la place `name`.
@@ -950,8 +949,15 @@ fn set_apart(
             Some(Fetch::Done { .. }) => false,
             Some(Fetch::Missing(reason)) => why(reason) == Why::Place && taken(sh.dir, local),
             Some(Fetch::Stop) | None => {
-                let known = sh.old.contains_key(local) || sh.journal.names(local);
-                !known && present(local) && taken(sh.dir, local)
+                present(local)
+                    && match sh.dir.read(local) {
+                        Ok(file) => {
+                            let len = file.metadata().map_or(0, |m| m.len());
+                            !sh.ours(local, &file, len)
+                        }
+                        Err(DirError::Io(e)) => e.kind() != std::io::ErrorKind::NotFound,
+                        Err(_) => true,
+                    }
             }
         };
         if foreign {
@@ -978,21 +984,25 @@ fn set_apart(
 }
 
 /// Ce que dit la table d'une copie à compléter ; `Occupied` si le dossier n'est pas une copie que le
-/// plan complète : autre adresse, autres manifestes, choix plus étroit, ou autres noms.
+/// plan complète : autre adresse, autres manifestes, choix plus étroit, ou autres noms ; `Net` si le
+/// serveur n'a pas rendu un de ses manifestes.
 fn listed(dir: &CopyDir, plan: &CopyPlan, cancel: &AtomicBool) -> Result<Old, CopyError> {
     let other = || CopyError::Occupied {
         path: dir.shown().to_owned(),
         folder: true,
     };
     let table = match dir.read_table() {
-        Ok(file) => read(BufReader::new(file)),
+        Ok(file) => read(BufReader::new(Watched(file, cancel))),
         Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(other()),
         Err(e) => return Err(e.into()),
     };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled(&plan.origin));
+    }
     let Read::Good(Table { head, entries }) = table else {
         return Err(other());
     };
-    if !same_manifests(plan, &head) || !plan.choice.covers(&head.choice) {
+    if !same_manifests(plan, &head)? || !plan.choice.covers(&head.choice) {
         return Err(other());
     }
     let mut out = Old::default();

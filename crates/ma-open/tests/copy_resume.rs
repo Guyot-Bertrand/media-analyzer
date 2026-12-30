@@ -14,14 +14,15 @@ use copying::{
     NO_LIMIT, OnPart, again, client, copy, copy_with, fresh, only_folder, opened, plant, table,
     walk,
 };
+use ma_io::NetErrorKind;
 use ma_open::ott::RepRef;
 use ma_open::ott::copy::dir::CopyDir;
 use ma_open::ott::copy::names::{CopyDate, CopyName, Names};
 use ma_open::ott::copy::resume::{Launch, candidates, launch, sweep_copies};
-use ma_open::ott::copy::table::{Entry, TABLE, TableChoice};
+use ma_open::ott::copy::table::{Entry, TABLE, TableChoice, Why};
 use ma_open::ott::copy::{
-    CopyChoice, CopyError, CopyOutcome, CopyPlan, CopyTarget, DashCopyChoice, MissingReason,
-    plan_dash, plan_hls,
+    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyOutcome, CopyPlan, CopyTarget,
+    DashCopyChoice, MissingReason, PlanLimits, plan_dash, plan_hls, plan_hls_with,
 };
 use ma_testkit::dash::{DashFixture, DashSpec};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
@@ -105,13 +106,17 @@ impl Hls {
 }
 
 fn started(url: &Url, choice: &TableChoice, dest: &Path) -> Launch {
+    try_started(url, choice, dest).expect("lancement")
+}
+
+fn try_started(url: &Url, choice: &TableChoice, dest: &Path) -> Result<Launch, CopyError> {
     let (c, none) = (client(), AtomicBool::new(false));
     let name = CopyName::new(url, &CopyDate::parse("2026-12-30").unwrap());
     let make = |choice: &TableChoice, names: Names| match choice {
         TableChoice::Hls(h) => plan_hls(&c, url, h, names, true, &none),
         TableChoice::Dash(d) => plan_dash(&c, url, d, names, &none),
     };
-    launch(dest, url, choice, &name, &make, &none).expect("lancement")
+    launch(dest, url, choice, &name, &make, &none)
 }
 
 fn ran(l: &Launch, dest: &Path) -> CopyOutcome {
@@ -800,4 +805,197 @@ fn a_copy_without_its_dates_is_kept_not_replaced() {
     assert_eq!(reasons(&out), [&MissingReason::Occupied { path }]);
     assert_eq!((out.replaced, out.unverified), (0, 1));
     assert!(folder.join("v1/seg-00003.ts").exists());
+}
+
+/// Playlist d'une copie finie que le serveur ne rend plus (503, 404, page d'erreur) : la relance le dit,
+/// avec son adresse, que le choix la redemande ou que seule la copie la garde. La copie reste intacte,
+/// et n'est pas doublée.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn a_lost_playlist_leaves_the_copy_untouched() {
+    for (fault, kind) in [
+        (Fault::Status(503), NetErrorKind::Status(503)),
+        (Fault::NotFound, NetErrorKind::Status(404)),
+        (
+            Fault::Redirect("/seg.txt".to_owned()),
+            NetErrorKind::Protocol,
+        ),
+    ] {
+        let h = hls(2, 2);
+        std::fs::write(h.fx.dir().join("seg.txt"), b"<html>panne</html>").unwrap();
+        let folder = h.run(&variants(&[0])).folder;
+        let before = state(&folder);
+        let playlist = h.server.url(&h.fx.media(0));
+        h.server.fault(&h.fx.media(0), fault);
+        for choice in [variants(&[0]), CopyChoice::default(), variants(&[1])] {
+            let choice = TableChoice::Hls(choice);
+            let r = try_started(&h.url(), &choice, h.dest.path());
+            let Err(CopyError::Net(e)) = r else {
+                panic!("{choice:?} : {r:?}");
+            };
+            assert_eq!((&e.kind, &*e.url), (&kind, playlist.as_str()), "{choice:?}");
+        }
+        // Reprise demandée quand même : refusée avant d'écrire, pour la même raison.
+        let r = again(&h.plan(&CopyChoice::default()), &folder, NO_LIMIT);
+        assert!(
+            matches!(&r, Err(CopyError::Net(e)) if e.kind == kind),
+            "{r:?}"
+        );
+        assert_eq!(state(&folder), before);
+        assert_eq!(std::fs::read_dir(h.dest.path()).unwrap().count(), 1);
+    }
+}
+
+/// Budget qui redemande sa permission à chaque écriture, et appelle `.1` avec le dossier `.0` alors.
+struct OnAllow<F>(PathBuf, F);
+
+impl<F: Fn(&Path) + Sync> CopyBudget for OnAllow<F> {
+    fn allow(&self, written: u64, _: u64) -> u64 {
+        (self.1)(&self.0);
+        written
+    }
+
+    fn ceiling(&self) -> u64 {
+        u64::MAX
+    }
+}
+
+/// Lignes du journal de `folder` pour `name`.
+fn noted(folder: &Path, name: &str) -> usize {
+    let text = std::fs::read(folder.join(".verrou")).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text).into_owned();
+    let start = format!("{name}\t");
+    text.lines().filter(|l| l.starts_with(&start)).count()
+}
+
+/// La demande de place peut durer : un fichier posé pendant qu'elle attend, à une place libre ou sur un
+/// segment périmé, n'est pas remplacé.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn a_file_put_while_room_is_asked_is_kept() {
+    // Place libre : le manifeste d'une copie arrêtée.
+    let h = hls(1, 2);
+    let p = h.plan(&CopyChoice::default());
+    let folder = h.stopped(&p, &fresh(&p.origin), 1);
+    let mine = folder.join("master.m3u8");
+    let budget = OnAllow(folder.clone(), |at: &Path| {
+        if noted(at, "master.m3u8") == 1 && !at.join("master.m3u8").exists() {
+            plant(at, "master.m3u8");
+        }
+    });
+    let old = CopyTarget::Existing(folder.clone());
+    let none = AtomicBool::new(false);
+    let r = copy_with(&p, h.dest.path(), &old, 1, &budget, &none, &|_| {});
+    witness(&mine);
+    assert!(
+        matches!(&r, Err(CopyError::Occupied { path, .. }) if *path == mine),
+        "{r:?}"
+    );
+
+    // Segment périmé : son remplaçant est reçu.
+    let h = hls(1, 2);
+    let folder = h.run(&CopyChoice::default()).folder;
+    h.serve(0, &h.served(0)[188..]);
+    let name = "v1/seg-00001.ts";
+    let done = AtomicBool::new(false);
+    let budget = OnAllow(folder.clone(), |at: &Path| {
+        if noted(at, name) == 2 && !done.swap(true, Ordering::SeqCst) {
+            plant(at, name);
+        }
+    });
+    let old = CopyTarget::Existing(folder.clone());
+    let p = h.plan(&CopyChoice::default());
+    let out = copy_with(&p, h.dest.path(), &old, 1, &budget, &none, &|_| {}).unwrap();
+    let path = folder.join(name);
+    witness(&path);
+    assert_eq!(reasons(&out), [&MissingReason::Occupied { path }]);
+}
+
+/// Un segment de la copie changé depuis n'est pas dit « copié » par la table d'une reprise arrêtée,
+/// même si son nom est connu de la table et du journal.
+#[covers("COPY.TABLE.01", "COPY.SAFE.01")]
+#[test]
+fn a_changed_segment_is_not_listed_as_copied() {
+    let h = hls(1, 3);
+    let folder = h.run(&CopyChoice::default()).folder;
+    plant(&folder, "v1/seg-00002.ts");
+    let seen = std::sync::Mutex::new(None);
+    let budget = OnPart::new(|_, at: &Path| {
+        let t = table(at);
+        if !t.head.done {
+            seen.lock().unwrap().get_or_insert(t.entries);
+        }
+    });
+    let (p, none) = (h.plan(&CopyChoice::default()), AtomicBool::new(false));
+    let old = CopyTarget::Existing(folder.clone());
+    // De quoi écrire après la table en cours.
+    h.serve(2, &h.served(2)[188..]);
+    copy_with(&p, h.dest.path(), &old, 1, &budget, &none, &|_| {}).unwrap();
+    let seen = seen.into_inner().unwrap().expect("table en cours");
+    assert!(matches!(seen[0], Entry::Copied { .. }), "{seen:?}");
+    let place = matches!(
+        &seen[1],
+        Entry::Absent {
+            why: Why::Place,
+            ..
+        }
+    );
+    assert!(place, "{seen:?}");
+    witness(&folder.join("v1/seg-00002.ts"));
+}
+
+/// Le choix demandé tient dans le budget, pas son cumul avec celui de la copie : une copie neuve, qui
+/// n'a que ce choix.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn a_union_over_budget_makes_a_new_copy() {
+    let h = hls(2, 1);
+    let first = h.run(&variants(&[0])).folder;
+    let before = state(&first);
+    let (c, none, url) = (client(), AtomicBool::new(false), h.url());
+    let limits = PlanLimits {
+        media_playlists: 1,
+        ..PlanLimits::default()
+    };
+    let make = |choice: &TableChoice, names: Names| {
+        let TableChoice::Hls(choice) = choice else {
+            panic!("{choice:?}");
+        };
+        plan_hls_with(&c, &url, choice, names, true, &none, &limits)
+    };
+    let name = CopyName::new(&url, &CopyDate::parse("2026-12-30").unwrap());
+    let go = |choice| {
+        let choice = TableChoice::Hls(choice);
+        launch(h.dest.path(), &url, &choice, &name, &make, &none)
+    };
+    let l = go(variants(&[1])).expect("lancement");
+    assert_eq!(l.plan.choice, TableChoice::Hls(variants(&[1])));
+    let out = ran(&l, h.dest.path());
+    assert_ne!(out.folder, first);
+    assert_eq!(state(&first), before);
+    // Le choix lui-même hors budget : c'est l'erreur.
+    let r = go(CopyChoice::default());
+    let playlists = |c: &BudgetCause| *c == BudgetCause::Playlists;
+    assert!(
+        matches!(&r, Err(CopyError::ManifestBudget { cause, .. }) if playlists(cause)),
+        "{r:?}"
+    );
+}
+
+/// La copie la plus récente ne se complète pas : une plus ancienne, si.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn an_older_copy_is_tried_before_a_new_one() {
+    let h = hls(2, 1);
+    let path = h.fx.dir().join(h.fx.media(0));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let first = h.run(&variants(&[0])).folder;
+    std::fs::write(&path, text.replacen("#EXTINF", "# changé\n#EXTINF", 1)).unwrap();
+    let second = h.run(&variants(&[0])).folder;
+    assert_ne!(first, second);
+    std::fs::write(&path, &text).unwrap();
+    // Seule la variante 0 les distingue.
+    let l = h.launch(&variants(&[1]));
+    assert_eq!(l.target, CopyTarget::Existing(first));
+    assert_eq!(l.plan.choice, TableChoice::Hls(variants(&[0, 1])));
 }

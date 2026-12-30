@@ -4,17 +4,19 @@
 //! mêmes manifestes : [`same_manifests`]. Un MPD en direct n'est jamais repris : ses segments dépendent
 //! de l'heure. Le choix se cumule ; rien n'est renommé ni retiré.
 
-use std::io::BufReader;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ma_io::NetErrorKind;
 use url::Url;
 
 use super::dir::CopyDir;
 use super::names::{CopyName, LocalName, Names};
 use super::run::CopyTarget;
-use super::table::{Entry, Head, Read, Table, TableChoice, read, read_head};
-use super::{CopyError, CopyPlan, ManifestKind, Ticker, cancelled, key, place};
+use super::table::{Entry, Head, ManifestLine, Read, Table, TableChoice, Why, read, read_head};
+use super::{CopyError, CopyPlan, ManifestKind, Ticker, cancelled, key, net_error, place};
 
 /// Dossiers d'une destination examinés au plus.
 const MAX_FOLDERS: usize = 10_000;
@@ -65,22 +67,48 @@ pub fn candidates(dest: &Path, url: &Url, cancel: &AtomicBool) -> Vec<Candidate>
 /// La copie `head` est de la même adresse que `plan`, et les manifestes qu'ils ont en commun sont les
 /// mêmes : mêmes octets, reçus du même endroit (l'adresse finale, où les URI relatives se résolvent ; sa
 /// requête, souvent un jeton, n'y change rien). Jamais pour un MPD en direct.
-#[must_use]
-pub fn same_manifests(plan: &CopyPlan, head: &Head) -> bool {
+///
+/// # Errors
+/// `Net` : un manifeste de la copie, demandé par le plan, n'a pas été rendu par le serveur. Rien ne dit
+/// s'il a changé : ni reprise, qui le perdrait, ni copie neuve.
+pub fn same_manifests(plan: &CopyPlan, head: &Head) -> Result<bool, CopyError> {
     let live = plan.format == ManifestKind::Dash && (plan.live || head.live);
-    let base = |u: &Url| u[..url::Position::AfterPath].to_owned();
-    let same = |m: &super::ManifestLine| {
-        let twin = plan.pages.iter().map(|p| &p.line);
-        let mut twin = twin.filter(|l| key(&l.url) == key(&m.url));
-        twin.all(|l| l.sha256 == m.sha256 && base(&l.last) == base(&m.last))
-    };
     // Le manifeste demandé est toujours en commun.
-    let root = |m: &super::ManifestLine| key(&m.url) == key(&plan.origin);
-    !live
-        && plan.format == head.format
-        && plan.origin == head.url
-        && head.manifests.iter().any(root)
-        && head.manifests.iter().all(same)
+    let root = |m: &ManifestLine| key(&m.url) == key(&plan.origin);
+    if live
+        || plan.format != head.format
+        || plan.origin != head.url
+        || !head.manifests.iter().any(root)
+    {
+        return Ok(false);
+    }
+    let base = |u: &Url| u[..url::Position::AfterPath].to_owned();
+    let pages = plan.pages.iter().map(|p| (key(&p.line.url), &p.line));
+    let pages: HashMap<&str, &ManifestLine> = pages.collect();
+    let mut lost: HashSet<&str> = HashSet::new();
+    for m in &head.manifests {
+        match pages.get(key(&m.url)) {
+            Some(l) if l.sha256 == m.sha256 && base(&l.last) == base(&m.last) => {}
+            Some(_) => return Ok(false),
+            None => {
+                lost.insert(key(&m.url));
+            }
+        }
+    }
+    if lost.is_empty() {
+        return Ok(true);
+    }
+    match plan.absent.iter().find(|a| lost.contains(key(&a.url))) {
+        Some(a) => {
+            let kind = match &a.why {
+                Why::Net(kind) => kind.clone(),
+                _ => NetErrorKind::Protocol,
+            };
+            Err(net_error(kind, &a.url, "manifeste de la copie à reprendre").into())
+        }
+        // Pas demandé par ce plan ; s'il le couvre, son maître ne le cite pas : une autre copie.
+        None => Ok(!plan.choice.covers(&head.choice)),
+    }
 }
 
 /// Copie à lancer.
@@ -92,75 +120,136 @@ pub struct Launch {
     pub present_bytes: u64,
 }
 
+/// Forme le plan d'un choix, avec les noms déjà donnés.
+pub type Make<'a> = dyn Fn(&TableChoice, Names) -> Result<CopyPlan, CopyError> + 'a;
+
+/// Copie à compléter.
+struct Twin {
+    path: PathBuf,
+    dir: CopyDir,
+    table: Table,
+    /// Plan de son choix cumulé avec celui demandé, sous ses noms, si le plan demandé ne suffit pas.
+    wide: Option<CopyPlan>,
+}
+
+/// Copie que complète `plan`, sous `dest` : la plus récente aux mêmes manifestes, ceux du choix cumulé
+/// compris. Un choix cumulé hors budget ne se complète pas : `plan` y tient, une autre copie l'aura.
+/// `names` : le plan doit aussi donner les noms de la copie.
+fn twin(
+    dest: &Path,
+    plan: &CopyPlan,
+    names: bool,
+    make: &Make<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<Twin>, CopyError> {
+    let url = &plan.origin;
+    for c in candidates(dest, url, cancel) {
+        go_on(url, cancel)?;
+        if !same_manifests(plan, &c.head)? {
+            continue;
+        }
+        let Some((dir, table)) = whole(&c.path, url, cancel)? else {
+            continue;
+        };
+        let covers = plan.choice.covers(&table.head.choice);
+        let wide = if covers && (!names || same_names(plan, &table, cancel)?) {
+            None
+        } else {
+            let names = seeded(&table, url, cancel)?;
+            match make(&table.head.choice.union(&plan.choice), names) {
+                Ok(wide)
+                    if same_manifests(&wide, &table.head)?
+                        && wide.choice.covers(&table.head.choice) =>
+                {
+                    Some(wide)
+                }
+                Ok(_) | Err(CopyError::ManifestBudget { .. }) => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        return Ok(Some(Twin {
+            path: c.path,
+            dir,
+            table,
+            wide,
+        }));
+    }
+    go_on(url, cancel)?;
+    Ok(None)
+}
+
+fn go_on(url: &Url, cancel: &AtomicBool) -> Result<(), CopyError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled(url));
+    }
+    Ok(())
+}
+
 /// Plan de la copie de `url` et son dossier sous `dest` : la copie la plus récente aux mêmes manifestes,
-/// complétée, ou un dossier neuf `name`. `make` lit les manifestes et forme le plan d'un choix, avec les
-/// noms déjà donnés ; appelé de nouveau si la copie à reprendre a d'autres choix ou d'autres noms. Si les
-/// manifestes changent entre les deux lectures, la copie est neuve. Le verrou est pris par
+/// complétée, ou un dossier neuf `name`. `make` lit les manifestes et forme le plan ; appelé de nouveau
+/// si la copie à reprendre a d'autres choix ou d'autres noms. Le verrou est pris par
 /// [`super::run_copy`] : une copie en cours d'écriture ailleurs y est `Busy`, jamais doublée.
 ///
 /// # Errors
-/// Celles de `make` ; `Net` de genre `Cancelled` si `cancel` est levé ; `Io` : `dest` illisible.
+/// Celles de `make` et de [`same_manifests`] ; `Net` de genre `Cancelled` si `cancel` est levé ; `Io` :
+/// `dest` illisible.
 pub fn launch(
     dest: &Path,
     url: &Url,
     choice: &TableChoice,
     name: &CopyName,
-    make: &dyn Fn(&TableChoice, Names) -> Result<CopyPlan, CopyError>,
+    make: &Make<'_>,
     cancel: &AtomicBool,
 ) -> Result<Launch, CopyError> {
     let dest = place::resolved(dest).map_err(CopyError::Io)?;
     let plan = make(choice, Names::new())?;
-    let go_on = || {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(cancelled(url));
-        }
-        Ok(())
-    };
-    for c in candidates(&dest, url, cancel) {
-        go_on()?;
-        if !same_manifests(&plan, &c.head) {
-            continue;
-        }
-        let Some((dir, table)) = whole(&c.path) else {
-            continue;
-        };
-        let fits = plan.choice.covers(&table.head.choice) && same_names(&plan, &table);
-        let plan = if fits {
-            plan
-        } else {
-            let wide = make(&table.head.choice.union(&plan.choice), seeded(&table))?;
-            if !same_manifests(&wide, &table.head) || !wide.choice.covers(&table.head.choice) {
-                go_on()?;
-                return Ok(new(plan, name));
-            }
-            wide
-        };
-        let present_bytes = present(&dir, &plan, &table, cancel)?;
+    go_on(url, cancel)?;
+    let Some(found) = twin(&dest, &plan, true, make, cancel)? else {
         return Ok(Launch {
             plan,
-            target: CopyTarget::Existing(c.path),
-            present_bytes,
+            target: CopyTarget::New(name.clone()),
+            present_bytes: 0,
         });
-    }
-    go_on()?;
-    Ok(new(plan, name))
+    };
+    let plan = found.wide.unwrap_or(plan);
+    let present_bytes = present(&found.dir, &plan, &found.table, cancel)?;
+    Ok(Launch {
+        plan,
+        target: CopyTarget::Existing(found.path),
+        present_bytes,
+    })
 }
 
-fn new(plan: CopyPlan, name: &CopyName) -> Launch {
-    Launch {
-        plan,
-        target: CopyTarget::New(name.clone()),
-        present_bytes: 0,
+/// Fichier dont la lecture échoue dès que le jeton est levé : une table, longue, le suit ainsi.
+pub(super) struct Watched<'a, R>(pub R, pub &'a AtomicBool);
+
+impl<R: io::Read> io::Read for Watched<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(io::Error::other("annulé"));
+        }
+        self.0.read(buf)
     }
 }
 
 /// Dossier `path` et sa table entière, si elle est valide.
-fn whole(path: &Path) -> Option<(CopyDir, Table)> {
-    let dir = CopyDir::open(path).ok()?;
-    match read(BufReader::new(dir.read_table().ok()?)) {
+fn whole(
+    path: &Path,
+    url: &Url,
+    cancel: &AtomicBool,
+) -> Result<Option<(CopyDir, Table)>, CopyError> {
+    let Ok(dir) = CopyDir::open(path) else {
+        return Ok(None);
+    };
+    let Ok(file) = dir.read_table() else {
+        return Ok(None);
+    };
+    let table = read(BufReader::new(Watched(file, cancel)));
+    go_on(url, cancel)?;
+    Ok(match table {
         Read::Good(table) => Some((dir, table)),
         Read::Bad(_) | Read::NotATable => None,
-    }
+    })
 }
 
 /// Noms que donne la table, avec leur adresse.
@@ -173,15 +262,20 @@ fn named(table: &Table) -> impl Iterator<Item = (&Url, &LocalName)> {
     })
 }
 
-fn seeded(table: &Table) -> Names {
-    Names::seeded(named(table).map(|(u, n)| (u.clone(), n.clone())))
+fn seeded(table: &Table, url: &Url, cancel: &AtomicBool) -> Result<Names, CopyError> {
+    let mut ticker = Ticker { n: 0, cancel };
+    let all = named(table).take_while(|_| !ticker.tick());
+    let names = Names::seeded(all.map(|(u, n)| (u.clone(), n.clone())));
+    go_on(url, cancel)?;
+    Ok(names)
 }
 
 /// Le plan donne à chaque adresse de la table un nom qu'elle a déjà, et n'en prend aucun à une autre.
-fn same_names(plan: &CopyPlan, table: &Table) -> bool {
-    use std::collections::{HashMap, HashSet};
+fn same_names(plan: &CopyPlan, table: &Table, cancel: &AtomicBool) -> Result<bool, CopyError> {
+    let mut ticker = Ticker { n: 0, cancel };
     let mut urls: HashSet<&str> = HashSet::new();
     let owners: HashMap<&LocalName, &str> = named(table)
+        .take_while(|_| !ticker.tick())
         .map(|(u, n)| {
             urls.insert(key(u));
             (n, key(u))
@@ -189,10 +283,16 @@ fn same_names(plan: &CopyPlan, table: &Table) -> bool {
         .collect();
     let items = plan.items.iter().map(|i| (&i.name, &i.url));
     let absent = plan.absent.iter().map(|a| (&a.name, &a.url));
-    items.chain(absent).all(|(n, u)| match owners.get(n) {
-        Some(owner) => *owner == key(u),
-        None => !urls.contains(key(u)),
-    })
+    let same = items.chain(absent).all(|(n, u)| {
+        !ticker.tick()
+            && match owners.get(n) {
+                Some(owner) => *owner == key(u),
+                None => !urls.contains(key(u)),
+            }
+    });
+    // Parcours coupés : leur réponse ne vaut rien.
+    go_on(&plan.origin, cancel)?;
+    Ok(same)
 }
 
 /// Octets des ressources du plan que la table cite et dont le fichier est là.
@@ -202,7 +302,7 @@ fn present(
     table: &Table,
     cancel: &AtomicBool,
 ) -> Result<u64, CopyError> {
-    let known: std::collections::HashSet<_> = named(table).map(|(_, n)| n).collect();
+    let known: HashSet<_> = named(table).map(|(_, n)| n).collect();
     let mut ticker = Ticker { n: 0, cancel };
     let mut sum = 0u64;
     for item in plan.items.iter().filter(|i| known.contains(&i.name)) {
@@ -231,6 +331,55 @@ pub fn sweep_copies(dest: &Path) {
                 .is_ok_and(|t| matches!(read(BufReader::new(t)), Read::Good(_)))
         {
             dir.sweep(None, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::CopyChoice;
+    use super::super::table::write;
+    use super::*;
+    use ma_dash::DateTime;
+
+    fn is_cancelled<T>(r: Result<T, CopyError>) -> bool {
+        matches!(r, Err(CopyError::Net(e)) if e.kind == NetErrorKind::Cancelled)
+    }
+
+    /// La table d'une longue copie se lit et se parcourt sous le jeton : levé, rien n'en est conclu.
+    #[ma_trace::covers("COPY.RESUME.01")]
+    #[test]
+    fn a_long_table_follows_the_token() {
+        let url = Url::parse("http://exemple.invalid/m.m3u8").unwrap();
+        let entries = (1..=5000).map(|k| Entry::Expected {
+            local: LocalName::parse(&format!("v1/seg-{k:05}.ts")).unwrap(),
+            url: url.join(&format!("{k}.ts")).unwrap(),
+        });
+        let table = Table {
+            head: Head {
+                done: false,
+                format: ManifestKind::Hls,
+                url: url.clone(),
+                at: DateTime { unix_ns: 0 },
+                live: false,
+                choice: TableChoice::Hls(CopyChoice::default()),
+                manifests: Vec::new(),
+            },
+            entries: entries.collect(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join(super::super::table::TABLE)).unwrap();
+        write(&table, file).unwrap();
+        for raised in [false, true] {
+            let cancel = AtomicBool::new(raised);
+            let read = whole(dir.path(), &url, &cancel);
+            let names = seeded(&table, &url, &cancel);
+            if raised {
+                assert!(is_cancelled(read) && is_cancelled(names));
+            } else {
+                assert_eq!(read.unwrap().expect("table").1, table);
+                assert!(names.is_ok());
+            }
         }
     }
 }
