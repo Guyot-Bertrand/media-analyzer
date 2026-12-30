@@ -4,6 +4,7 @@
 #[path = "common/copying.rs"]
 mod copying;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -100,7 +101,10 @@ impl Copied {
                 std::fs::write(witness, "temoin").unwrap();
             }
         }
+        let before = beside(tmp.path(), None);
         let out = copy(plan, &dest);
+        // Rien d'écrit hors de la copie : ni témoin changé, ni fichier de plus.
+        assert_eq!(beside(tmp.path(), Some(&out.folder)), before);
         Copied { tmp, out }
     }
 
@@ -114,6 +118,29 @@ impl Copied {
         }
         t
     }
+}
+
+/// Dossiers et fichiers de `root` hors du dossier `copy`, avec le contenu de ces derniers.
+fn beside(root: &Path, copy: Option<&Path>) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let copy = copy.map(|c| c.canonicalize().unwrap());
+    let mut out = BTreeMap::new();
+    let mut next = vec![root.canonicalize().unwrap()];
+    while let Some(dir) = next.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let path = e.path();
+            if copy.as_ref() == Some(&path) {
+                continue;
+            }
+            let folder = e.file_type().unwrap().is_dir();
+            out.insert(
+                path.clone(),
+                (!folder).then(|| std::fs::read(&path).unwrap()),
+            );
+            next.extend(folder.then_some(path));
+        }
+    }
+    out
 }
 
 /// Lance `check` sur chaque élément de `all`, par quatre fils.
@@ -285,7 +312,8 @@ fn long() -> String {
 
 /// Lit la copie du manifeste `path` de `root` : confinée, sans réseau, aux noms fabriqués, avec les
 /// images de l'entrée `name` du corpus, dont elle a le contenu. `refused` : adresses que la copie refuse.
-fn hostile_copy(name: &str, root: &Path, path: &str, refused: usize) {
+/// Rend les chemins demandés au serveur.
+fn hostile_copy(name: &str, root: &Path, path: &str, refused: usize) -> BTreeSet<String> {
     let server = TestServer::start(root.to_owned());
     let p = everything(&server.url(path));
     let copy = Copied::new(&p, root);
@@ -302,13 +330,26 @@ fn hostile_copy(name: &str, root: &Path, path: &str, refused: usize) {
     let plain = read_by_ffmpeg(name, &corpus_file(name));
     assert!(plain.frames > 0);
     assert_eq!(t.frames, plain.frames, "{name}");
+    server.requests().into_iter().map(|r| r.1).collect()
 }
 
-/// Noms hostiles du serveur, en HLS (variantes, segments, inits) et dans tous les adressages DASH.
+/// Début du chemin que le serveur voit pour le nom hostile de rang `k`.
+fn asked_as(k: usize) -> String {
+    let on_disk = HOSTILE.get(k).map_or_else(long, |h| h.1.to_owned());
+    match on_disk.strip_prefix("../../") {
+        Some(top) => format!("/{top}"),
+        None => format!("/d/e/{on_disk}"),
+    }
+}
+
+/// Noms hostiles du serveur, en HLS (variantes, segments, inits) et dans tous les adressages DASH. Une playlist
+/// du même nom que le dossier de ses segments : `playlist_and_folder_of_the_same_name_are_copied`
+/// (`copy_layout.rs`).
 #[covers("COPY.PLAY.01", "COPY.NAME.01")]
 #[test]
 fn ffmpeg_and_hostile_servers() {
-    let hls = ["hls_ts_ref", "hls_cmaf"].map(|n| (n, 0));
+    // Une douzaine d'adresses par contenu HLS : à eux deux, tous les noms.
+    let hls = [("hls_ts_ref", 0), ("hls_cmaf", 3)];
     let dash = [
         "dash_template_number",
         "dash_template_time",
@@ -320,14 +361,27 @@ fn ffmpeg_and_hostile_servers() {
     let dash = dash
         .into_iter()
         .flat_map(|n| (0..=4).map(move |k| (n, k * 3)));
+    let asked = Mutex::new(BTreeMap::<&str, BTreeSet<String>>::new());
     each(hls.into_iter().chain(dash).collect(), |(name, first)| {
         let dir = corpus_file(name).parent().unwrap().to_owned();
-        if name.starts_with("hls") {
-            hostile_playlists(name, &dir);
+        let (family, paths) = if name.starts_with("hls") {
+            ("HLS", hostile_playlists(name, &dir, first))
         } else {
-            hostile_mpd(name, &dir, first);
-        }
+            (name, hostile_mpd(name, &dir, first))
+        };
+        let mut asked = asked.lock().unwrap();
+        asked.entry(family).or_default().extend(paths);
     });
+    // Chaque nom hostile a bien servi, en HLS et dans chaque adressage DASH.
+    let asked = asked.into_inner().unwrap();
+    assert_eq!(asked.len(), 6);
+    for (family, paths) in asked {
+        for k in 0..=HOSTILE.len() {
+            let start = asked_as(k);
+            let used = paths.iter().any(|p| p.starts_with(&start));
+            assert!(used, "{family} : {start} jamais demandé : {paths:?}");
+        }
+    }
 }
 
 /// Rang `k` de la liste des noms hostiles, le très long compris.
@@ -337,10 +391,10 @@ fn hostile(k: usize) -> String {
 }
 
 /// Chaque segment, chaque init et chaque playlist sous un nom hostile, et un segment qui désigne un fichier
-/// local.
-fn hostile_playlists(name: &str, dir: &Path) {
+/// local. Noms pris à partir du rang `first` ; rend les chemins demandés au serveur.
+fn hostile_playlists(name: &str, dir: &Path, first: usize) -> BTreeSet<String> {
     let root = hostile_server(dir);
-    let mut k = 0;
+    let mut k = first;
     let mut next = || {
         k += 1;
         hostile(k - 1)
@@ -374,7 +428,7 @@ fn hostile_playlists(name: &str, dir: &Path) {
         writeln!(out, "{list}").unwrap();
     }
     std::fs::write(root.path().join("d/e/master.m3u8"), out).unwrap();
-    hostile_copy(name, root.path(), "d/e/master.m3u8", 1);
+    hostile_copy(name, root.path(), "d/e/master.m3u8", 1)
 }
 
 /// `uri`, du dossier `folder`, prise sous le nom hostile `name` depuis un dossier voisin.
@@ -383,8 +437,9 @@ fn moved(name: &str, folder: &str, uri: &str) -> String {
     format!("{up}{name}{folder}/{uri}")
 }
 
-/// Chaque Representation de `name` sous un nom hostile, à partir du rang `first`.
-fn hostile_mpd(name: &str, dir: &Path, first: usize) {
+/// Chaque Representation de `name` sous un nom hostile, à partir du rang `first` ; rend les chemins demandés
+/// au serveur.
+fn hostile_mpd(name: &str, dir: &Path, first: usize) -> BTreeSet<String> {
     let root = hostile_server(dir);
     let text = std::fs::read_to_string(dir.join("manifest.mpd")).unwrap();
     let mut rep = 0;
@@ -405,5 +460,5 @@ fn hostile_mpd(name: &str, dir: &Path, first: usize) {
         writeln!(out, "{line}").unwrap();
     }
     std::fs::write(root.path().join("d/e/manifest.mpd"), out).unwrap();
-    hostile_copy(name, root.path(), "d/e/manifest.mpd", 0);
+    hostile_copy(name, root.path(), "d/e/manifest.mpd", 0)
 }

@@ -417,11 +417,23 @@ fn started_now() -> DashFixture {
     DashFixture::build(&spec)
 }
 
-/// L'essai a porté sur des images décodées, toutes les analyses de la vidéo faites.
+/// Manifestes dont une vidéo s'ouvre d'office avec eux ; les autres ne montrent d'images que par variante.
+const OPENS_A_VIDEO: [&str; 3] = ["dash_multiperiod", "dash_protected", "hls_ts_window"];
+
+/// L'essai a porté sur des images décodées, toutes les analyses de la vidéo faites, pour chaque variante. Un
+/// rendu est de l'audio, sans image : ses messages seuls sont comparés.
 fn worth_comparing(name: &str, online: &BTreeMap<String, Shown>) {
-    let videos: Vec<_> = online.values().filter(|s| !s.images.is_empty()).collect();
-    assert!(videos.len() >= 2, "{name} : {:?}", online.keys());
-    for s in videos {
+    assert!(online.len() >= 2, "{name} : {:?}", online.keys());
+    for (part, s) in online {
+        let pictures = match part.split(' ').next() {
+            Some("rendu") => false,
+            Some("manifeste") => OPENS_A_VIDEO.contains(&name),
+            _ => true,
+        };
+        assert_eq!(!s.images.is_empty(), pictures, "{name}, {part}");
+        if !pictures {
+            continue;
+        }
         assert!(!s.messages.is_empty() || name == "hls_cmaf", "{name}");
         for kind in [
             AnalysisKind::Syntax,
@@ -600,7 +612,12 @@ fn tampered_copies(good: &Path, cases: &Path, outside: &Path) -> BTreeSet<String
         std::os::unix::fs::symlink(outside.join(to), cases.join(at)).unwrap();
     }
     let table = cases.join("droits").join(TABLE);
-    std::fs::set_permissions(table, std::fs::Permissions::from_mode(0o0)).unwrap();
+    std::fs::set_permissions(&table, std::fs::Permissions::from_mode(0o0)).unwrap();
+    if std::fs::File::open(&table).is_ok() {
+        // Droits sans effet (root) : ce cas ne se produit pas.
+        std::fs::remove_dir_all(cases.join("droits")).unwrap();
+        expected.retain(|e| !e.starts_with("droits "));
+    }
     tampered(good, &cases.join("bonne"), &text);
     expected.insert("bonne ouverte".to_owned());
     expected
@@ -647,7 +664,8 @@ fn tampered_table_through_the_engine() {
         .filter_map(|l| l.split_once("CAS ").map(|c| c.1.to_owned()))
         .collect();
     assert_eq!(said, expected);
-    // Chaque table a bien été demandée sous les yeux de `strace`, et le témoin jamais.
+    // `strace` a vu chaque table demandée (le lien, lui, est reconnu sans être ouvert), et la bonne copie
+    // ouverte ; jamais un témoin.
     let asked = |p: &PathBuf| {
         done.trace
             .tried
@@ -655,6 +673,11 @@ fn tampered_table_through_the_engine() {
             .chain(&done.trace.opened)
             .any(|t| t == p)
     };
+    for case in std::fs::read_dir(&cases).unwrap() {
+        let table = case.unwrap().path().join(TABLE);
+        let seen = asked(&table) || table.is_symlink();
+        assert!(seen, "{}", table.display());
+    }
     assert!(asked(&cases.join("bonne/origine/master.m3u8")));
     let out = done.trace.outside(&outside, Path::new("/absent"));
     assert!(out.is_empty(), "{out:?}");
