@@ -238,7 +238,8 @@ pub fn plan_dash_sized(
             b.missing.push(u, MissingReason::Refused);
         }
         b.keep_remote(out.kept, &mut HashSet::new());
-        pages.push(page.rewritten(out.text));
+        let text = offline(&out.text, mpd, &fates, now, limits, cancel)?;
+        pages.push(page.rewritten(text));
     }
     let uncopiable = if fates.values().any(|f| *f == uris::RepFate::Refused) {
         only_copied(&mut b, &served, &mut sg, &fates, &mut ticker, mpd)?
@@ -266,11 +267,35 @@ pub fn plan_dash_sized(
     })
 }
 
-/// Segments nommés au plus par [`rewrite_any`] : au-delà, les Representations restent en ligne.
+/// MPD réécrit `text`, réduit aux Representations copiées, et fini ([`ma_dash::offline_mpd`]).
+fn offline(
+    text: &str,
+    on: &Url,
+    fates: &HashMap<RepRef, uris::RepFate>,
+    now: MpdTime,
+    limits: &PlanLimits,
+    cancel: &AtomicBool,
+) -> Result<String, CopyError> {
+    let local = |f: &uris::RepFate| matches!(f, uris::RepFate::Local { .. });
+    let kept = fates.iter().filter(|(_, f)| local(f)).map(|(r, _)| *r);
+    let kept: HashSet<RepRef> = kept.collect();
+    let out = match ma_dash::offline_mpd(text, &kept, now, cancel) {
+        None => return Err(cancelled(on)),
+        Some(Err(DashError::TooLarge { .. })) => return Err(over(BudgetCause::Rewrite, false)),
+        Some(Err(e)) => return Err(unreadable(on, &e)),
+        Some(Ok(out)) => out.text,
+    };
+    if out.len() as u64 > limits.rewrite_bytes {
+        return Err(over(BudgetCause::Rewrite, false));
+    }
+    Ok(out)
+}
+
+/// Segments nommés au plus par [`rewrite_any`] : au-delà, les Representations sont retirées.
 const ANY_SEGMENTS: u64 = 2_000;
 
 /// [`super::rewrite_any`] pour un MPD : dossiers et noms comme [`plan_dash`], une Representation sur quatre
-/// laissée en ligne.
+/// non choisie.
 pub(super) fn rewrite_any(text: &str, base: &Url, draw: u8) -> Option<super::AnyRewrite> {
     let model = parsed(text, base).ok()?;
     let cancel = &AtomicBool::new(false);
@@ -310,8 +335,11 @@ pub(super) fn rewrite_any(text: &str, base: &Url, draw: u8) -> Option<super::Any
     }
     let mut room = limits.rewrite_bytes;
     let out = uris::localize(text, &model, base, &fates, &b.names, &mut room, cancel).ok()?;
+    for (rep, _) in &out.uncopiable {
+        fates.insert(*rep, uris::RepFate::Refused);
+    }
     Some(super::AnyRewrite {
-        text: out.text,
+        text: offline(&out.text, base, &fates, served.now, &limits, cancel).ok()?,
         names: HashSet::new(),
         kept: HashSet::new(),
     })

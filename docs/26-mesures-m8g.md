@@ -23,7 +23,7 @@ Aucun seuil n'est imposé à ces mesures : elles disent ce que la nouvelle copie
 | Écriture de la table (HLS) | sans objet | 390 ms (381 à 413) | |
 | Mémoire au plus haut, tout le banc | 369 et 373 Mio | 579 et 617 Mio | |
 
-- **Ouverture.** C'est la lecture et le contrôle de la table : environ 2 µs par segment, en temps proportionnel à leur nombre. Au plus 0,6 s, à la borne ; pour une heure de vidéo en segments de 6 s (600 segments), de l'ordre de 1 ms (calculé, pas mesuré). **Non corrigé** : l'ancienne copie n'avait pas de table à lire, et la lecture ne refait aucun travail inutile.
+- **Ouverture.** C'est la lecture et le contrôle de la table : environ 2 µs par segment, en temps proportionnel à leur nombre. Au plus 0,6 s, à la borne ; pour une heure de vidéo en segments de 6 s (600 segments), de l'ordre de 1 ms (calculé, pas mesuré). **Non corrigé** : l'ancienne copie n'avait pas de table à lire, et, d'après la lecture du code (sans profil), la lecture ne refait aucun travail inutile.
 - **Copie.** De 8 à 12 µs de plus par segment, dont environ 4 pour la table, écrite deux fois ; le reste vient sans doute du journal et des contrôles de nom (pas mesuré à part). Invisible dès que les segments ont une taille réelle.
 - **Ce que l'ouverture mesurée ne couvre pas** : elle s'arrête au manifeste analysé. Chercher les 200 000 segments un à un par le résolveur prend de 39 à 42 s dans les deux versions (0,2 ms par segment), sans écart lisible. Un vrai segment vidéo n'a pas été ouvert.
 
@@ -38,7 +38,7 @@ Refaire : `cargo run --release -p ma-open --example copy_bench -- <dossier vide>
 | `copy_table` | 340 619 | 5 584 | aucun |
 | `copy_rewrite` (nouvelle) | 86 810 | 1 423 | aucun au dernier passage |
 
-`copy_rewrite` réécrit une playlist ou un MPD quelconque, et vérifie que toute adresse de la sortie est un nom fabriqué, une adresse laissée distante ou un refus, et que le nombre de lignes ne change pas. Ses premiers passages ont trouvé :
+`copy_rewrite` réécrit une playlist ou un MPD quelconque, et vérifie que toute adresse de la sortie est un nom fabriqué, une adresse absolue `http(s)`, une autre adresse laissée distante ou un refus, et que le nombre de lignes ne change pas. Ses premiers passages ont trouvé :
 
 - **un défaut du produit** : un saut de ligne autour du « = » d'un attribut disparaissait du MPD réécrit, et décalait les lignes suivantes. Corrigé (`line_breaks_around_an_equals_sign_are_kept`) ;
 - deux erreurs de la cible elle-même, qui prenait pour un attribut `URI` un texte qu'aucun lecteur ne lit ainsi.

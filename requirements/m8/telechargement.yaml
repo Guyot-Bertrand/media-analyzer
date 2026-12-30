@@ -72,7 +72,7 @@
     - L'estimation de taille et le refus faute de place suivent NET.DL.02.
     - Les segments calculés d'un SegmentTemplate sont résolus par le lecteur de MPD de M8d avant le téléchargement ; leur nombre est borné comme dans la vue Manifeste.
     - "SegmentBase avec sidx : la ressource est téléchargée une seule fois, entière ; les plages du MPD ne changent pas."
-    - "Réécriture de BaseURL, SegmentTemplate, SegmentList et SegmentBase, ligne de chaque élément conservée : COPY.PLAY.01 ; MPD reçu : COPY.NAME.01."
+    - "Réécriture de BaseURL, SegmentTemplate, SegmentList et SegmentBase, ligne de chaque élément conservée, retrait de ce qui n'est pas copié : COPY.PLAY.01 ; MPD reçu : COPY.NAME.01."
     - "Éléments xlink : non résolus ni téléchargés (M14) ; un message l'indique."
     - "MPD dynamique : instantané avec avertissement (M14) ; ContentProtection : segments copiés chiffrés, jamais déchiffrés."
     - Segments absents, progression, annulation, reprise, parallélisme, délais et règle « une ressource distante ne désigne jamais un fichier local » suivent NET.DL.02.

@@ -911,7 +911,6 @@ Dernière étape de M8, en cours sur `feat/m8g`. Conception et plan : `docs/supe
 Mesures : `docs/26-mesures-m8g.md`. Limites pour l'utilisateur : `INSTALL.md`, « La copie locale ».
 
 - **À changer en 12c** (décisions du porteur, 2026-12-30), pas encore fait :
-  - Representations DASH non choisies : retirées du MPD réécrit. Aujourd'hui elles y gardent leur adresse sur le serveur.
   - Copie d'un direct : écrite comme un contenu fini. Aujourd'hui son manifeste réécrit reste « en direct ».
 - **Comportements retenus** :
   - Nouvelle copie un autre jour : nouvelle date, « -2 » seulement le même jour.

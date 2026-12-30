@@ -66,7 +66,6 @@ fn plan(text: &str, at: &str, chosen: &dyn Fn(RepRef) -> bool) -> Plan {
             .clone();
         p.folders.insert(r, folder.clone());
         if !chosen(r) {
-            p.fates.insert(r, RepFate::Remote);
             continue;
         }
         let rep = &set.representations[r.rep as usize];
@@ -427,6 +426,7 @@ pub(super) fn assert_mpd_stays_inside(text: &str, from: &str) {
         assert_no_server_text(&p, &out.text, from);
         assert_faithful(&p, &out.text, from);
         assert_naive_inside(&out.text, "manifest.mpd", from);
+        assert_only_the_copy_remains(&p, &out.text, from);
     }
 }
 
@@ -473,28 +473,51 @@ fn rewritten_mpd_designates_the_planned_files() {
             assert_faithful(&p, &out.text, &from);
             assert_no_server_text(&p, &out.text, &from);
             assert_same_lines(text, &out.text);
-            assert_remote_is_the_original(&p, &out.text, &from);
+            assert_only_the_copy_remains(&p, &out.text, &from);
         }
     }
 }
 
-/// Une Representation non choisie garde ses adresses d'origine, pour les autres lecteurs.
-fn assert_remote_is_the_original(p: &Plan, out: &str, from: &str) {
+/// Réduit par [`ma_dash::offline_mpd`] : seules restent les Representations copiées, aux mêmes noms, et
+/// aucune adresse de média du serveur.
+fn assert_only_the_copy_remains(p: &Plan, out: &str, from: &str) {
+    if p.planned.is_empty() {
+        return;
+    }
+    let kept: HashSet<RepRef> = p.planned.keys().copied().collect();
+    let now = ma_dash::DateTime { unix_ns: 0 };
+    let cancel = AtomicBool::new(false);
+    let out = ma_dash::offline_mpd(out, &kept, now, &cancel);
+    let out = out.unwrap().unwrap().text;
     let fake = u(FAKE);
-    let new = read(out, &fake);
-    let (mut a, mut b) = (Segmenter::new(&p.model, &p.at), Segmenter::new(&new, &fake));
-    for (r, _) in p.fates.iter().filter(|(_, f)| **f == RepFate::Remote) {
+    let new = read(&out, &fake);
+    let mut planned: Vec<_> = p.planned.iter().collect();
+    planned.sort_by_key(|(r, _)| **r);
+    assert_eq!(refs(&new).len(), planned.len(), "{from}\n{out}");
+    let mut sg = Segmenter::new(&new, &fake);
+    for (r, (_, (init, names))) in refs(&new).into_iter().zip(planned) {
+        let segs = sg.segments(r).unwrap();
+        let local = |n: &LocalName| fake.join(n.as_str()).unwrap();
         let ctx = format!("{from} : {r:?}\n{out}");
-        let (old, new) = (a.segments(*r).unwrap(), b.segments(*r).unwrap());
-        assert_eq!(new.init(), old.init(), "{ctx}");
-        if old.kind() == AddressingKind::Base {
-            assert_eq!(new.base_url(), old.base_url(), "{ctx}");
-        }
-        assert_eq!(new.len(), old.len(), "{ctx}");
-        for (x, y) in old.iter().zip(new.iter()) {
-            assert_eq!((x.uri, x.start), (y.uri, y.start), "{ctx}");
+        assert_eq!(segs.init().map(|i| i.0), init.as_ref().map(local), "{ctx}");
+        if segs.kind() == AddressingKind::Base {
+            assert_eq!(*segs.base_url(), local(&names[0]), "{ctx}");
+        } else if new.kind == p.model.kind {
+            let is: Vec<Url> = segs.iter().map(|s| s.uri).collect();
+            let want: Vec<Url> = names.iter().map(local).collect();
+            assert_eq!(is, want, "{ctx}");
         }
     }
+    for uri in ma_dash::mpd_uris(&out)
+        .unwrap()
+        .iter()
+        .filter(|u| !u.remote)
+    {
+        let v = &out[uri.range.clone()];
+        assert!(!v.starts_with("http"), "{v} : {from}\n{out}");
+    }
+    assert_no_server_text(p, &out, from);
+    assert_naive_inside(&out, "manifest.mpd", from);
 }
 
 /// Les valeurs hostiles, à chaque place : aucun texte du serveur, et rien ne sort de la copie pour
@@ -565,7 +588,9 @@ fn mixed_choice_overrides_in_the_representation() {
         "",
         "",
         "<SegmentTemplate duration=\"2\" initialization=\"init.mp4\" media=\"seg-$Number%05d$.bin\"/>",
-        "<BaseURL>http://h.test/a/b/manifest.mpd</BaseURL><SegmentTemplate media=\"http://h.test/a/b/v0/$Number$.m4s\" initialization=\"http://h.test/a/b/v0/init.mp4\"/>",
+        &format!(
+            "<BaseURL>{REFUSED_URI}</BaseURL><SegmentTemplate media=\"{REFUSED_URI}\" initialization=\"{REFUSED_URI}\"/>"
+        ),
         "<BaseURL>v2/</BaseURL><SegmentTemplate media=\"seg-$Number%05d$.bin\" initialization=\"init.mp4\"/>",
     );
     assert_eq!(out, want);
@@ -583,9 +608,9 @@ fn mixed_choice_overrides_in_the_representation() {
     let out = run(&p, text).text;
     assert!(
         out.contains("<m:Representation id=\"a\"><m:BaseURL>v1/</m:BaseURL><m:SegmentTemplate media=\"seg-$Number%05d$.bin\"/></m:Representation>")
-            && out.contains(
-                "<m:SegmentTemplate media=\"http://h.test/a/b/b-$Number$\"/></m:Representation>"
-            ),
+            && out.contains(&format!(
+                "<m:SegmentTemplate media=\"{REFUSED_URI}\"/></m:Representation>"
+            )),
         "{out}"
     );
 }
@@ -766,28 +791,20 @@ fn separate_init_shares_the_folder_of_its_files() {
     assert_no_server_text(&p, &out.text, "init ailleurs");
 }
 
-/// Une seconde `BaseURL` d'un niveau qui contient une ressource copiée ne mène pas au serveur ; celle
-/// d'un niveau resté en ligne y mène, et elle est dite.
+/// Une seconde `BaseURL` ne mène jamais au serveur, quel que soit le choix.
 #[covers("COPY.PLAY.01")]
 #[test]
-fn alternates_of_copied_levels_stay_in_the_copy() {
+fn alternates_stay_in_the_copy() {
     let two = |v: &str| format!("<BaseURL>{v}/</BaseURL><BaseURL>http://cdn.test/{v}/</BaseURL>");
     let set = format!("{}{NUMBERED}", two("set"));
     let text = mpd_with(&two("mpd"), &two("period"), &set, &two("r0"), &two("r1"));
-    let p = plan(&text, AT, ALL);
-    let out = run(&p, &text);
-    assert!(!out.text.contains("cdn.test"), "{}", out.text);
-    assert!(out.kept.is_empty() && out.refused.is_empty());
-    assert_faithful(&p, &out.text, "secondes");
-
-    let p = plan(&text, AT, &|r| r.rep == 0);
-    let out = run(&p, &text);
-    let kept: Vec<&str> = out.kept.iter().map(Url::as_str).collect();
-    assert_eq!(kept, ["http://cdn.test/r1/"]);
-    assert_eq!(out.text.matches("cdn.test").count(), 1, "{}", out.text);
-
-    let p = plan(&text, AT, &|_| false);
-    assert_eq!(run(&p, &text).kept.len(), 5);
+    for chosen in [ALL, &|r| r.rep == 0, &|_| false] {
+        let p = plan(&text, AT, chosen);
+        let out = run(&p, &text);
+        assert!(!out.text.contains("cdn.test"), "{}", out.text);
+        assert!(out.kept.is_empty() && out.refused.is_empty());
+        assert_faithful(&p, &out.text, "secondes");
+    }
 }
 
 /// Un modèle hérité est redit dans chaque Representation copiée, durées et timeline exceptées ; une
@@ -921,7 +938,7 @@ fn kept_addresses_are_bounded() {
             })
         )
     };
-    assert!(over(try_run(&p, &text, u64::MAX, false)), "en ligne");
+    assert!(try_run(&p, &text, u64::MAX, false).is_ok(), "non choisie");
     // Copiée sans nom : chaque adresse est refusée, et dite.
     let local = RepFate::Local {
         folder: "v1".to_owned(),
@@ -1063,6 +1080,7 @@ fn random_mpds_stay_inside() {
         assert_no_server_text(&p, &out.text, &from);
         assert_faithful(&p, &out.text, &from);
         assert_naive_inside(&out.text, "manifest.mpd", &from);
+        assert_only_the_copy_remains(&p, &out.text, &from);
         assert_eq!(
             text.matches('\n').count(),
             out.text.matches('\n').count(),
@@ -1131,7 +1149,7 @@ fn bounded_and_cancellable() {
         });
     }
 
-    // Attaque : une longue liste héritée par beaucoup de Representations distantes.
+    // Attaque : une longue liste héritée par beaucoup de Representations non choisies.
     let mut urls = String::new();
     for k in 0..20_000 {
         write!(urls, "<SegmentURL media=\"{k}\"/>").unwrap();

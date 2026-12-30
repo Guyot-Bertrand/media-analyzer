@@ -5,10 +5,11 @@
 //! - **Règle de sortie** : toute URI est un nom fabriqué, une adresse absolue ou [`REFUSED_URI`]. Une
 //!   URI que rien ne réécrit est refusée ; la sortie est relue, et rien d'autre n'y est admis.
 //! - **`BaseURL`** : `./` pour le MPD, les Period et les `AdaptationSet` ; dans chaque Representation,
-//!   son dossier (`v1/`), son fichier (`v1/media.mp4`), son adresse d'origine si elle n'est pas
-//!   choisie, ou le refus. Une ressource rangée dans un autre dossier : `./`, et des noms complets.
+//!   son dossier (`v1/`), son fichier (`v1/media.mp4`), ou le refus. Une ressource rangée dans un autre dossier : `./`, et des noms complets.
 //!   Aucune URI ne contient « .. » : VLC colle ses morceaux au lieu de les résoudre, et sortirait de
-//!   la copie. Les secondes `BaseURL` d'un niveau copié : `./`.
+//!   la copie. Les secondes `BaseURL` d'un niveau : `./`.
+//! - **Representation non choisie** : écrite comme une refusée, sans être dite ; [`ma_dash::offline_mpd`]
+//!   la retire ensuite. Aucune adresse de média du serveur ne reste.
 //! - **Déclaration héritée** : un seul texte, celui de la première Representation copiée qui la lit ;
 //!   les autres, s'il ne leur convient pas, reçoivent leurs attributs ou leurs éléments, sur la même
 //!   ligne ; une copiée reçoit toujours les siens d'un modèle hérité. Le reste (durées, numéros, timeline) reste hérité.
@@ -56,8 +57,6 @@ pub(in super::super) enum RepFate {
         folder: String,
         media: Media,
     },
-    /// Laissée en ligne (non choisie).
-    Remote,
     Refused,
 }
 
@@ -80,8 +79,8 @@ pub(in super::super) enum Uncopiable {
 /// MPD réécrit par [`localize`]. Sans `Debug` : les adresses peuvent porter des identifiants.
 pub(in super::super) struct Localized {
     pub text: String,
-    /// Adresses laissées en ligne hors des Representations (`Location`, licences, horloge, `xlink`,
-    /// secondes `BaseURL`), chacune une fois, dans l'ordre du texte.
+    /// Adresses laissées en ligne hors des Representations (`Location`, licences, horloge, `xlink`),
+    /// chacune une fois, dans l'ordre du texte.
     pub kept: Vec<Url>,
     /// Adresses remplacées par [`REFUSED_URI`].
     pub refused: Vec<Url>,
@@ -361,8 +360,6 @@ enum Side {
     /// Nom fabriqué sans fichier, sauf si l'adresse est celle d'un fichier copié ; `None` :
     /// déclaration partagée, rien n'est cherché.
     Absent(Option<(Arc<Url>, Form)>),
-    /// Adresse absolue sous cette base, pour cette Representation.
-    Remote(Arc<Url>, RepRef),
     Refused,
 }
 
@@ -504,8 +501,8 @@ impl<'t> Localizer<'t, '_, '_> {
         let mut left = Vec::new();
         for p in places {
             self.work.spend(0)?;
-            match self.fates.get(&p.rep).unwrap_or(&RepFate::Remote) {
-                RepFate::Local { folder, media } if !known.contains(&p.rep) => {
+            match self.fates.get(&p.rep) {
+                Some(RepFate::Local { folder, media }) if !known.contains(&p.rep) => {
                     let decl = self.decl(p.rep)?;
                     let told = self.refused.len();
                     let segs = sg.segments(p.rep);
@@ -520,25 +517,18 @@ impl<'t> Localizer<'t, '_, '_> {
                             // Dite une fois, avec sa raison.
                             self.refused.truncate(told);
                             self.bad.push((p.rep, why));
-                            left.push((true, p));
+                            left.push(p);
                         }
                     }
                 }
-                RepFate::Remote => left.push((false, p)),
-                RepFate::Local { .. } | RepFate::Refused => left.push((true, p)),
+                _ => left.push(p),
             }
         }
-        // Les refusées en dernier : elles n'imposent aucun texte.
-        left.sort_by_key(|(refused, _)| *refused);
-        for (refused, p) in left {
+        // Les autres en dernier : elles n'imposent aucun texte.
+        for p in left {
             self.work.spend(0)?;
             let decl = self.decl(p.rep)?;
-            let segs = (!refused).then(|| sg.segments(p.rep).ok()).flatten();
-            live(self.work)?;
-            let want = match segs {
-                Some(segs) => self.remote(p.rep, &decl, &segs)?,
-                None => refused_want(&decl),
-            };
+            let want = refused_want(&decl);
             self.place(p, &decl, want)?;
         }
         Ok(())
@@ -730,96 +720,6 @@ impl<'t> Localizer<'t, '_, '_> {
         }))
     }
 
-    /// Adresse absolue de `url` ; à défaut (`None` : `raw` ne se résout pas), refusée et dite.
-    fn absolute(&mut self, url: Option<Url>, raw: &str) -> Result<String, CopyError> {
-        let ok = |u: &Url| u.as_str().len() <= MAX_URI_BYTES && canonical(u.as_str());
-        match url {
-            Some(u) if ok(&u) => {
-                self.keep(u.as_str().len())?;
-                Ok(u.into())
-            }
-            other => {
-                self.refuse(other.unwrap_or_else(|| refused_url(raw)))?;
-                Ok(REFUSED_URI.to_owned())
-            }
-        }
-    }
-
-    /// Modèle absolu de `raw` ; à défaut, refusé et dit.
-    fn absolute_template(
-        &mut self,
-        decl: &Decl<'t>,
-        raw: &str,
-        base: &Url,
-    ) -> Result<String, CopyError> {
-        self.work.spend(ENTRY_WORK + base.as_str().len())?;
-        let v = Template::parse(raw)
-            .ok()
-            .and_then(|t| decl.absolute(&t, base));
-        if let Some(v) = v {
-            self.keep(v.len())?;
-            return Ok(v);
-        }
-        self.refuse(refused_url(raw))?;
-        Ok(REFUSED_URI.to_owned())
-    }
-
-    /// Textes d'une Representation laissée en ligne : ses adresses d'origine.
-    fn remote(
-        &mut self,
-        rep: RepRef,
-        decl: &Decl<'t>,
-        segs: &SegmentIter,
-    ) -> Result<Want, CopyError> {
-        let at = segs.base_url();
-        let sort = decl.sort();
-        let media = match decl.media() {
-            Some((_, raw)) if sort == Sort::Template => {
-                Some(self.absolute_template(decl, raw, at)?)
-            }
-            _ => None,
-        };
-        let init = match (decl.init(), decl.init_template()) {
-            (None, _) => None,
-            (_, Some(raw)) => Some(Some(self.absolute_template(decl, raw, at)?)),
-            // Sans adresse, c'est le fichier de la `BaseURL` : dite, elle cache celle d'un init hérité.
-            (Some((_, u)), _) => {
-                let raw = u.and_then(|u| u.url.as_deref()).unwrap_or("init");
-                Some(Some(self.absolute(segs.init().map(|(u, _)| u), raw)?))
-            }
-        };
-        let mut urls = Vec::new();
-        if sort == Sort::List {
-            for (k, u) in (0u64..).zip(decl.urls().map_or(&[][..], |(_, u)| u)) {
-                self.work.spend(ENTRY_WORK + at.as_str().len())?;
-                urls.push(match &u.media {
-                    None => {
-                        self.keep(0)?;
-                        None
-                    }
-                    // Hors de la timeline : rien n'est attendu.
-                    Some(_) if k >= segs.len() => {
-                        self.keep(REFUSED_URI.len())?;
-                        Some(REFUSED_URI.to_owned())
-                    }
-                    Some(raw) => {
-                        let s = segs.get(k).filter(|s| !s.invalid);
-                        Some(self.absolute(s.map(|s| s.uri), raw)?)
-                    }
-                });
-            }
-        }
-        self.keep(at.as_str().len())?;
-        Ok(Want {
-            refused: false,
-            base: self.absolute(Some(at.clone()), "")?,
-            media,
-            init,
-            urls,
-            side: Side::Remote(Arc::new(at.clone()), rep),
-        })
-    }
-
     fn edit(&mut self, range: Range<usize>, by: String) -> Result<(), CopyError> {
         self.work.spend(by.len())?;
         self.keep(by.len())?;
@@ -840,7 +740,7 @@ impl<'t> Localizer<'t, '_, '_> {
                 Side::Absent(_) => {
                     side.get_or_insert(Side::Absent(None));
                 }
-                _ => *side = Some(Side::Refused),
+                Side::Refused => *side = Some(Side::Refused),
             }
         }
         // Copiée : son modèle est lu chez elle, jamais au niveau hérité sans sa `BaseURL` (VLC).
@@ -1040,24 +940,16 @@ impl<'t> Localizer<'t, '_, '_> {
         let mut infos: Vec<&InfoPlace> = infos.into_values().collect();
         infos.sort_unstable_by_key(|i| i.open.start);
         let mut seen: HashSet<Url> = HashSet::new();
-        // Representations copiées avant chaque rang.
-        let bad: HashSet<RepRef> = self.bad.iter().map(|(r, _)| *r).collect();
-        let mut copied = vec![0usize];
-        for p in places {
-            let is = matches!(self.fates.get(&p.rep), Some(RepFate::Local { .. }));
-            copied.push(copied[copied.len() - 1] + usize::from(is && !bad.contains(&p.rep)));
-        }
-        let copied = |r: &Range<usize>| copied.get(r.end) != copied.get(r.start);
         for same in uris.chunk_by(|a, b| a.range == b.range) {
             let u = &same[0];
             self.work.spend(u.range.len())?;
             let v = ma_dash::uri_value(&self.text[u.range.clone()], u.attr.is_some());
             let v = v.unwrap_or_default();
             let v = v.trim();
-            let by = if u.alternate && copied(&u.under) {
+            let by = if u.alternate {
                 // Un lecteur peut la préférer à la première : elle reste dans la copie.
                 "./".to_owned()
-            } else if u.remote || u.alternate {
+            } else if u.remote {
                 match self.online(u, v) {
                     Ok(url) => {
                         let text = url.to_string();
@@ -1084,7 +976,7 @@ impl<'t> Localizer<'t, '_, '_> {
             } else {
                 let i = infos.partition_point(|i| i.open.start <= u.tag);
                 let info = i.checked_sub(1).map(|i| infos[i]);
-                self.declared(info.filter(|i| u.tag < i.end), u, v)?
+                self.declared(info.filter(|i| u.tag < i.end), u, v)
             };
             self.written.add(&by);
             self.edit(u.range.clone(), written("", &by))?;
@@ -1093,16 +985,11 @@ impl<'t> Localizer<'t, '_, '_> {
     }
 
     /// Texte de l'URI `u`, de valeur `v`, dans la déclaration `info` (`None` : le modèle ne la lit pas).
-    fn declared(
-        &mut self,
-        info: Option<&InfoPlace>,
-        u: &MpdUri,
-        v: &str,
-    ) -> Result<String, CopyError> {
+    fn declared(&self, info: Option<&InfoPlace>, u: &MpdUri, v: &str) -> String {
         let refused = || REFUSED_URI.to_owned();
         let Some((info, texts)) = info.and_then(|i| Some((i, self.texts.get(&i.open.start)?)))
         else {
-            return Ok(refused());
+            return refused();
         };
         let init = || texts.init.clone().flatten();
         let text = match (u.element, u.attr) {
@@ -1121,17 +1008,9 @@ impl<'t> Localizer<'t, '_, '_> {
                         .and_then(|(base, form)| form.text(self.named(&join(&base, v)?)?));
                     Some(file.unwrap_or_else(|| ABSENT.to_owned()))
                 }
-                Some(Side::Remote(base, rep)) if u.template => {
-                    let decl = self.decl(rep)?;
-                    Some(self.absolute_template(&decl, v, &base)?)
-                }
-                Some(Side::Remote(base, _)) => {
-                    self.work.spend(ENTRY_WORK + base.as_str().len())?;
-                    Some(self.absolute(join(&base, v), v)?)
-                }
             },
         };
-        Ok(text.unwrap_or_else(refused))
+        text.unwrap_or_else(refused)
     }
 
     /// Adresse d'une URI qui reste en ligne ; erreur : celle qui est refusée.
@@ -1140,12 +1019,11 @@ impl<'t> Localizer<'t, '_, '_> {
             return Err(Url::parse(v).unwrap_or_else(|_| refused_url(v)));
         }
         let at = join(&self.chain(&u.base_chain), v).ok_or_else(|| refused_url(v))?;
-        let ok = if u.remote {
-            stays_remote(at.as_str())
+        if stays_remote(at.as_str()) {
+            Ok(at)
         } else {
-            canonical(at.as_str())
-        };
-        if ok { Ok(at) } else { Err(at) }
+            Err(at)
+        }
     }
 
     /// Base au bout de la chaîne de `BaseURL` `chain` du texte d'origine.

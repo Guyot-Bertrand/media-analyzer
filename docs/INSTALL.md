@@ -265,6 +265,8 @@ MPD, un autre « & » ou « $$ » donne un avertissement : FFmpeg peut lire un d
 **Lire une copie avec un autre lecteur.**
 
 - Les variantes HLS non choisies gardent leur adresse sur le serveur : un autre lecteur peut les y demander.
+- Les Representations DASH non choisies ne figurent pas dans le MPD réécrit : la copie se lit sans le
+  serveur. Si une Period n'a rien de copié, elle disparaît et les suivantes prennent sa place.
 - VLC ne lit pas une Representation à `SegmentBase` dont le segment d'initialisation est un fichier à part.
 - Les clés et les licences ne sont pas copiées : leurs adresses restent celles du serveur.
 

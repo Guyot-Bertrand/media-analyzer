@@ -796,7 +796,8 @@ fn no_escape_from_destination() {
         let addresses = text.replace("id=\"..\"", "");
         assert!(!addresses.contains("file:/"), "{text}");
         assert!(!addresses.contains(".."), "{text}");
-        let refused = matches!(reason, MissingReason::Refused | MissingReason::Uncopiable);
+        // Non copiable, elle est retirée ; rien de copié : tout reste, sans aucune adresse.
+        let refused = reason == MissingReason::Refused;
         assert_eq!(text.contains(REFUSED_URI), refused, "{what}\n{text}");
         let inside = format!("dest/{}/", out.folder.file_name().unwrap().display());
         let all = walk(around.path());

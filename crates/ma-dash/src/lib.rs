@@ -21,6 +21,7 @@ mod finding;
 mod live;
 pub mod messages;
 mod model;
+mod offline;
 mod parse;
 mod plain;
 mod profile;
@@ -46,6 +47,7 @@ pub use model::{
     AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
     MpdType, Period, Representation, Xlink,
 };
+pub use offline::{OfflineMpd, offline_mpd};
 pub use parse::{content_kind, parse, parse_str, parse_str_cancellable};
 pub use plain::plain_mpd;
 pub use profile::KNOWN_PROFILES;

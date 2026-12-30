@@ -225,11 +225,36 @@ fn an_escape_is_seen() {
     }
 }
 
-/// Une variante sur deux, serveur en marche. HLS : aucune connexion, `FFmpeg` refuse le réseau depuis un
-/// maître local. DASH : ce qui n'est pas copié se lit au serveur, et rien d'autre.
+/// Copie `plan`, arrête `server`, et la lit par `FFmpeg` : aucune connexion, aucun fichier hors d'elle.
+/// Rend la copie, les fichiers copiés que `FFmpeg` n'a pas ouverts, et les images qu'il a lues.
+fn read_without_server(
+    name: &str,
+    plan: &CopyPlan,
+    server: TestServer,
+    dir: &Path,
+) -> (Copied, Vec<String>, u64) {
+    let copy = Copied::new(plan, dir);
+    drop(server);
+    assert_eq!(copy.out.missing.len(), 0, "{name}");
+    let t = copy.read(name);
+    assert_eq!(t.connected, [], "{name}");
+    assert!(t.frames > 0, "{name}");
+    let folder = copy.out.folder.canonicalize().unwrap();
+    let left = table(&copy.out.folder).entries.into_iter();
+    let left = left.filter_map(|e| match e {
+        Entry::Copied { local, .. } => Some(local.as_str().to_owned()),
+        _ => None,
+    });
+    let left = left.filter(|f| !t.opened.contains(&folder.join(f)));
+    let left = left.collect();
+    (copy, left, t.frames)
+}
+
+/// Une partie du contenu, serveur en marche puis arrêté : `FFmpeg` ne contacte personne, en HLS comme en
+/// DASH, dont le MPD ne cite plus ce qui n'est pas copié. Une Period sans rien de choisi disparaît.
 #[covers("COPY.PLAY.01")]
 #[test]
-fn a_partial_copy_contacts_only_its_server() {
+fn a_partial_copy_contacts_nobody() {
     let (server, url, dir) = served("hls_ts_ref");
     let first = CopyChoice {
         variants: Some(vec![0]),
@@ -243,22 +268,35 @@ fn a_partial_copy_contacts_only_its_server() {
     assert!(alone.frames > 0);
     assert_eq!(t.frames, alone.frames);
 
-    let (server, url, dir) = served("dash_template_number");
-    let first = DashCopyChoice {
-        reps: Some(vec![RepRef {
-            period: 0,
-            set: 0,
-            rep: 0,
-        }]),
-        ..DashCopyChoice::default()
-    };
-    let p = plan(&url, &CopyChoice::default(), &first);
-    let t = Copied::new(&p, &dir).read("dash_template_number");
-    assert_ne!(t.connected, []);
-    let at = |a: &&std::net::SocketAddr| a.ip().is_loopback() && a.port() == server.port();
-    assert!(t.connected.iter().all(|a| at(&a)), "{:?}", t.connected);
-    let online = read_by_ffmpeg("dash_template_number", Path::new(url.as_str()));
-    assert_eq!(t.frames, online.frames);
+    let at = |period, set, rep| RepRef { period, set, rep };
+    let some = [
+        ("dash_template_number", vec![at(0, 0, 0)]),
+        ("dash_template_number", vec![at(0, 1, 0)]),
+        ("dash_template_time", vec![at(0, 0, 1), at(0, 1, 0)]),
+        ("dash_timeline_number", vec![at(0, 0, 1)]),
+        ("dash_single_file", vec![at(0, 0, 1)]),
+        ("dash_list", vec![at(0, 0, 1)]),
+        ("dash_multiperiod", vec![at(0, 0, 0)]),
+        ("dash_multiperiod", vec![at(1, 0, 0), at(1, 1, 0)]),
+    ];
+    each(some.to_vec(), |(name, reps)| {
+        let (server, url, dir) = served(name);
+        let choice = DashCopyChoice {
+            reps: Some(reps.clone()),
+            ..DashCopyChoice::default()
+        };
+        let p = plan(&url, &CopyChoice::default(), &choice);
+        let (copy, left, _) = read_without_server(name, &p, server, &dir);
+        // En ligne aussi, il saute le premier segment d'une liste ou d'un modèle à `$Time$`.
+        let skips = ["dash_list", "dash_template_time"].contains(&name);
+        let skipped = if skips { reps.len() } else { 0 };
+        assert_eq!(left.len(), skipped, "{name} : {left:?}");
+        let text = std::fs::read_to_string(&copy.out.manifest).unwrap();
+        let count = |tag: &str| text.matches(tag).count();
+        assert_eq!(count("<Representation "), reps.len(), "{name}\n{text}");
+        assert_eq!(count("<AdaptationSet "), reps.len(), "{name}\n{text}");
+        assert_eq!(count("<Period "), 1, "{name}\n{text}");
+    });
 }
 
 /// Dossier hostile, tel qu'écrit dans le manifeste (`&` en entité dans un MPD), et chemin que le serveur
