@@ -37,6 +37,8 @@ pub(crate) struct LostSegment {
     /// Numéro montré (celui de la playlist ou du MPD).
     pub number: u64,
     pub kind: NetErrorKind,
+    /// L'échec vient d'une copie locale, qui le redira.
+    pub settled: bool,
 }
 
 #[derive(Default)]
@@ -137,6 +139,7 @@ impl PassReader {
             index,
             number: table.fixed(index).shown_number(),
             kind,
+            settled: table.is_settled(index),
         })
     }
 
@@ -171,7 +174,7 @@ impl PassReader {
                 // Copie locale : le segment suivant ne coûte aucune attente.
                 NetErrorKind::Protocol
                 | NetErrorKind::TooLarge
-                | NetErrorKind::NotCopied
+                | NetErrorKind::NotCopied(_)
                 | NetErrorKind::CopyAltered => false,
                 NetErrorKind::Cancelled | NetErrorKind::Certificate | NetErrorKind::Refused => {
                     s.fatal.get_or_insert_with(|| copy_io(e));
@@ -410,7 +413,10 @@ mod tests {
     /// Copie locale : les segments absents ou modifiés se passent un à un, sans arrêter la passe.
     #[test]
     fn a_local_copy_is_read_to_its_end() {
-        for k in [NetErrorKind::NotCopied, NetErrorKind::CopyAltered] {
+        for k in [
+            NetErrorKind::NotCopied(ma_io::NotCopied::Pending),
+            NetErrorKind::CopyAltered,
+        ] {
             let mut kinds = vec![Some(k.clone()); 6];
             kinds.push(None);
             let (_, r) = reader(kinds);

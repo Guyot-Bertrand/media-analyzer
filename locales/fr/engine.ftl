@@ -95,6 +95,8 @@ open-copy-table = Copie locale refusée : sa table « correspondance.txt » {
     [duplicate] cite deux fois le même fichier, ligne { $line }
     [fingerprint] ne correspond pas aux manifestes d'origine ; l'un d'eux a été modifié
     [link] est un lien symbolique, ou mène à un lien
+    [denied] ne peut pas être lue : accès refusé
+    [disk] ne peut pas être lue : erreur du disque
    *[line] est illisible, ligne { $line }
 }. Aucun fichier de la copie n'est lu. Refaites la copie.
 open-unrecognized = Format non reconnu ou non pris en charge.
@@ -117,7 +119,11 @@ ott-segment-lost = Segment { $number } absent : { $error ->
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
         [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
-        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [copy-altered] le fichier de la copie locale manque ou a été modifié
        *[unreachable] serveur injoignable
     }. L'indexation reprend au segment suivant, marqué discontinu.
 ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des segments est lue, mais le contenu n'est pas indexé (aucun octet n'est déchiffré).
@@ -145,10 +151,20 @@ hls-playlist-unreachable = Playlist média injoignable : { $error ->
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
         [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
-        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [copy-altered] le fichier de la copie locale manque ou a été modifié
        *[unreachable] serveur injoignable
     }.
-hls-playlist-not-copied = Non copié : cette playlist média n'est pas dans la copie locale. Elle n'est ni lue sur le serveur, ni contrôlée.
+hls-playlist-not-copied = Non copié : cette playlist média n'est pas dans la copie locale{ $reason ->
+        [not-copied-not-media] {""}, le serveur ayant donné autre chose
+        [not-copied-unreadable] {""}, car celle qui a été reçue est illisible
+        [not-copied-place] {""}, car son fichier n'a pas pu être écrit
+        [not-copied-pending] {""}, interrompue avant de la recevoir
+       *[not-copied] {""}
+    }. Elle n'est ni lue sur le serveur, ni contrôlée.
 hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }
         [timeout] délai dépassé
@@ -158,7 +174,11 @@ hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
         [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
-        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [copy-altered] le fichier de la copie locale manque ou a été modifié
        *[unreachable] serveur injoignable
     }.
 hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $error ->
@@ -170,7 +190,11 @@ hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $er
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
         [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
-        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [copy-altered] le fichier de la copie locale manque ou a été modifié
        *[unreachable] serveur injoignable
     }.
 hls-init-unreadable = Section d'initialisation (EXT-X-MAP) illisible : le serveur répond, mais ces octets ne sont pas l'en-tête d'un MP4 (boîte moov absente ou abîmée).
@@ -186,6 +210,10 @@ hls-resolution-mismatch = RESOLUTION déclarée { $declared }, mais la tête du 
 hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (groupe de segments à partir du segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
 hls-average-bandwidth-off = Débit moyen mesuré de { $measured } b/s, à plus de 10 % de AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Débit du rendu audio { $rendition } inconnu : AVERAGE-BANDWIDTH, qui couvre vidéo et audio, non contrôlé.
+hls-average-bandwidth-partial = AVERAGE-BANDWIDTH non contrôlé : { $count ->
+        [one] un segment manque
+       *[other] { $count } segments manquent
+    } dans la copie locale, et le débit moyen les compte tous.
 hls-events-capped = Plus de { $max } balises d'événements dans la playlist de la variante : les suivantes ne sont pas relevées.
 hls-cue-without-scte35 = Coupure déclarée sur le segment { $number } sans section SCTE-35 dans ce segment ni le précédent, alors que la variante porte un PID SCTE-35.
 hls-scte35-not-declared = Section SCTE-35 dans le segment { $number } sans balise d'événement du manifeste dans ce segment ni le précédent.
@@ -634,6 +662,7 @@ export-view-node-error = Erreur
 export-view-node-warning = Avertissement
 export-view-node-ok = Correct
 export-view-node-pending = En attente
+export-view-node-partial = Copie incomplète
 export-view-tree-active = Jeux en vigueur
 export-view-tree-picture = Image
 export-view-scope-sequence = Séquence
@@ -670,8 +699,14 @@ net-protocol = Réponse du serveur invalide ou interrompue ({ $url }, { $detail 
 net-too-large = Ressource trop grande pour être lue d'un bloc : plus de { $limit } octets (serveur sans lecture partielle, ou réponse au-delà du plafond) ({ $url }).
 net-cancelled = Requête annulée ({ $url }).
 net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu'une ressource HTTP ou HTTPS, pas un fichier local ({ $url }).
-net-not-copied = Pas dans la copie locale : { $url }. Rien n'a été demandé au serveur.
-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
+net-not-copied = { $why ->
+    [pending] Pas encore reçu, la copie locale a été interrompue : { $url }
+    [not_media] Pas dans la copie locale, le serveur a donné un manifeste à la place d'un média : { $url }
+    [unreadable] Pas dans la copie locale, la playlist reçue est illisible : { $url }
+    [place] Pas dans la copie locale, son fichier n'a pas pu être écrit : { $url }
+   *[unlisted] Pas dans la copie locale : { $url }
+}. Rien n'a été demandé au serveur.
+net-copy-altered = Copie locale modifiée : le fichier de { $url } manque ou a été modifié. Refaites la copie.
 net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
 
 # Téléchargement d'une ressource (ma-engine, NET.DL.01)
@@ -1038,7 +1073,11 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
         [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
-        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [copy-altered] le fichier de la copie locale manque ou a été modifié
        *[unreachable] serveur injoignable
     }.
 dash-rep-not-copied = Representation { $online ->
@@ -1056,7 +1095,11 @@ dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
         [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
-        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [copy-altered] le fichier de la copie locale manque ou a été modifié
        *[unreachable] serveur injoignable
     }.
 dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
@@ -1068,7 +1111,11 @@ dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
         [cancelled] sondage annulé
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
         [not-copied] pas dans la copie locale (rien n'est demandé au serveur)
-        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+        [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+        [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+        [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+        [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+        [copy-altered] le fichier de la copie locale manque ou a été modifié
        *[unreachable] serveur injoignable
     }.
 dash-bandwidth-exceeded = Débit déclaré trop faible (@bandwidth : { $declared } b/s) : le segment { $segment } arriverait trop tard avec un @minBufferTime de { $buffer_ms } ms ; il faudrait au moins { $needed } b/s.
@@ -1169,12 +1216,17 @@ vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
     [protocol] réponse invalide ou incomplète
     [too-large] segment trop grand
     [not-copied] pas dans la copie locale
-    [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
+    [not-copied-pending] pas encore reçu : la copie locale a été interrompue
+    [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
+    [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
+    [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
+    [copy-altered] le fichier de la copie locale manque ou a été modifié
    *[unreachable] serveur injoignable
-}. { $error ->
-    [not-copied] Complétez la copie, puis relancez le contrôle.
-    [copy-altered] Refaites la copie, puis relancez le contrôle.
-   *[other] Relancez le contrôle quand le serveur répond de nouveau.
+}.{ $advice ->
+    [server] {" "}Relancez le contrôle quand le serveur répond de nouveau.
+    [complete] {" "}Complétez la copie, puis relancez le contrôle.
+    [remake] {" "}Refaites la copie, puis relancez le contrôle.
+   *[none] {""}
 }
 vid-order-aud = { $reason ->
     [repeat] Deuxième AUD dans la même access unit (unité n° { $rank })

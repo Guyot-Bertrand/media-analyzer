@@ -23,15 +23,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ma_core::{Message, MessageSink, Param, Severity, Signal};
 use ma_open::Resolver;
 use ma_open::ott::{
-    AlignmentTable, ControlEvent, ControlOptions, DashControl, ManifestControl, OttManifest,
-    Reconstructed,
+    AlignmentTable, ControlEvent, ControlOptions, DashControl, Lacking, ManifestControl,
+    OttManifest, Reconstructed, VariantRef,
 };
 use ma_store::{RunId, RunKind, RunStatus, Store};
 
@@ -104,6 +104,8 @@ pub(crate) struct ManifestState {
     pub manifest: Arc<OttManifest>,
     /// Partie DASH ; `None` pour une playlist HLS.
     pub dash: Option<DashState>,
+    /// Relevé à la 1re demande.
+    lacking: OnceLock<Lacking>,
     delivery: Mutex<Delivery>,
     /// Sérialise les recopies dans les bases (ordre des messages gardé, hors du verrou des
     /// messages).
@@ -166,6 +168,7 @@ impl ManifestState {
         };
         let state = Arc::new(ManifestState {
             dash,
+            lacking: OnceLock::new(),
             delivery: Mutex::new(Delivery {
                 messages: manifest.finding_messages(),
                 sinks: Vec::new(),
@@ -451,6 +454,21 @@ impl ManifestState {
             }
         }
         out
+    }
+
+    /// Ce que la copie locale n'a pas en entier.
+    pub(crate) fn lacking(&self) -> &Lacking {
+        self.lacking.get_or_init(|| self.manifest.lacking())
+    }
+
+    /// La copie locale n'a qu'une partie de `w`.
+    pub(crate) fn lacks(&self, w: VariantRef) -> bool {
+        let lacking = self.lacking();
+        match (&self.dash, w) {
+            (Some(d), w) => d.rep(w).is_some_and(|r| lacking.reps.contains(&r)),
+            (None, VariantRef::Variant(n)) => lacking.variants.contains(&n),
+            (None, VariantRef::Rendition(n)) => lacking.renditions.contains(&n),
+        }
     }
 
     /// Parcourt les messages gardés, une fois, sans les copier.

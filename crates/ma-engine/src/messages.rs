@@ -1060,6 +1060,11 @@ pub(crate) const EXPORT_VIEW_NODE_PENDING: MsgDef = MsgDef {
     id: "export-view-node-pending",
     params: &[],
 };
+/// Export d'une vue : `export-view-node-partial`.
+pub(crate) const EXPORT_VIEW_NODE_PARTIAL: MsgDef = MsgDef {
+    id: "export-view-node-partial",
+    params: &[],
+};
 /// Export d'une vue : `export-view-tree-active`.
 pub(crate) const EXPORT_VIEW_TREE_ACTIVE: MsgDef = MsgDef {
     id: "export-view-tree-active",
@@ -1567,6 +1572,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_VIEW_NODE_WARNING,
     EXPORT_VIEW_NODE_OK,
     EXPORT_VIEW_NODE_PENDING,
+    EXPORT_VIEW_NODE_PARTIAL,
     EXPORT_VIEW_TREE_ACTIVE,
     EXPORT_VIEW_TREE_PICTURE,
     EXPORT_VIEW_SCOPE_SEQUENCE,

@@ -95,6 +95,8 @@ open-copy-table = Local copy refused: its table "correspondance.txt" { $fault ->
     [duplicate] names the same file twice, line { $line }
     [fingerprint] does not match the original manifests; one of them was modified
     [link] is a symbolic link, or leads to a link
+    [denied] cannot be read: access denied
+    [disk] cannot be read: disk error
    *[line] is unreadable, line { $line }
 }. No file of the copy is read. Make the copy again.
 open-unrecognized = Unrecognized or unsupported format.
@@ -117,7 +119,11 @@ ott-segment-lost = Segment { $number } missing: { $error ->
         [cancelled] read cancelled
         [refused] address refused (a remote manifest does not designate local files)
         [not-copied] not in the local copy (nothing is requested from the server)
-        [copy-altered] the file of the local copy is missing, unreadable or has changed
+        [not-copied-pending] not received yet: the local copy was interrupted
+        [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+        [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+        [not-copied-place] not in the local copy: its file could not be written
+        [copy-altered] the file of the local copy is missing or was modified
        *[unreachable] server unreachable
     }. Indexing resumes at the next segment, marked discontinuous.
 ott-encrypted-not-indexed = Encrypted variant ({ $method }): the segment table is read, but the content is not indexed (no byte is ever decrypted).
@@ -145,10 +151,20 @@ hls-playlist-unreachable = Media playlist unreachable: { $error ->
         [cancelled] read cancelled
         [refused] address refused (a remote manifest does not designate local files)
         [not-copied] not in the local copy (nothing is requested from the server)
-        [copy-altered] the file of the local copy is missing, unreadable or has changed
+        [not-copied-pending] not received yet: the local copy was interrupted
+        [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+        [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+        [not-copied-place] not in the local copy: its file could not be written
+        [copy-altered] the file of the local copy is missing or was modified
        *[unreachable] server unreachable
     }.
-hls-playlist-not-copied = Not copied: this media playlist is not in the local copy. It is neither read from the server nor checked.
+hls-playlist-not-copied = Not copied: this media playlist is not in the local copy{ $reason ->
+        [not-copied-not-media] {""}, as the server gave something else
+        [not-copied-unreadable] {""}, as the one received is unreadable
+        [not-copied-place] {""}, as its file could not be written
+        [not-copied-pending] {""}, interrupted before receiving it
+       *[not-copied] {""}
+    }. It is neither read from the server nor checked.
 hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [status] the server answered with HTTP status { $status }
         [timeout] timed out
@@ -158,7 +174,11 @@ hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
         [not-copied] not in the local copy (nothing is requested from the server)
-        [copy-altered] the file of the local copy is missing, unreadable or has changed
+        [not-copied-pending] not received yet: the local copy was interrupted
+        [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+        [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+        [not-copied-place] not in the local copy: its file could not be written
+        [copy-altered] the file of the local copy is missing or was modified
        *[unreachable] server unreachable
     }.
 hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error ->
@@ -170,7 +190,11 @@ hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error 
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
         [not-copied] not in the local copy (nothing is requested from the server)
-        [copy-altered] the file of the local copy is missing, unreadable or has changed
+        [not-copied-pending] not received yet: the local copy was interrupted
+        [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+        [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+        [not-copied-place] not in the local copy: its file could not be written
+        [copy-altered] the file of the local copy is missing or was modified
        *[unreachable] server unreachable
     }.
 hls-init-unreadable = Initialization section (EXT-X-MAP) unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
@@ -186,6 +210,10 @@ hls-resolution-mismatch = Declared RESOLUTION { $declared }, but the head of the
 hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (group of segments starting at segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
 hls-average-bandwidth-off = Measured average bitrate of { $measured } b/s, more than 10% away from AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Bitrate of audio rendition { $rendition } unknown: AVERAGE-BANDWIDTH, which covers video and audio, not checked.
+hls-average-bandwidth-partial = AVERAGE-BANDWIDTH not checked: { $count ->
+        [one] one segment is
+       *[other] { $count } segments are
+    } missing from the local copy, and the average bitrate counts them all.
 hls-events-capped = More than { $max } event tags in the variant playlist: the following ones are not recorded.
 hls-cue-without-scte35 = Break declared on segment { $number } without any SCTE-35 section in this segment or the previous one, although the variant carries an SCTE-35 PID.
 hls-scte35-not-declared = SCTE-35 section in segment { $number } without any manifest event tag in this segment or the previous one.
@@ -634,6 +662,7 @@ export-view-node-error = Error
 export-view-node-warning = Warning
 export-view-node-ok = OK
 export-view-node-pending = Pending
+export-view-node-partial = Incomplete copy
 export-view-tree-active = Active sets
 export-view-tree-picture = Picture
 export-view-scope-sequence = Sequence
@@ -670,8 +699,14 @@ net-protocol = Invalid or interrupted server response ({ $url }, { $detail }).
 net-too-large = Resource too large to read in one piece: more than { $limit } bytes (server without partial reads, or response over the limit) ({ $url }).
 net-cancelled = Request cancelled ({ $url }).
 net-refused = Resource refused: a playlist read over the network can only designate an HTTP or HTTPS resource, not a local file ({ $url }).
-net-not-copied = Not in the local copy: { $url }. Nothing was requested from the server.
-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
+net-not-copied = { $why ->
+    [pending] Not received yet, the local copy was interrupted: { $url }
+    [not_media] Not in the local copy, the server gave a manifest instead of media: { $url }
+    [unreadable] Not in the local copy, the playlist received is unreadable: { $url }
+    [place] Not in the local copy, its file could not be written: { $url }
+   *[unlisted] Not in the local copy: { $url }
+}. Nothing was requested from the server.
+net-copy-altered = Local copy modified: the file of { $url } is missing or was modified. Make the copy again.
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
 
 # Resource download (ma-engine, NET.DL.01)
@@ -1038,7 +1073,11 @@ dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
         [cancelled] read cancelled
         [refused] address refused (a remote manifest does not designate local files)
         [not-copied] not in the local copy (nothing is requested from the server)
-        [copy-altered] the file of the local copy is missing, unreadable or has changed
+        [not-copied-pending] not received yet: the local copy was interrupted
+        [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+        [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+        [not-copied-place] not in the local copy: its file could not be written
+        [copy-altered] the file of the local copy is missing or was modified
        *[unreachable] server unreachable
     }.
 dash-rep-not-copied = Representation { $online ->
@@ -1056,7 +1095,11 @@ dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
         [not-copied] not in the local copy (nothing is requested from the server)
-        [copy-altered] the file of the local copy is missing, unreadable or has changed
+        [not-copied-pending] not received yet: the local copy was interrupted
+        [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+        [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+        [not-copied-place] not in the local copy: its file could not be written
+        [copy-altered] the file of the local copy is missing or was modified
        *[unreachable] server unreachable
     }.
 dash-init-unreachable = Initialization segment unreachable: { $error ->
@@ -1068,7 +1111,11 @@ dash-init-unreachable = Initialization segment unreachable: { $error ->
         [cancelled] probe cancelled
         [refused] address refused (a remote manifest does not designate local files)
         [not-copied] not in the local copy (nothing is requested from the server)
-        [copy-altered] the file of the local copy is missing, unreadable or has changed
+        [not-copied-pending] not received yet: the local copy was interrupted
+        [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+        [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+        [not-copied-place] not in the local copy: its file could not be written
+        [copy-altered] the file of the local copy is missing or was modified
        *[unreachable] server unreachable
     }.
 dash-bandwidth-exceeded = Declared bitrate too low (@bandwidth: { $declared } b/s): segment { $segment } would arrive too late with a @minBufferTime of { $buffer_ms } ms; at least { $needed } b/s would be needed.
@@ -1169,12 +1216,17 @@ vid-pass-segments-unreachable = Video check incomplete: { $count ->
     [protocol] invalid or incomplete response
     [too-large] segment too large
     [not-copied] not in the local copy
-    [copy-altered] the file of the local copy is missing, unreadable or has changed
+    [not-copied-pending] not received yet: the local copy was interrupted
+    [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
+    [not-copied-unreadable] not in the local copy: the playlist received is unreadable
+    [not-copied-place] not in the local copy: its file could not be written
+    [copy-altered] the file of the local copy is missing or was modified
    *[unreachable] server unreachable
-}. { $error ->
-    [not-copied] Complete the copy, then run the check again.
-    [copy-altered] Make the copy again, then run the check again.
-   *[other] Run the check again when the server responds.
+}.{ $advice ->
+    [server] {" "}Run the check again when the server responds.
+    [complete] {" "}Complete the copy, then run the check again.
+    [remake] {" "}Make the copy again, then run the check again.
+   *[none] {""}
 }
 vid-order-aud = { $reason ->
     [repeat] Second AUD in the same access unit (unit no. { $rank })

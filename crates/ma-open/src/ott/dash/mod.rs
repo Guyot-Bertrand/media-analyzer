@@ -17,6 +17,7 @@
 
 mod control;
 mod copied;
+pub(crate) use copied::lacking;
 mod events;
 mod model;
 mod reconstruct;

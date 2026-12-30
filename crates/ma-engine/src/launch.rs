@@ -52,7 +52,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
-use ma_open::{BmffMedia, MediaFile, VideoTrack};
+use ma_open::{BmffMedia, Gap, MediaFile, VideoTrack};
 
 use crate::api::{
     AnalysisKind, AnalysisWait, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind,
@@ -407,13 +407,20 @@ impl Core {
                 AnalysisWait::ConformanceOff
             });
         }
+        let mut gaps = sa.and_then(|sa| sa.gaps(status.run, video));
+        if let Some(gaps) = gaps.as_mut().filter(|_| session.lacks()) {
+            gaps.push(Gap {
+                rule: None,
+                why: "segment_unreachable",
+            });
+        }
         Pass {
             run: Some(status.run),
             state: State::of(status.state, failed),
             enabled: status.conformance,
             settled_to: status.settled_to,
             wait: None,
-            gaps: sa.and_then(|sa| sa.gaps(status.run, video)),
+            gaps,
         }
     }
 

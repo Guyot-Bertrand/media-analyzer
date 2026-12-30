@@ -197,10 +197,10 @@ pub const HLS_PLAYLIST_UNREACHABLE: MsgDef = MsgDef {
 };
 
 /// Information (NET.DL.02) : dans une copie locale, playlist média non copiée ; ni lue sur le
-/// serveur ni contrôlée. Contexte : `playlist`, `variant`, `uri`.
+/// serveur ni contrôlée ; `reason` : comme `error` de `ott-segment-lost`. Contexte : `playlist`, `variant`, `uri`.
 pub const HLS_PLAYLIST_NOT_COPIED: MsgDef = MsgDef {
     id: "hls-playlist-not-copied",
-    params: &[],
+    params: &["reason"],
 };
 
 /// Segment `number` (séquence) injoignable au sondage (`HEAD`, ou `GET` du début) :
@@ -287,6 +287,13 @@ pub const HLS_AVERAGE_BANDWIDTH_OFF: MsgDef = MsgDef {
 pub const HLS_AVERAGE_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
     id: "hls-average-bandwidth-unchecked",
     params: &["rendition"],
+};
+
+/// Copie locale à laquelle manquent `count` segments de la variante ou de son rendu audio :
+/// `AVERAGE-BANDWIDTH`, qui les compte tous, n'est pas contrôlé (HLS.CHECK.11).
+pub const HLS_AVERAGE_BANDWIDTH_PARTIAL: MsgDef = MsgDef {
+    id: "hls-average-bandwidth-partial",
+    params: &["count"],
 };
 
 /// Erreur (DASH.CHECK.05) : segment `segment` (numéro du modèle ou de la liste ; référence d'un
@@ -853,10 +860,13 @@ pub(crate) const PASS_ENCRYPTED: MsgDef = MsgDef {
     params: &["track"],
 };
 /// Contrôle vidéo : images dont le segment n'est plus joignable (absent du cache, et le serveur ne le
-/// donne plus) ; `number`, `error`, `status` : 1er segment perdu, sa cause, comme `ott-segment-lost`.
+/// donne plus) ; `number`, `error`, `status` : 1er segment perdu, sa cause, comme `ott-segment-lost` ;
+/// `advice` : ce qui peut le rendre lisible (`server`, `complete`, `remake`, ou `none`).
 pub(crate) const PASS_SEGMENTS_UNREACHABLE: MsgDef = MsgDef {
     id: "vid-pass-segments-unreachable",
-    params: &["count", "first", "segments", "number", "error", "status"],
+    params: &[
+        "count", "first", "segments", "number", "error", "status", "advice",
+    ],
 };
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
@@ -903,6 +913,7 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_BANDWIDTH_EXCEEDED,
     HLS_AVERAGE_BANDWIDTH_OFF,
     HLS_AVERAGE_BANDWIDTH_UNCHECKED,
+    HLS_AVERAGE_BANDWIDTH_PARTIAL,
     HLS_EVENTS_CAPPED,
     HLS_CUE_WITHOUT_SCTE35,
     HLS_SCTE35_NOT_DECLARED,

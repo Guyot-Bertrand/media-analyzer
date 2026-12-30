@@ -12,7 +12,9 @@ use std::io::{self, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ma_io::{Cancel, FileSource, IoError, NetErrorKind, ReadAt as _, Source};
+use ma_io::{
+    Cancel, FileSource, IoError, Locality, NetErrorKind, NotCopied, ReadAt, Source, SourceImpl,
+};
 use url::Url;
 
 use super::dir::{CopyDir, DirError};
@@ -58,7 +60,7 @@ pub enum State<'a> {
     /// Laissée en ligne : la seule qui se demande au serveur.
     Remote,
     /// Pas de ligne dans la table, ou pas encore reçue.
-    NotCopied,
+    NotCopied(NotCopied),
 }
 
 /// Manifeste reçu : ses octets, son adresse demandée et finale.
@@ -106,13 +108,13 @@ fn read_table(r: impl io::Read) -> io::Result<Read<table::Table>> {
 /// pas est ordinaire.
 ///
 /// # Errors
-/// [`OpenError::CopyTable`] : table refusée, ou qui est un lien ; `AccessDenied` ou `Io` : elle ne
-/// se lit pas.
+/// [`OpenError::CopyTable`] : table refusée, qui ne se lit pas, ou qui est un lien dans le dossier
+/// même du manifeste.
 pub fn find(path: &Path) -> Result<Found, OpenError> {
     let mut rel = String::new();
     let whole = std::path::absolute(path).map_err(|e| io_failed(DirError::Io(e)))?;
     let mut at = whole.as_path();
-    for _ in 0..2 {
+    for own in [true, false] {
         let (Some(name), Some(folder)) = (at.file_name().and_then(|n| n.to_str()), at.parent())
         else {
             break;
@@ -127,15 +129,20 @@ pub fn find(path: &Path) -> Result<Found, OpenError> {
         let Some(name) = LocalName::parse(&rel) else {
             continue;
         };
-        if let Some(copy) = find_in(folder, &name, path)? {
+        if let Some(copy) = find_in(folder, &name, path, own)? {
             return Ok(Found::Copy(Arc::new(copy)));
         }
     }
     Ok(Found::Ordinary)
 }
 
-/// Copie du dossier `folder` si sa table cite le manifeste `name`.
-fn find_in(folder: &Path, name: &LocalName, path: &Path) -> Result<Option<LocalCopy>, OpenError> {
+/// Copie du dossier `folder` (`own` : celui du manifeste) si sa table cite le manifeste `name`.
+fn find_in(
+    folder: &Path,
+    name: &LocalName,
+    path: &Path,
+    own: bool,
+) -> Result<Option<LocalCopy>, OpenError> {
     // Rien de ce nom : le dossier n'a pas à être lisible.
     match std::fs::symlink_metadata(folder.join(TABLE)) {
         Err(e)
@@ -152,16 +159,18 @@ fn find_in(folder: &Path, name: &LocalName, path: &Path) -> Result<Option<LocalC
     let dir = std::fs::canonicalize(folder)
         .map_err(DirError::Io)
         .and_then(|d| CopyDir::open(&d))
-        .map_err(io_failed)?;
+        .map_err(table_failed)?;
     let file = match dir.read_table() {
         Ok(f) => f,
+        // Le lien d'un autre, dans le dossier parent, ne dit rien de ce manifeste.
+        Err(DirError::Link { .. }) if !own => return Ok(None),
         Err(DirError::Link { .. }) => return Err(OpenError::CopyTable(TableFault::Link)),
         // Un dossier de ce nom, ou plus rien.
         Err(DirError::Occupied { .. }) => return Ok(None),
         Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_failed(e)),
+        Err(e) => return Err(table_failed(e)),
     };
-    let table = match read_table(file).map_err(|e| io_failed(DirError::Io(e)))? {
+    let table = match read_table(file).map_err(|e| table_failed(DirError::Io(e)))? {
         Read::NotATable => return Ok(None),
         Read::Bad(fault) => return Err(OpenError::CopyTable(fault)),
         Read::Good(table) => table,
@@ -171,6 +180,15 @@ fn find_in(folder: &Path, name: &LocalName, path: &Path) -> Result<Option<LocalC
         return Ok(None);
     };
     Ok(Some(LocalCopy::new(dir, table, path.to_owned(), opened)))
+}
+
+/// La table est là, mais le disque ne la rend pas.
+fn table_failed(e: DirError) -> OpenError {
+    let kind = match e {
+        DirError::Io(e) => e.kind(),
+        _ => io::ErrorKind::CrossesDevices,
+    };
+    OpenError::CopyTable(TableFault::Io(kind))
 }
 
 /// Erreur du disque telle quelle.
@@ -222,7 +240,7 @@ impl LocalCopy {
     #[must_use]
     pub fn state(&self, u: &Url) -> State<'_> {
         match self.row(u) {
-            None => State::NotCopied,
+            None => State::NotCopied(NotCopied::Unlisted),
             Some(Row::Manifest(i)) => State::Local(&self.head.manifests[i].original, None),
             Some(Row::Entry(i)) => match &self.entries[i] {
                 Entry::Copied { local, len, .. } => {
@@ -231,7 +249,9 @@ impl LocalCopy {
                 Entry::Absent { why, .. } => State::Absent(why),
                 Entry::Remote { .. } => State::Remote,
                 Entry::Expected { local, .. } => match self.dir.read(local) {
-                    Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => State::NotCopied,
+                    Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                        State::NotCopied(NotCopied::Pending)
+                    }
                     _ => State::Local(local, None),
                 },
             },
@@ -243,13 +263,25 @@ impl LocalCopy {
         matches!(self.row(u), Some(Row::Entry(i)) if matches!(self.entries[i], Entry::Remote { .. }))
     }
 
-    /// La copie n'a pas `u`, et aucune erreur du réseau ne le dit.
-    pub(crate) fn lacks(&self, u: &Url) -> bool {
+    /// La copie n'a pas `u`, et aucune erreur du réseau ne le dit : pourquoi.
+    pub(crate) fn lacks(&self, u: &Url) -> Option<NotCopied> {
         match self.state(u) {
-            State::NotCopied => true,
-            State::Absent(why) => !matches!(why, Why::Net(_)),
-            State::Local(..) | State::Remote => false,
+            State::NotCopied(why) => Some(why),
+            State::Absent(why) => match why {
+                Why::Net(_) => None,
+                Why::NotMedia => Some(NotCopied::NotMedia),
+                Why::Unreadable => Some(NotCopied::Unreadable),
+                Why::Place => Some(NotCopied::Place),
+                // Jamais demandé : la playlist le déclare absent.
+                Why::Gap => Some(NotCopied::Unlisted),
+            },
+            State::Local(..) | State::Remote => None,
         }
+    }
+
+    /// La copie n'a pas le contenu de `u`, quelle qu'en soit la cause.
+    pub(crate) fn is_without(&self, u: &Url) -> bool {
+        matches!(self.state(u), State::NotCopied(_) | State::Absent(_))
     }
 
     /// Manifeste reçu `m` (nom réécrit ou original) : ses octets, son adresse demandée et finale.
@@ -329,16 +361,64 @@ impl std::fmt::Debug for LocalCopy {
     }
 }
 
+/// Fichier d'une copie ouvert : un échec de sa lecture accuse la copie, jamais un serveur.
+struct CopyFile<S> {
+    inner: S,
+    url: String,
+}
+
+impl<S> CopyFile<S> {
+    fn blame(&self, e: IoError) -> IoError {
+        match e {
+            IoError::Os(_) | IoError::Truncated { .. } | IoError::Modified => IoError::Net {
+                kind: NetErrorKind::CopyAltered,
+                url: self.url.clone(),
+            },
+            e @ (IoError::Net { .. } | IoError::InvalidData(_)) => e,
+        }
+    }
+}
+
+impl<S> std::fmt::Debug for CopyFile<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CopyFile")
+            .field(&ma_core::mask_userinfo(&self.url))
+            .finish()
+    }
+}
+
+impl<S: ReadAt> ReadAt for CopyFile<S> {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        self.inner.read_at(offset, buf).map_err(|e| self.blame(e))
+    }
+}
+
+impl SourceImpl for CopyFile<FileSource> {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        self.inner.check_unchanged().map_err(|e| self.blame(e))
+    }
+
+    fn locality(&self) -> Locality {
+        self.inner.locality()
+    }
+}
+
 /// Fichiers d'une copie, sans aucune requête.
 struct CopyFiles(Arc<LocalCopy>);
 
 impl CopyFiles {
     /// Fichier `name`, de taille `len` si elle fait foi ; tout écart accuse la copie.
-    fn file(&self, name: &LocalName, len: Option<u64>) -> Option<Source> {
+    fn file(&self, name: &LocalName, len: Option<u64>, url: &str) -> Option<Source> {
         let file = self.0.dir.read(name).ok()?;
         let shown = self.0.dir.shown().join(name.as_str());
-        let source = Source::File(FileSource::from_file(file, &shown).ok()?);
-        len.is_none_or(|n| n == source.len()).then_some(source)
+        let inner = FileSource::from_file(file, &shown).ok()?;
+        let url = url.to_owned();
+        len.is_none_or(|n| n == inner.len())
+            .then(|| Source::Http(Arc::new(CopyFile { inner, url })))
     }
 }
 
@@ -362,19 +442,28 @@ impl Resolver for CopyFiles {
                 return Err(IoError::InvalidData(crate::ott::LOCATION_VARIANT));
             }
         };
+        let lacking = match loc {
+            Location::Url(u) => copy.lacks(u),
+            _ => None,
+        };
         let kind = match state {
-            State::Local(name, len) => match self.file(name, len) {
+            State::Local(name, len) => match self.file(name, len, &url) {
                 Some(source) => return Ok(source),
                 None => NetErrorKind::CopyAltered,
             },
             State::Absent(Why::Net(kind)) => kind.clone(),
-            State::Absent(_) | State::NotCopied | State::Remote => NetErrorKind::NotCopied,
+            State::Absent(_) | State::NotCopied(_) => {
+                NetErrorKind::NotCopied(lacking.unwrap_or(NotCopied::Unlisted))
+            }
+            // Pas du HTTP(S) : une table trafiquée, qui ne fait rien lire.
+            State::Remote => NetErrorKind::Refused,
         };
         Err(IoError::Net { kind, url })
     }
 }
 
-/// Résolveur d'une copie : chaque adresse par la table, une ligne `distant` seule par `remote`.
+/// Résolveur d'une copie : chaque adresse par la table, une ligne `distant` seule par `remote`, et
+/// seulement en HTTP(S) : une table trafiquée peut dire `distant` une adresse `file:`.
 pub struct CopyResolver {
     files: Arc<CopyFiles>,
     remote: Arc<dyn Resolver>,
@@ -384,8 +473,6 @@ impl CopyResolver {
     /// `remote` : [`crate::ott::NetResolver::remote`], qui ne lit aucun fichier local.
     #[must_use]
     pub fn new(copy: Arc<LocalCopy>, remote: crate::ott::NetResolver) -> CopyResolver {
-        // Une table trafiquée peut dire `distant` une adresse `file:`.
-        debug_assert!(!remote.allows_local_files());
         CopyResolver {
             files: Arc::new(CopyFiles(copy)),
             remote: Arc::new(remote),
@@ -395,7 +482,11 @@ impl CopyResolver {
     /// Qui répond pour `loc`.
     fn by(&self, loc: &Location) -> &dyn Resolver {
         match loc {
-            Location::Url(u) if self.files.0.is_remote(u) => self.remote.as_ref(),
+            Location::Url(u)
+                if matches!(u.scheme(), "http" | "https") && self.files.0.is_remote(u) =>
+            {
+                self.remote.as_ref()
+            }
             _ => self.files.as_ref(),
         }
     }
@@ -495,5 +586,41 @@ mod tests {
             assert_eq!(e.raw_os_error(), Some(5), "{start}");
         }
         assert_eq!(read_table(&b"du texte\n"[..]).unwrap(), Read::NotATable);
+        let e = table_failed(DirError::Io(io::Error::from_raw_os_error(5)));
+        assert_eq!(e.message_id(), "open-copy-table");
+    }
+
+    /// Source dont chaque lecture échoue.
+    struct Broken(fn() -> IoError);
+
+    impl ReadAt for Broken {
+        fn len(&self) -> u64 {
+            188
+        }
+
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, IoError> {
+            Err((self.0)())
+        }
+    }
+
+    /// Un échec du disque pendant une lecture accuse la copie, pas un serveur.
+    #[covers("COPY.OPEN.01")]
+    #[test]
+    fn failed_read_blames_the_copy() {
+        let os = || IoError::Os(io::Error::from_raw_os_error(5));
+        let cut = || IoError::Truncated {
+            expected_len: 2,
+            actual_len: 1,
+        };
+        for e in [os, cut, || IoError::Modified] {
+            let file = CopyFile {
+                inner: Broken(e),
+                url: "http://demo:motdepasse@exemple.invalid/1.ts".to_owned(),
+            };
+            let shown = format!("{file:?}");
+            assert!(!shown.contains("motdepasse"), "{shown}");
+            let e = file.read_at(0, &mut [0; 188]).unwrap_err();
+            assert_eq!(crate::ott::hls::net_kind(&e), NetErrorKind::CopyAltered);
+        }
     }
 }

@@ -9,6 +9,7 @@
 #[path = "common/copies.rs"]
 mod copies;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -16,14 +17,14 @@ use std::time::{Duration, Instant};
 
 use copies::Made;
 use ma_core::{Param, Severity};
-use ma_io::{IoError, NetErrorKind};
+use ma_io::{IoError, NetErrorKind, NotCopied};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::open::{CopyResolver, Found, LocalCopy, State, find};
 use ma_open::ott::copy::table::{Entry, TableFault, Why};
 use ma_open::ott::{
-    ControlEvent, ControlOptions, DashClock, DashControl, DashIndexes, ManifestControl, MpdTime,
-    NetResolver, OttFormat, OttManifest, SegmentState, VariantRef, live_window, open_dash_manifest,
-    open_manifest,
+    ControlEvent, ControlOptions, DashClock, DashControl, DashIndexes, Lacking, ManifestControl,
+    MpdTime, NetResolver, OttFormat, OttManifest, RepRef, SegmentState, VariantRef, live_window,
+    open_dash_manifest, open_manifest,
 };
 use ma_open::{
     FsResolver, Location, MediaFile, OpenError, RangeBody, Registry, Resolver, VariantInput,
@@ -338,16 +339,22 @@ fn unknown_address_is_not_copied_without_request() {
     for path in [h.fx.media(1), h.fx.segment(1, 0), "ailleurs.bin".into()] {
         assert_eq!(
             refusal(r.as_ref(), &h.server.url(&path)),
-            NetErrorKind::NotCopied
+            NetErrorKind::NotCopied(NotCopied::Unlisted)
         );
         let loc = Location::Url(h.server.url(&path));
-        assert_eq!(kind(r.exists(&loc)), NetErrorKind::NotCopied);
+        assert_eq!(
+            kind(r.exists(&loc)),
+            NetErrorKind::NotCopied(NotCopied::Unlisted)
+        );
     }
     // Même adresse, requête différente : une autre ressource ; un fragment n'y change rien.
     let known = h.server.url(&h.fx.segment(0, 0));
     let mut other = known.clone();
     other.set_query(Some("x=1"));
-    assert_eq!(refusal(r.as_ref(), &other), NetErrorKind::NotCopied);
+    assert_eq!(
+        refusal(r.as_ref(), &other),
+        NetErrorKind::NotCopied(NotCopied::Unlisted)
+    );
     let mut same = known.clone();
     same.set_fragment(Some("t=1"));
     let same = r.open(&Location::Url(same));
@@ -447,12 +454,17 @@ fn absent_keeps_its_cause() {
         texts(&stored(other.as_ref()))
     );
 
-    for why in [Why::NotMedia, Why::Unreadable, Why::Place, Why::Gap] {
+    for (why, cause) in [
+        (Why::NotMedia, NotCopied::NotMedia),
+        (Why::Unreadable, NotCopied::Unreadable),
+        (Why::Place, NotCopied::Place),
+        (Why::Gap, NotCopied::Unlisted),
+    ] {
         let mut made = h.copy_present(why);
         made.table.head.live = false;
         let (_, r) = opened(&made.done()).unwrap();
         let url = h.server.url(&h.fx.segment(0, 0));
-        assert_eq!(refusal(r.as_ref(), &url), NetErrorKind::NotCopied);
+        assert_eq!(refusal(r.as_ref(), &url), NetErrorKind::NotCopied(cause));
     }
 
     // DASH : demandée, et refusée en entier, ce n'est pas une Representation non choisie.
@@ -544,6 +556,150 @@ fn altered_file_blames_the_copy() {
         assert!(!pictures(media.as_ref()).is_empty(), "{what}");
     }
     h.untouched();
+}
+
+/// Débit moyen : sur la partie reçue seule, il n'est pas jugé, et c'est dit. Toute reçue, il l'est.
+#[covers("COPY.OPEN.01")]
+#[test]
+fn average_bandwidth_needs_every_segment() {
+    let h = hls(&HlsSpec::new("ts_ref", 1, 3));
+    copies::uneven(&h.fx, 1);
+    let (whole, mut part) = (h.copy(&[0]), h.copy(&[0]));
+    part.expected("v1/seg-00002.ts");
+    let (m, r) = opened(&whole.done()).unwrap();
+    let msgs = control(&m, &r);
+    assert!(
+        !msgs.iter().any(|m| m.id.contains("average-bandwidth")),
+        "{msgs:?}"
+    );
+
+    let (m, r) = opened(&part.done()).unwrap();
+    let msgs = control(&m, &r);
+    assert!(
+        of(&msgs, "hls-average-bandwidth-off").is_empty(),
+        "{msgs:?}"
+    );
+    let said = of(&msgs, "hls-average-bandwidth-partial");
+    assert_eq!(said.len(), 1, "{msgs:?}");
+    assert_eq!(said[0].severity, Severity::Info);
+    assert!(said[0].params.contains(&("count".into(), Param::UInt(1))));
+    h.untouched();
+}
+
+/// Ce qui n'est pas entier : un segment, l'init seule ou la playlist manque, quelle qu'en soit la cause. Un
+/// segment que la playlist déclare absent n'en est pas ; un manifeste lu au serveur n'a rien d'incomplet.
+#[covers("COPY.OPEN.01")]
+#[test]
+fn lacking_lists_what_is_not_whole() {
+    let h = hls(&HlsSpec::fmp4("hls_cmaf", 2, 2));
+    let lacking = |made: &Made| opened(&made.done()).unwrap().0.lacking();
+    let of = |variants: &[u32]| Lacking {
+        variants: variants.iter().copied().collect(),
+        ..Lacking::default()
+    };
+    assert_eq!(lacking(&h.copy(&[0, 1])), of(&[]));
+    assert_eq!(lacking(&h.copy(&[1])), of(&[0]));
+    for local in ["v1/init.mp4", "v1/seg-00002.m4s"] {
+        for why in [Why::Place, Why::Net(NetErrorKind::Status(404))] {
+            let mut made = h.copy(&[0, 1]);
+            made.absent(local, why);
+            assert_eq!(lacking(&made), of(&[0]), "{local}");
+        }
+    }
+    let online: Arc<dyn Resolver> = Arc::new(net());
+    let o = read(&Location::Url(h.server.url(h.fx.master())), false, &online).unwrap();
+    assert_eq!(o.lacking(), of(&[]));
+
+    let h = hls(&HlsSpec::new("ts_ref", 1, 2));
+    let media = h.fx.dir().join(h.fx.media(0));
+    let text = std::fs::read_to_string(&media).unwrap();
+    let at = text.rfind("#EXTINF").unwrap();
+    let text = format!("{}#EXT-X-GAP\n{}", &text[..at], &text[at..]);
+    std::fs::write(&media, text).unwrap();
+    let mut made = h.copy(&[0]);
+    made.absent("v1/seg-00002.ts", Why::Gap);
+    assert_eq!(lacking(&made), of(&[]));
+
+    let (server, fx) = dash_server(Vec::new());
+    let one = HashSet::from([RepRef {
+        period: 0,
+        set: 0,
+        rep: 0,
+    }]);
+    for local in [None, Some("v1/init.mp4"), Some("v1/seg-00004.m4s")] {
+        let mut made = copies::dash(&fx, &[0], 1..=6, 0, |p| server.url(p));
+        if let Some(local) = local {
+            made.absent(local, Why::Place);
+        }
+        let got = lacking(&made).reps;
+        assert_eq!(
+            got.is_superset(&one),
+            local.is_some(),
+            "{local:?} : {got:?}"
+        );
+        assert!(!got.is_empty(), "les autres ne sont pas choisies");
+    }
+}
+
+/// Le message dit la cause que la table garde.
+#[covers("COPY.OPEN.01")]
+#[test]
+fn not_copied_says_the_recorded_cause() {
+    let h = hls(&HlsSpec::new("ts_ref", 1, 4));
+    for (why, code) in [
+        (Why::NotMedia, "not-copied-not-media"),
+        (Why::Unreadable, "not-copied-unreadable"),
+        (Why::Place, "not-copied-place"),
+        (Why::Net(NetErrorKind::Status(404)), "status"),
+    ] {
+        let mut made = h.copy(&[0]);
+        made.absent("v1/seg-00002.ts", why);
+        let (m, r) = opened(&made.done()).unwrap();
+        let msgs = control(&m, &r);
+        let base = stored(variant(&m, VariantRef::Variant(0), &r).unwrap().as_ref());
+        for (msgs, id) in [
+            (&msgs, "hls-segment-unreachable"),
+            (&base, "ott-segment-lost"),
+        ] {
+            let said = of(msgs, id);
+            assert_eq!((said.len(), text(said[0], "error")), (1, code), "{id}");
+        }
+    }
+    // Playlist fille : même règle.
+    let h = hls(&HlsSpec::new("ts_ref", 2, 2));
+    let mut made = h.copy(&[0]);
+    let url = h.server.url(&h.fx.media(1));
+    made.table.entries.push(Entry::Absent {
+        local: copies::name("v2/index.m3u8"),
+        why: Why::Unreadable,
+        last: url.clone(),
+        url,
+    });
+    let (m, _) = opened(&made.done()).unwrap();
+    let msgs = findings(&m);
+    let said = of(&msgs, "hls-playlist-not-copied");
+    assert_eq!(text(said[0], "reason"), "not-copied-unreadable");
+}
+
+/// Fichier tronqué alors qu'il est ouvert : la copie est en cause, pas un serveur.
+#[covers("COPY.OPEN.01")]
+#[test]
+fn file_cut_while_open_blames_the_copy() {
+    use ma_io::ReadAt as _;
+    let h = hls(&HlsSpec::new("ts_ref", 1, 2));
+    let made = h.copy(&[0]);
+    let (_, r) = opened(&made.done()).unwrap();
+    let loc = Location::Url(h.server.url(&h.fx.segment(0, 1)));
+    let source = r.open(&loc).unwrap();
+    let path = made.root.join("v1/seg-00002.ts");
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    f.set_len(100).unwrap();
+    let mut buf = [0; 188];
+    assert_eq!(
+        kind(source.read_at(188, &mut buf)),
+        NetErrorKind::CopyAltered
+    );
+    assert_eq!(kind(source.check_unchanged()), NetErrorKind::CopyAltered);
 }
 
 /// Fichier qui disparaît après l'ouverture : la lecture suivante le dit, sans requête.
@@ -662,14 +818,17 @@ fn unreadable_table_is_said() {
     use std::os::unix::fs::PermissionsExt;
     let h = hls(&HlsSpec::new("ts_ref", 1, 2));
     let made = h.copy(&[0]);
-    let root = made.done();
+    made.done();
     let table = made.root.join("correspondance.txt");
     std::fs::set_permissions(&table, PermissionsExt::from_mode(0o000)).unwrap();
     if std::fs::File::open(&table).is_ok() {
         return; // Compte administrateur : les droits ne l'arrêtent pas.
     }
-    let e = find(&root).expect_err("illisible");
-    assert!(matches!(e, OpenError::AccessDenied), "{e:?}");
+    // Et c'est elle que le message nomme, pas le manifeste.
+    for path in ["index.m3u8", "v1/index.m3u8"] {
+        let e = find(&made.root.join(path)).expect_err("illisible");
+        assert_eq!(e.message_id(), "open-copy-table", "{e:?}");
+    }
 }
 
 fn fault(path: &Path) -> TableFault {
@@ -712,40 +871,40 @@ fn tampered_table_reads_nothing_outside() {
     let len = std::fs::metadata(&witness).unwrap().len().to_string();
     let first = h.server.url(&h.fx.segment(0, 0)).to_string();
     let sha = good.split('\t').find(|f| f.len() == 64).unwrap().to_owned();
-    for (from, to) in [
-        (seg, "../dehors/seg-00001.ts"),
-        (seg, abs.as_str()),
-        (seg, "v1/Seg-00001.ts"),
-        (seg, "correspondance.txt"),
-        (seg, ".verrou"),
-        (seg, "origine"),
-        (seg, "correspondance.txt/seg-00001.ts"),
-        (seg, "origine/seg-00001.ts"),
-        (seg, "v1/seg-00002.ts"),
-        (seg, "index.m3u8"),
-        ("\tindex.m3u8", "\tcorrespondance.txt/a.m3u8"),
-        ("origine/index.m3u8", "index.m3u8"),
-        ("origine/index.m3u8", "../dehors/index.m3u8"),
-        ("\tindex.m3u8", "\tindex.txt"),
-        ("\tindex.m3u8", "\torigine/x.m3u8"),
-        ("correspondance 1", "correspondance 2"),
-        (len.as_str(), "-1"),
-        ("finie", "presque"),
-        ("format\thls", "format\tdash"),
-        ("\nadresse\thttp:", "\nadresse\tfile:"),
-        ("direct\tnon", "direct\tpeut-etre"),
-        ("audio=", "audio=2"),
-        (sha.as_str(), &sha[2..]),
-        ("--\n", ""),
-        (first.as_str(), &format!("file://{abs}")),
-        (first.as_str(), "seg-00001.ts"),
-        ("copie\tv1/seg-00001.ts", "attendu\tv1/seg-00001.ts"),
-        ("copie\tv1/seg-00001.ts", "absent\tv1/seg-00001.ts"),
+    for (from, to, expected) in [
+        (seg, "../dehors/seg-00001.ts", "Name"),
+        (seg, abs.as_str(), "Name"),
+        (seg, "v1/Seg-00001.ts", "Name"),
+        (seg, "correspondance.txt", "Name"),
+        (seg, ".verrou", "Name"),
+        (seg, "origine", "Name"),
+        (seg, "correspondance.txt/seg-00001.ts", "Name"),
+        (seg, "origine/seg-00001.ts", "Name"),
+        (seg, "v1/seg-00002.ts", "Duplicate"),
+        (seg, "index.m3u8", "Duplicate"),
+        ("\tindex.m3u8", "\tcorrespondance.txt/a.m3u8", "Name"),
+        ("origine/index.m3u8", "index.m3u8", "Name"),
+        ("origine/index.m3u8", "../dehors/index.m3u8", "Name"),
+        ("\tindex.m3u8", "\tindex.txt", "Name"),
+        ("\tindex.m3u8", "\torigine/x.m3u8", "Name"),
+        ("correspondance 1", "correspondance 2", "Version"),
+        (len.as_str(), "-1", "Line"),
+        ("finie", "presque", "Line"),
+        ("format\thls", "format\tdash", "Line"),
+        ("\nadresse\thttp:", "\nadresse\tfile:", "Line"),
+        ("direct\tnon", "direct\tpeut-etre", "Line"),
+        ("audio=", "audio=2", "Line"),
+        (sha.as_str(), &sha[2..], "Line"),
+        ("--\n", "", "Line"),
+        (first.as_str(), &format!("file://{abs}"), "Line"),
+        (first.as_str(), "seg-00001.ts", "Line"),
+        ("copie\tv1/seg-00001.ts", "attendu\tv1/seg-00001.ts", "Line"),
+        ("copie\tv1/seg-00001.ts", "absent\tv1/seg-00001.ts", "Line"),
     ] {
         assert!(good.contains(from), "{from}");
         std::fs::write(&table, good.replacen(from, to, 1)).unwrap();
-        let f = fault(&root);
-        assert_ne!(f, TableFault::Fingerprint, "{from} → {to}");
+        let f = format!("{:?}", fault(&root));
+        assert!(f.starts_with(expected), "{from} → {to} : {f}");
     }
     // Empreinte bien formée, mais d'autres octets ; manifeste reçu échangé, effacé, ou lien.
     let other = format!("{}{}", &sha[2..], &sha[..2]);
@@ -770,9 +929,9 @@ fn tampered_table_reads_nothing_outside() {
     let real = outside.join("table.txt");
     std::fs::rename(&table, &real).unwrap();
     std::os::unix::fs::symlink(&real, &table).unwrap();
-    for path in ["index.m3u8", "v1/index.m3u8", "origine/index.m3u8"] {
-        assert_eq!(fault(&made.root.join(path)), TableFault::Link, "{path}");
-    }
+    assert_eq!(fault(&root), TableFault::Link);
+    // Un étage plus haut, le lien d'un autre ne rend pas un manifeste suspect.
+    ordinary(&made.root.join("v1/index.m3u8"));
     std::fs::remove_file(&table).unwrap();
 
     // « distant » d'un schéma local : rien n'est lu, rien n'est demandé.
@@ -788,18 +947,25 @@ fn tampered_table_reads_nothing_outside() {
     let (_, r) = opened(&remote.done()).unwrap();
     for u in &odd {
         assert_eq!(r.local_copy().unwrap().state(u), State::Remote);
-        assert!(r.open(&Location::Url(u.clone())).is_err(), "{u}");
-        assert!(
-            r.read_known(&Location::Url(u.clone()), 0..1, true).is_err(),
-            "{u}"
-        );
+        assert_eq!(refusal(r.as_ref(), u), NetErrorKind::Refused, "{u}");
     }
+    // Même par un résolveur qui lit les fichiers.
+    let files = NetResolver::local(
+        Arc::new(HttpClient::new(HttpConfig::default()).unwrap()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    );
+    let r = CopyResolver::new(Arc::clone(r.local_copy().unwrap()), files);
+    assert_eq!(refusal(&r, &local), NetErrorKind::Refused);
     // Un chemin, ou un `file:` que la table ne cite pas, non plus.
     let file = Location::File(witness.clone());
     assert_eq!(kind(r.open(&file)), NetErrorKind::Refused);
     std::fs::write(&table, &good).unwrap();
     let (_, r) = opened(&root).unwrap();
-    assert_eq!(refusal(r.as_ref(), &local), NetErrorKind::NotCopied);
+    assert_eq!(
+        refusal(r.as_ref(), &local),
+        NetErrorKind::NotCopied(NotCopied::Unlisted)
+    );
 
     // Segment, puis dossier, remplacés par un lien vers le témoin.
     let accused = |n: usize| {
@@ -809,7 +975,16 @@ fn tampered_table_reads_nothing_outside() {
             let url = h.server.url(&h.fx.segment(0, k));
             assert_eq!(refusal(r.as_ref(), &url), NetErrorKind::CopyAltered);
         }
-        let Ok(media) = media else { return };
+        // Plus aucun segment : rien à ouvrir, et la copie est dite en cause.
+        if n == 3 {
+            let e = match media {
+                Err(OpenError::Io(e)) => e,
+                other => panic!("{:?}", other.err()),
+            };
+            assert_eq!(kind::<()>(Err(e)), NetErrorKind::CopyAltered);
+            return;
+        }
+        let media = media.expect("les autres segments se lisent");
         let ott = media.ott().unwrap();
         let table = ott.table.as_ref().unwrap();
         for row in table.rows(0, u32::try_from(n).unwrap()) {
@@ -1001,7 +1176,8 @@ fn interrupted_copy_is_never_green() {
         let said = of(msgs, id);
         assert_eq!(said.len(), 2, "{id}");
         assert!(
-            said.iter().all(|m| text(m, "error") == "not-copied"),
+            said.iter()
+                .all(|m| text(m, "error") == "not-copied-pending"),
             "{id}"
         );
     }
@@ -1015,7 +1191,10 @@ fn interrupted_copy_is_never_green() {
     let msgs = control(&m, &r);
     no_error(&msgs);
     let said = of(&msgs, "dash-segment-unreachable");
-    assert_eq!((said.len(), text(said[0], "error")), (1, "not-copied"));
+    assert_eq!(
+        (said.len(), text(said[0], "error")),
+        (1, "not-copied-pending")
+    );
     assert_eq!(
         of(&msgs, "dash-bandwidth-unchecked").len(),
         1,

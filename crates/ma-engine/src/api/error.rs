@@ -1,5 +1,6 @@
 //! Erreurs de l'API.
 
+use ma_io::NotCopied;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -303,6 +304,11 @@ impl NetFailure {
         // URL telle que saisie, identifiants compris (décision du porteur du 2026-12-22).
         let url = ("url", ParamValue::Text(self.url.clone()));
         let detail = ("detail", ParamValue::Text(String::new()));
+        let not_copied = |why| {
+            let why = ma_net::messages::not_copied_code(why).to_owned();
+            let params = vec![url.clone(), ("why", ParamValue::Text(why))];
+            (ma_net::messages::NET_NOT_COPIED, params)
+        };
         let (def, params) = match self.kind {
             NetErrorName::Unreachable => (ma_net::messages::NET_UNREACHABLE, vec![url, detail]),
             NetErrorName::Timeout => (ma_net::messages::NET_TIMEOUT, vec![url, detail]),
@@ -325,7 +331,11 @@ impl NetFailure {
             ),
             NetErrorName::Cancelled => (ma_net::messages::NET_CANCELLED, vec![url]),
             NetErrorName::Refused => (ma_net::messages::NET_REFUSED, vec![url]),
-            NetErrorName::NotCopied => (ma_net::messages::NET_NOT_COPIED, vec![url]),
+            NetErrorName::NotCopied => not_copied(NotCopied::Unlisted),
+            NetErrorName::NotCopiedPending => not_copied(NotCopied::Pending),
+            NetErrorName::NotCopiedNotMedia => not_copied(NotCopied::NotMedia),
+            NetErrorName::NotCopiedUnreadable => not_copied(NotCopied::Unreadable),
+            NetErrorName::NotCopiedPlace => not_copied(NotCopied::Place),
             NetErrorName::CopyAltered => (ma_net::messages::NET_COPY_ALTERED, vec![url]),
         };
         MsgRef::with(def, params)

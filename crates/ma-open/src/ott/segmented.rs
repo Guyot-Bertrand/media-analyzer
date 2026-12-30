@@ -443,13 +443,14 @@ impl SegmentedSource {
                 })
             })
             .collect();
-        let table = Arc::new(SegmentTable::new(
+        let table = SegmentTable::new(
             fixed,
             &missing,
             init_fixed,
             &init_missing,
             Arc::clone(&cache),
-        ));
+        );
+        let table = Arc::new(table.of_copy(resolver.local_copy().cloned()));
         let inner = Inner::new(Arc::clone(&table), resolver, cache, transform, cancel);
         // Morceaux lus entiers au dimensionnement : en cache tout de suite.
         for (p, bytes) in pending {

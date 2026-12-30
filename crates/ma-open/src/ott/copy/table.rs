@@ -193,6 +193,8 @@ pub enum TableFault {
     Fingerprint,
     /// La table est un lien (jugé à l'ouverture).
     Link,
+    /// Le disque ne la rend pas : droits, panne (jugé à l'ouverture).
+    Io(std::io::ErrorKind),
 }
 
 /// Issue d'une lecture.
@@ -371,7 +373,7 @@ fn cause_text(why: &Why) -> Option<String> {
             NetErrorKind::TooLarge => "trop-grand",
             NetErrorKind::Refused => "refuse",
             // Une annulation, ou l'état d'une copie, n'est pas une cause venue du serveur.
-            NetErrorKind::Cancelled | NetErrorKind::NotCopied | NetErrorKind::CopyAltered => {
+            NetErrorKind::Cancelled | NetErrorKind::NotCopied(_) | NetErrorKind::CopyAltered => {
                 return None;
             }
         },

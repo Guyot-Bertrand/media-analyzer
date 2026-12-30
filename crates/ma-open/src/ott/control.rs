@@ -74,9 +74,9 @@ use super::reconstruct::{Reconstructed, reconstruct_variant};
 use super::table::SegmentState;
 use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, shown_url};
 use crate::messages::{
-    HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
-    HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_INIT_UNREACHABLE,
-    HLS_INIT_UNREADABLE, HLS_MEDIA_SEQUENCE_SHIFTED, HLS_RESOLUTION_MISMATCH,
+    HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_PARTIAL, HLS_AVERAGE_BANDWIDTH_UNCHECKED,
+    HLS_BANDWIDTH_EXCEEDED, HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH,
+    HLS_INIT_UNREACHABLE, HLS_INIT_UNREADABLE, HLS_MEDIA_SEQUENCE_SHIFTED, HLS_RESOLUTION_MISMATCH,
     HLS_SCTE35_NOT_DECLARED, HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_EMPTY, HLS_SEGMENT_MISALIGNED,
     HLS_SEGMENT_NOT_RAP, HLS_SEGMENT_UNREACHABLE,
 };
@@ -240,6 +240,8 @@ struct Target {
     peak: Option<(f64, u64)>,
     bits: f64,
     secs: f64,
+    /// Segments que la copie locale n'a pas, ou plus : le débit moyen ne se juge pas sans eux.
+    lacking: u64,
     /// Tête du 1er segment (le plus petit rang) qui montre le SPS, et celle qui montre le codec.
     head_full: Option<(usize, HeadProbe)>,
     head_codec: Option<(usize, Codec)>,
@@ -1144,6 +1146,9 @@ impl Control<'_, '_> {
             Err(e) => {
                 let kind = net_kind(&e);
                 let (code, status) = error_code(&kind);
+                if matches!(kind, NetErrorKind::NotCopied(_) | NetErrorKind::CopyAltered) {
+                    self.targets[t].lacking += 1;
+                }
                 let m = self.targets[t]
                     .seg_message(
                         &HLS_SEGMENT_UNREACHABLE,
@@ -1375,23 +1380,25 @@ impl Control<'_, '_> {
             if !self.targets[vt].finished || self.bw_done.contains(&id) {
                 continue;
             }
-            let (rate, rendition) = match self.audio_of[id as usize] {
-                Audio::Muxed => (Some(0.0), None),
-                Audio::Unknown(r) => (None, Some(r)),
+            let (rate, rendition, lacking) = match self.audio_of[id as usize] {
+                Audio::Muxed => (Some(0.0), None, 0),
+                Audio::Unknown(r) => (None, Some(r), 0),
                 Audio::Probed(_, a) if !self.targets[a].finished => continue,
                 Audio::Probed(r, a) => {
                     let a = &self.targets[a];
-                    ((a.secs > 0.0).then(|| a.bits / a.secs), Some(r))
+                    ((a.secs > 0.0).then(|| a.bits / a.secs), Some(r), a.lacking)
                 }
             };
-            ready.push((vt, id, rate, rendition));
+            ready.push((vt, id, rate, rendition, lacking));
         }
         let mut out = Vec::new();
-        for (t, id, rate, rendition) in ready {
+        for (t, id, rate, rendition, lacking) in ready {
             self.bw_done.insert(id);
             let target = &self.targets[t];
             let v = &self.manifest.variants[id as usize];
-            let audio = rate.unwrap_or(0.0);
+            // Le débit d'un rendu dont il manque des segments n'est pas le sien.
+            let audio = rate.filter(|_| lacking == 0).unwrap_or(0.0);
+            let lacking = lacking + target.lacking;
             if let (Some(bw), Some((peak, seq))) = (v.bandwidth, target.peak)
                 && peak + audio > real(bw) * (1.0 + BANDWIDTH_MARGIN)
             {
@@ -1408,9 +1415,20 @@ impl Control<'_, '_> {
                     .param("number", Param::UInt(seq)),
                 ));
             }
-            let Some(abw) = v.average_bandwidth.filter(|_| target.secs > 0.0) else {
+            let some = target.secs > 0.0 || lacking > 0;
+            let Some(abw) = v.average_bandwidth.filter(|_| some) else {
                 continue;
             };
+            if lacking > 0 {
+                let m = variant_message(
+                    id,
+                    &HLS_AVERAGE_BANDWIDTH_PARTIAL,
+                    Severity::Info,
+                    SEGMENTS_SUB_FAMILY,
+                );
+                out.push((id, m.param("count", Param::UInt(lacking))));
+                continue;
+            }
             if rate.is_none() {
                 out.push((
                     id,
@@ -1749,6 +1767,7 @@ impl Control<'_, '_> {
 }
 
 /// Playlists médias distinctes à contrôler : variantes (dans l'ordre du maître), puis rendus.
+#[allow(clippy::too_many_lines)] // une ligne par champ de la cible
 fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
     // Playlist (adresse) → cible.
     let mut seen: HashMap<usize, usize> = HashMap::new();
@@ -1819,6 +1838,7 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
             peak: None,
             bits: 0.0,
             secs: 0.0,
+            lacking: 0,
             head_full: None,
             head_codec: None,
             also: Vec::new(),

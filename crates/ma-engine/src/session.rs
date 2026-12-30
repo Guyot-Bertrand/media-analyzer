@@ -254,6 +254,12 @@ impl Session {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// La copie locale n'a qu'une partie de ce que la session analyse. Prend le verrou de la session.
+    pub fn lacks(&self) -> bool {
+        let ott = self.lock().ott.clone();
+        ott.is_some_and(|c| c.lacks())
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Data> {
         // Aucune section ne laisse d'invariant rompu : un verrou empoisonné se relit.
         self.data.lock().unwrap_or_else(PoisonError::into_inner)

@@ -20,6 +20,8 @@ use ma_io::NetErrorKind;
 use ma_store::SegCache;
 use url::Url;
 
+use super::copy::open::LocalCopy;
+
 use super::{MAX_SEGMENTS, OttFormat, shown_url};
 
 /// Provenance d'un segment.
@@ -253,6 +255,8 @@ pub struct SegmentTable {
     cache_full_reported: AtomicBool,
     /// Morceaux obtenus de leur source, donc pas du cache.
     fetched: AtomicU64,
+    /// Copie locale d'où viennent les segments.
+    copy: Option<Arc<LocalCopy>>,
 }
 
 impl std::fmt::Debug for SegmentTable {
@@ -326,11 +330,24 @@ impl SegmentTable {
             messages: Mutex::new(Vec::new()),
             cache_full_reported: AtomicBool::new(false),
             fetched: AtomicU64::new(0),
+            copy: None,
         }
     }
 
     fn dynamic(&self) -> std::sync::MutexGuard<'_, Vec<Dyn>> {
         self.dynamic.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Segments pris à `copy`.
+    pub(crate) fn of_copy(mut self, copy: Option<Arc<LocalCopy>>) -> SegmentTable {
+        self.copy = copy;
+        self
+    }
+
+    /// L'échec du segment `i` est celui d'une copie locale, figé : aucun serveur n'est interrogé.
+    pub(crate) fn is_settled(&self, i: u32) -> bool {
+        let copy = self.copy.as_ref();
+        copy.is_some_and(|c| !c.is_remote(&self.fixed(i).url))
     }
 
     /// Nombre de lignes.

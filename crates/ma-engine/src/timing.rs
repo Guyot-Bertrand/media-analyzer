@@ -647,6 +647,27 @@ pub(crate) fn harmless(u: &TimingUnjudged) -> bool {
     u.exempt || (u.edge && (u.partial || once))
 }
 
+/// Ce que les règles n'ont pas jugé. `lacks` : copie locale incomplète, aucune n'a vu les images qui n'y sont
+/// pas, en nombre inconnu.
+fn left_of(results: &Results, lacks: bool) -> Vec<TimingUnjudged> {
+    let mut unjudged: Vec<_> = results.unjudged.iter().map(unjudged).collect();
+    for r in results.rules.iter().filter(|r| lacks && r.judged) {
+        let known =
+            |u: &TimingUnjudged| u.rule == r.rule && u.why == TimingReason::Loss && !harmless(u);
+        if !unjudged.iter().any(known) {
+            unjudged.push(TimingUnjudged {
+                rule: r.rule.clone(),
+                why: TimingReason::Loss,
+                partial: true,
+                edge: false,
+                exempt: false,
+                count: 0,
+            });
+        }
+    }
+    unjudged
+}
+
 /// Verdict de la vue. `done` : l'analyse de timing est finie ; `judged` : la passe des buffers aussi, selon les
 /// règles du moment, ou aucune n'en est attendue, et le fichier n'a pas été réécrit.
 fn concluded(verdict: Verdict, done: bool, judged: bool) -> Verdict {
@@ -708,6 +729,7 @@ pub(crate) fn listed(
     let tracks = timing_of(media)?.audio_tracks_on(lane, video).map_err(db)?;
     let store = media.store();
     let next = settings::timing(&core.settings.get());
+    let lacks = session.lacks();
     core.timing_read(session, media, video, cancel, |now, passed| {
         let mut results = match now.run().filter(|_| now.done()) {
             Some(run) => Results::read(store, lane, run, video).map_err(db)?,
@@ -746,7 +768,7 @@ pub(crate) fn listed(
         // Une image qu'un contrôle ne juge pas a un message, mais n'est pas un défaut : `unjudged` la compte.
         let left = ma_buffer::messages::UNJUDGED.def.id;
         results.episodes.retain(|e| e.rule != left);
-        let unjudged: Vec<_> = results.unjudged.iter().map(unjudged).collect();
+        let unjudged = left_of(&results, lacks);
         // Règles de la passe des buffers, si elles ne sont plus celles de la vue.
         let families = passed.launched.map(|l| l.families);
         let other = families.filter(|f| *f != options.families);

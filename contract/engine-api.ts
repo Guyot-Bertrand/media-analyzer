@@ -755,7 +755,7 @@ suggested: FormatChoice | null, };
  * Une indexation annulée n'est jamais complète : les nœuds sans erreur ni avertissement restent
  * alors `Pending` (le fichier n'a pas été parcouru en entier).
  */
-export type NodeState = "error" | "warning" | "ok" | "pending";
+export type NodeState = "error" | "warning" | "ok" | "pending" | "partial";
 
 /**
  * Nature d'un flux élémentaire (le libellé est rendu par l'interface) ; l'audio a la forme de
@@ -3024,7 +3024,7 @@ export type ExportDiagnostic = { job: JobId, };
 /**
  * Genre d'échec réseau (`ApiError::Io.net`).
  */
-export type NetErrorName = "unreachable" | "timeout" | "status" | "certificate" | "protocol" | "too_large" | "cancelled" | "refused" | "not_copied" | "copy_altered";
+export type NetErrorName = "unreachable" | "timeout" | "status" | "certificate" | "protocol" | "too_large" | "cancelled" | "refused" | "not_copied" | "not_copied_pending" | "not_copied_not_media" | "not_copied_unreadable" | "not_copied_place" | "copy_altered";
 
 /**
  * Échec réseau d'une ouverture ou d'une lecture (`ApiError::Io.net`).
@@ -3225,7 +3225,8 @@ measured: boolean,
 size: number | null, state: SegmentStateName,
 /**
  * Échec d'un segment `missing` : statut HTTP (« 404 ») ou genre (`timeout`,
- * `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`, `not_copied`,
+ * `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`, `not_copied`
+ * (ou `not_copied_pending`, `not_copied_not_media`, `not_copied_unreadable`, `not_copied_place`),
  * `copy_altered`), ou `gap` : absent
  * déclaré par la playlist (`EXT-X-GAP`), jamais demandé, ce n'est pas un défaut.
  */

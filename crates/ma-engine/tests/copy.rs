@@ -16,7 +16,8 @@ use ma_dash::{DateTime, parse_datetime};
 use ma_engine::TestHooks;
 use ma_engine::api::{
     AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, DecodeModeName, Event, JobResult,
-    LaunchPolicy, ManifestRef, Reply, RunState, SegmentPage, SessionId, SessionState,
+    LaunchPolicy, ManifestRef, NodeState, Reply, RunState, SegmentPage, SessionId, SessionState,
+    StructureNode, TimingReason, TimingUnjudged, UnjudgedReason, UnjudgedRule,
 };
 use ma_io::NetErrorKind;
 use ma_open::ott::DashClock;
@@ -204,5 +205,176 @@ fn refused_table_fails_the_opening() {
         panic!("{error:?}");
     };
     assert_eq!(message.id, "open-copy-table");
+    assert_eq!(server.requests(), []);
+}
+
+/// Contrôle du manifeste fini.
+fn controlled(t: &TestEngine, s: SessionId) {
+    let deadline = Instant::now() + WAIT;
+    let done = |a: &AnalysisStatus| {
+        a.kind == AnalysisKind::Manifest
+            && (a.current).is_some_and(|r| r.state == RunState::Complete)
+    };
+    while !statuses(t, s).iter().any(done) {
+        assert!(Instant::now() < deadline, "contrôle sans fin");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// États de la racine et de chaque variante, rendu ou Representation de l'arbre, par identifiant.
+fn tree(t: &TestEngine, s: SessionId) -> Vec<(String, NodeState)> {
+    fn walk(n: &StructureNode, out: &mut Vec<(String, NodeState)>) {
+        if ["manifest", "variant:", "rendition:", "period:", "set:"]
+            .iter()
+            .any(|p| n.id.starts_with(p))
+        {
+            out.push((n.id.clone(), n.state));
+        }
+        n.children.iter().for_each(|c| walk(c, out));
+    }
+    let all = value(t, t.structure(s), JobResult::into_structure);
+    let mut out = Vec::new();
+    walk(&all.root, &mut out);
+    out
+}
+
+/// Verts de l'arbre et du résumé : identifiants dont l'état est « sans faute ».
+fn greens(t: &TestEngine, s: SessionId) -> Vec<String> {
+    let mut out: Vec<String> = tree(t, s)
+        .into_iter()
+        .filter(|(_, s)| *s == NodeState::Ok)
+        .map(|(id, _)| id)
+        .collect();
+    let all = value(t, t.variants(s), JobResult::into_variants);
+    let rows = all
+        .variants
+        .iter()
+        .map(|v| ("ligne variant", v.variant, v.led));
+    let renditions = all.renditions.iter();
+    let rows = rows.chain(renditions.map(|r| ("ligne rendition", r.rendition, r.led)));
+    out.extend(
+        rows.filter(|r| r.2 == NodeState::Ok)
+            .map(|(k, n, _)| format!("{k}:{n}")),
+    );
+    out
+}
+
+/// Ce qui manque à une copie.
+type Cut = fn(&mut Made);
+
+/// Copie interrompue, ou finie avec un fichier refusé, ou une variante non choisie : ce dont une
+/// partie manque n'est jamais vert, ni accusé ; ce qui est entier l'est.
+#[covers("COPY.OPEN.01", "COPY.TABLE.01")]
+#[test]
+fn incomplete_copy_is_never_green() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 3));
+    copies::uneven(&fx, 1);
+    let server = TestServer::start(fx.dir().to_owned());
+    let cut: [(&str, &[usize], Cut); 5] = [
+        ("entière", &[0, 1], |_| ()),
+        ("interrompue", &[0, 1], |m| m.expected("v1/seg-00002.ts")),
+        ("refusé", &[0, 1], |m| {
+            m.absent("v1/seg-00002.ts", Why::NotMedia);
+        }),
+        ("place", &[0, 1], |m| {
+            m.absent("v1/seg-00002.ts", Why::Place);
+        }),
+        ("non choisie", &[1], |_| ()),
+    ];
+    for (what, chosen, cut) in cut {
+        let mut made = copies::hls(&fx, chosen, |p| server.url(p));
+        cut(&mut made);
+        let root = made.done();
+        let t = engine();
+        let s = t.open(&root, None);
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+        let s = t
+            .analyze_variant(s, Some(u32::from(what == "non choisie")))
+            .unwrap();
+        while wait_state(&t.rx, SessionState::Ready, WAIT).expect("prête") != s {}
+        wait_index(&t, &t.rx);
+        controlled(&t, s);
+        let whole = [
+            "manifest",
+            "variant:0",
+            "variant:1",
+            "ligne variant:0",
+            "ligne variant:1",
+        ];
+        let part = ["variant:1", "ligne variant:1"];
+        let expected: &[&str] = if what == "entière" { &whole } else { &part };
+        assert_eq!(greens(&t, s), expected, "{what}");
+        // Aucune faute n'est imputée au contenu : ni segment perdu, ni débit moyen.
+        let all = value(&t, t.variants(s), JobResult::into_variants);
+        for v in &all.variants {
+            assert_eq!((v.errors, v.warnings), (0, 0), "{what}");
+        }
+        for (k, row) in segments(&t, s).rows.iter().enumerate() {
+            let here = what == "entière" || what == "non choisie" || k != 1;
+            assert_eq!(row.led == NodeState::Ok, here, "{what}, segment {k}");
+            assert_eq!(
+                (row.errors, row.error.is_none()),
+                (0, here),
+                "{what}, segment {k}"
+            );
+        }
+    }
+    assert_eq!(server.requests(), []);
+}
+
+/// Onglets Syntaxe et Timing d'une copie incomplète, à qui il manque le milieu ou la fin : leurs passes disent
+/// qu'une partie n'est pas jugée, donc aucun des deux n'est vert.
+#[covers("COPY.OPEN.01")]
+#[test]
+fn incomplete_copy_leaves_the_passes_unjudged() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    let server = TestServer::start(fx.dir().to_owned());
+    let cut: [(&str, Cut); 3] = [
+        ("milieu", |m| m.expected("v1/seg-00002.ts")),
+        ("fin", |m| m.expected("v1/seg-00003.ts")),
+        ("entière", |_| ()),
+    ];
+    for (what, cut) in cut {
+        let mut made = copies::hls(&fx, &[0], |p| server.url(p));
+        cut(&mut made);
+        let t = engine();
+        let s = variant(&t, &made.done());
+        decided(&t, s);
+        let whole = what == "entière";
+        let videos = t.analyses(s).unwrap().value.videos.expect("vidéos");
+        let left = videos[0].unjudged.as_ref().expect("contrôle fini");
+        let lost = |u: &&UnjudgedRule| u.why == UnjudgedReason::SegmentUnreachable;
+        assert_eq!(
+            left.iter().filter(lost).count(),
+            usize::from(!whole),
+            "{what}"
+        );
+        let video = t.session().file.unwrap().video.unwrap();
+        let view = value(
+            &t,
+            t.timing_view(s, video, true),
+            JobResult::into_timing_view,
+        );
+        let lost = |u: &&TimingUnjudged| u.why == TimingReason::Loss && !u.edge && !u.exempt;
+        let lost = view.unjudged.iter().filter(lost).count();
+        assert_eq!(lost == 0, whole, "{what} : {:?}", view.unjudged);
+    }
+}
+
+/// De même pour un MPD, où l'`AdaptationSet` et la Period suivent leurs Representations.
+#[covers("COPY.OPEN.01")]
+#[test]
+fn incomplete_dash_copy_is_never_green() {
+    let (server, fx) = dash(Vec::new());
+    let mut made = copied(&server, &fx, 1..=6);
+    made.absent("v1/seg-00004.m4s", Why::NotMedia);
+    let t = engine();
+    let s = variant(&t, &made.done());
+    controlled(&t, s);
+    assert_eq!(greens(&t, s), [""; 0]);
+    let errors = tree(&t, s).iter().any(|(_, s)| *s == NodeState::Error);
+    assert!(!errors, "{:?}", tree(&t, s));
+    let row = &segments(&t, s).rows[3];
+    assert_eq!((row.led == NodeState::Ok, row.errors), (false, 0));
     assert_eq!(server.requests(), []);
 }

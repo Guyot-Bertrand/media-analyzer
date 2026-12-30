@@ -21,6 +21,9 @@ pub enum NodeState {
     Warning,
     Ok,
     Pending,
+    /// Ajout v1 (M8g) : ni faute, ni conformité : une partie n'est pas dans la copie locale ouverte, donc
+    /// pas jugée.
+    Partial,
 }
 
 /// Nature d'un flux élémentaire (le libellé est rendu par l'interface) ; l'audio a la forme de

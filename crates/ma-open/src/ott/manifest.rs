@@ -3,10 +3,11 @@
 //! [`crate::ott::open_dash_manifest`]). Une variante s'ouvre ensuite depuis ce modèle, sans relire
 //! sa playlist ni son MPD (décision 3).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ma_core::{Family, Message};
+use ma_dash::RepRef;
 use ma_hls::{Finding, MediaPlaylist, RenditionKind};
 use ma_io::NetErrorKind;
 
@@ -98,6 +99,17 @@ pub struct OttManifest {
     pub(crate) first_absent: bool,
 }
 
+/// Voir [`OttManifest::lacking`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Lacking {
+    /// HLS.
+    pub variants: HashSet<u32>,
+    /// HLS.
+    pub renditions: HashSet<u32>,
+    /// DASH : toute Representation, texte et images compris.
+    pub reps: HashSet<RepRef>,
+}
+
 impl OttManifest {
     /// Constats de lecture en messages du rapport, chacun situé dans sa playlist (ou dans le
     /// MPD). Les messages génériques `ott-*` sont de la famille du format
@@ -168,6 +180,45 @@ impl OttManifest {
     #[must_use]
     pub fn copy(&self) -> Option<&Arc<super::copy::open::LocalCopy>> {
         self.copy.as_ref()
+    }
+
+    /// Ce dont une partie du contenu n'est pas dans la copie locale : jamais jugé en entier. Vide
+    /// pour un manifeste qui n'est pas une copie ouverte par sa table.
+    #[must_use]
+    pub fn lacking(&self) -> Lacking {
+        let mut out = Lacking::default();
+        let Some(copy) = &self.copy else {
+            return out;
+        };
+        if let Some(m) = &self.dash {
+            out.reps = super::dash::lacking(m, copy);
+            return out;
+        }
+        let lacks = |p: Option<&Arc<MediaPlaylist>>, uri: Option<&str>, unread: bool| match p {
+            Some(p) => {
+                let mut map = None;
+                // Un segment déclaré absent (`EXT-X-GAP`) n'est jamais demandé.
+                p.segments.iter().filter(|s| !s.gap).any(|s| {
+                    let new = s.map.as_ref().filter(|m| map != Some(Arc::as_ptr(m)));
+                    map = s.map.as_ref().map(Arc::as_ptr);
+                    let init = new.and_then(|m| m.uri.url().ok());
+                    let own = s.uri.url().ok();
+                    own.into_iter().chain(init).any(|u| copy.is_without(&u))
+                })
+            }
+            None => uri.is_some() && !unread,
+        };
+        for (v, p) in self.variants.iter().zip(&self.variant_playlists) {
+            if lacks(p.as_ref(), Some(&v.uri), v.error.is_some()) {
+                out.variants.insert(v.id);
+            }
+        }
+        for (r, p) in self.renditions.iter().zip(&self.rendition_playlists) {
+            if lacks(p.as_ref(), r.uri.as_deref(), r.error.is_some()) {
+                out.renditions.insert(r.id);
+            }
+        }
+        out
     }
 
     /// La playlist média a été ouverte directement, sans maître.

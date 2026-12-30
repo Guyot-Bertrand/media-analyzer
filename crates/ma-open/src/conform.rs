@@ -34,6 +34,7 @@ use ma_core::{
     Codec, Family, LostWhy, Message, MessageSink, MsgDef, Param, ParamKind, RapKind, Severity,
 };
 use ma_es::StoredParam;
+use ma_io::{NetErrorKind, NotCopied};
 use ma_store::{MeasuredRow, StoreSink, Verdict};
 
 use crate::messages::{
@@ -233,8 +234,20 @@ impl Unreachable {
             ("number", Param::UInt(lost.number)),
             ("error", Param::Text(error.into())),
             ("status", Param::UInt(status)),
+            ("advice", Param::Text(advice(lost).into())),
         ];
         Some(info(&PASS_SEGMENTS_UNREACHABLE, of, (idx, place), params))
+    }
+}
+
+/// Ce qui peut rendre lisible un segment perdu ; `none` : rien de connu.
+fn advice(lost: &LostSegment) -> &'static str {
+    match lost.kind {
+        NetErrorKind::NotCopied(NotCopied::Pending) => "complete",
+        NetErrorKind::CopyAltered => "remake",
+        NetErrorKind::NotCopied(_) => "none",
+        _ if lost.settled => "none",
+        _ => "server",
     }
 }
 
@@ -885,4 +898,40 @@ pub(crate) fn config(enabled: Option<Enabled>) -> String {
             .collect();
         format!("conformance={}", on.join(","))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ma_trace::covers;
+
+    use super::*;
+
+    /// Le conseil peut toujours marcher : rien à relancer dans une copie qui redira la même chose.
+    #[covers("COPY.OPEN.01")]
+    #[test]
+    fn advice_can_work() {
+        let of = |kind, settled| {
+            advice(&LostSegment {
+                index: 0,
+                number: 0,
+                kind,
+                settled,
+            })
+        };
+        let not_copied = |why| of(NetErrorKind::NotCopied(why), true);
+        assert_eq!(not_copied(NotCopied::Pending), "complete");
+        for why in [
+            NotCopied::Unlisted,
+            NotCopied::NotMedia,
+            NotCopied::Unreadable,
+            NotCopied::Place,
+        ] {
+            assert_eq!(not_copied(why), "none");
+        }
+        assert_eq!(of(NetErrorKind::CopyAltered, true), "remake");
+        // 404 noté par la copie, ou rendu à l'instant par un serveur.
+        assert_eq!(of(NetErrorKind::Status(404), true), "none");
+        assert_eq!(of(NetErrorKind::Status(404), false), "server");
+        assert_eq!(of(NetErrorKind::Timeout, false), "server");
+    }
 }

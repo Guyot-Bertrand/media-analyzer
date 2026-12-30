@@ -353,6 +353,7 @@ fn node_state(s: NodeState) -> Cell {
         NodeState::Warning => Cell::Enum("warning", msg::EXPORT_VIEW_NODE_WARNING),
         NodeState::Ok => Cell::Enum("ok", msg::EXPORT_VIEW_NODE_OK),
         NodeState::Pending => Cell::Enum("pending", msg::EXPORT_VIEW_NODE_PENDING),
+        NodeState::Partial => Cell::Enum("partial", msg::EXPORT_VIEW_NODE_PARTIAL),
     }
 }
 

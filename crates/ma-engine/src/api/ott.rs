@@ -73,7 +73,8 @@ pub struct SegmentView {
     pub size: Option<u64>,
     pub state: SegmentStateName,
     /// Échec d'un segment `missing` : statut HTTP (« 404 ») ou genre (`timeout`,
-    /// `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`, `not_copied`,
+    /// `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`, `not_copied`
+    /// (ou `not_copied_pending`, `not_copied_not_media`, `not_copied_unreadable`, `not_copied_place`),
     /// `copy_altered`), ou `gap` : absent
     /// déclaré par la playlist (`EXT-X-GAP`), jamais demandé, ce n'est pas un défaut.
     pub error: Option<String>,
@@ -776,6 +777,14 @@ pub enum NetErrorName {
     Refused,
     /// Copie locale : la ressource n'y est pas, et n'est pas demandée au serveur.
     NotCopied,
+    /// De même : la copie a été interrompue avant de la recevoir.
+    NotCopiedPending,
+    /// De même : le serveur a donné un manifeste à la place d'un média.
+    NotCopiedNotMedia,
+    /// De même : la playlist reçue est illisible.
+    NotCopiedUnreadable,
+    /// De même : son fichier n'a pas pu être écrit.
+    NotCopiedPlace,
     /// Copie locale : le fichier manque, ne se lit pas ou a changé.
     CopyAltered,
 }

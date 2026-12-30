@@ -7,6 +7,7 @@
     reason = "chaque fichier de test n'utilise qu'une partie des outils"
 )]
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use ma_open::ott::copy::names::LocalName;
@@ -150,11 +151,10 @@ pub fn hls(fx: &HlsFixture, variants: &[usize], url: impl Fn(&str) -> Url) -> Ma
         if fx.dir().join(&init).is_file() {
             made.copied(&format!("{folder}/init.mp4"), url(&init), &read(&init));
         }
-        for (k, len) in fx.segment_sizes(v).iter().enumerate() {
+        for k in 0..fx.segment_sizes(v).len() {
             let path = fx.segment(v, k);
             let ext = path.rsplit_once('.').unwrap().1;
             let bytes = read(&path);
-            assert_eq!(bytes.len() as u64, *len);
             made.copied(
                 &format!("{folder}/seg-{:05}.{ext}", k + 1),
                 url(&path),
@@ -163,6 +163,44 @@ pub fn hls(fx: &HlsFixture, variants: &[usize], url: impl Fn(&str) -> Url) -> Ma
         }
     }
     made
+}
+
+/// Donne au segment `k` de la variante 0 de `fx` dix fois sa taille (paquets nuls), et à la variante
+/// l'`AVERAGE-BANDWIDTH` exact du tout : sans ce segment, le débit moyen en est loin.
+pub fn uneven(fx: &HlsFixture, k: usize) {
+    let path = fx.dir().join(fx.segment(0, k));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let mut null = [0xFFu8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    for _ in 0..9 * bytes.len() / 188 {
+        bytes.extend(null);
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let list = std::fs::read_to_string(fx.dir().join(fx.media(0))).unwrap();
+    let durations = list.lines().filter_map(|l| l.strip_prefix("#EXTINF:"));
+    let secs: f64 = durations
+        .map(|d| d.split(',').next().unwrap().parse::<f64>().unwrap())
+        .sum();
+    let sizes = (0..fx.segment_sizes(0).len()).map(|k| {
+        std::fs::metadata(fx.dir().join(fx.segment(0, k)))
+            .unwrap()
+            .len()
+    });
+    let bits = u32::try_from(sizes.sum::<u64>() * 8).unwrap();
+    let master = fx.dir().join(fx.master());
+    let text = std::fs::read_to_string(&master).unwrap();
+    let average = (f64::from(bits) / secs).round();
+    // Aucune crête à signaler : seul le débit moyen est en jeu.
+    let mut parts = text.split("BANDWIDTH=");
+    let mut text = parts.next().unwrap().to_owned();
+    for (n, part) in parts.enumerate() {
+        text.push_str("BANDWIDTH=900000000");
+        if n == 0 {
+            write!(text, ",AVERAGE-BANDWIDTH={average}").unwrap();
+        }
+        text.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    std::fs::write(&master, text).unwrap();
 }
 
 /// Copie des Representations `reps` (rang dans l'unique `AdaptationSet` vidéo) d'une fixture de

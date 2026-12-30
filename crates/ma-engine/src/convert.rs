@@ -16,7 +16,7 @@ use ma_decode::{
     PixelLayout,
 };
 use ma_es::ParamSet;
-use ma_io::{IoError, NetErrorKind};
+use ma_io::{IoError, NetErrorKind, NotCopied};
 use ma_open::{AlignError, CheckError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::{
     OccurrencePos, PcrInfoRow, PidRate, RunKind, RunStatus, SeriesPoint, StoreError, TrStateRow,
@@ -217,7 +217,16 @@ pub(crate) fn net_name(kind: &NetErrorKind) -> (NetErrorName, Option<u16>) {
         NetErrorKind::TooLarge => (NetErrorName::TooLarge, None),
         NetErrorKind::Cancelled => (NetErrorName::Cancelled, None),
         NetErrorKind::Refused => (NetErrorName::Refused, None),
-        NetErrorKind::NotCopied => (NetErrorName::NotCopied, None),
+        NetErrorKind::NotCopied(why) => (
+            match why {
+                NotCopied::Unlisted => NetErrorName::NotCopied,
+                NotCopied::Pending => NetErrorName::NotCopiedPending,
+                NotCopied::NotMedia => NetErrorName::NotCopiedNotMedia,
+                NotCopied::Unreadable => NetErrorName::NotCopiedUnreadable,
+                NotCopied::Place => NetErrorName::NotCopiedPlace,
+            },
+            None,
+        ),
         NetErrorKind::CopyAltered => (NetErrorName::CopyAltered, None),
     }
 }
@@ -243,7 +252,14 @@ pub(crate) fn net_short(kind: &NetErrorKind) -> String {
         NetErrorKind::TooLarge => "too_large".into(),
         NetErrorKind::Cancelled => "cancelled".into(),
         NetErrorKind::Refused => "refused".into(),
-        NetErrorKind::NotCopied => "not_copied".into(),
+        NetErrorKind::NotCopied(why) => match why {
+            NotCopied::Unlisted => "not_copied",
+            NotCopied::Pending => "not_copied_pending",
+            NotCopied::NotMedia => "not_copied_not_media",
+            NotCopied::Unreadable => "not_copied_unreadable",
+            NotCopied::Place => "not_copied_place",
+        }
+        .into(),
         NetErrorKind::CopyAltered => "copy_altered".into(),
     }
 }
@@ -1022,6 +1038,8 @@ fn copy_table_error(f: ma_open::ott::copy::table::TableFault) -> ApiError {
         TableFault::Duplicate { line } => ("duplicate", line),
         TableFault::Fingerprint => ("fingerprint", 0),
         TableFault::Link => ("link", 0),
+        TableFault::Io(std::io::ErrorKind::PermissionDenied) => ("denied", 0),
+        TableFault::Io(_) => ("disk", 0),
     };
     let params = vec![
         ("fault", ParamValue::Text(fault.to_owned())),
@@ -1124,6 +1142,12 @@ mod tests {
             (TableFault::Duplicate { line: 9 }, "duplicate", 9),
             (TableFault::Fingerprint, "fingerprint", 0),
             (TableFault::Link, "link", 0),
+            (
+                TableFault::Io(std::io::ErrorKind::PermissionDenied),
+                "denied",
+                0,
+            ),
+            (TableFault::Io(std::io::ErrorKind::Other), "disk", 0),
         ] {
             let ApiError::Manifest { message } = open_error(&OpenError::CopyTable(fault)) else {
                 panic!("{name}");

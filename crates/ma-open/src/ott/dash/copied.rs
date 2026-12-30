@@ -2,6 +2,7 @@
 //! du contrôle de fond, de l'ouverture d'une Representation et de la variante ouverte d'office.
 //! Seule la présence compte : un fichier vide ou illisible est là, et son défaut est dit ailleurs.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_dash::RepRef;
@@ -50,7 +51,7 @@ pub(super) fn in_copy(
             match url.as_ref().map(|u| copy.state(u)) {
                 Some(State::Local(..) | State::Absent(_)) => return Some(InCopy::Present),
                 Some(State::Remote) => local = false,
-                Some(State::NotCopied) | None => online = false,
+                Some(State::NotCopied(_)) | None => online = false,
             }
             continue;
         }
@@ -77,6 +78,37 @@ pub(super) fn in_copy(
     } else {
         InCopy::Absent { local }
     })
+}
+
+/// Representations de `m` dont un segment au moins, ou l'init, n'a pas son contenu dans `copy` ; direct :
+/// ceux de la fenêtre à l'heure de la copie.
+pub(crate) fn lacking(m: &DashModel, copy: &LocalCopy) -> HashSet<RepRef> {
+    let now = m.is_live().then_some(copy.head.at);
+    let mut sg = m.segmenter();
+    let mut left = MAX_PROBES;
+    let mut out = HashSet::new();
+    let all = m.variant_reps.iter().chain(&m.rendition_reps);
+    for &r in all.chain(&m.other_reps) {
+        // Adressage incalculable : une erreur le dit.
+        let Ok((segs, _)) = m.segments_at(&mut sg, r, now) else {
+            continue;
+        };
+        let init = segs.init().map(|(u, _)| u);
+        let without = |u: Url| copy.is_without(&u);
+        let lacks = match segs.file() {
+            Some(file) => without(file),
+            // Trop de segments à chercher : ils ne sont pas tous contrôlés non plus.
+            None if segs.len() > left => true,
+            None => {
+                left -= segs.len();
+                (0..segs.len()).any(|k| segs.get(k).is_some_and(|s| without(s.uri)))
+            }
+        };
+        if lacks || init.is_some_and(without) {
+            out.insert(r);
+        }
+    }
+    out
 }
 
 /// Vrai si `manifest` est une copie locale où aucune Period de la suite de `start` n'a de fichier,

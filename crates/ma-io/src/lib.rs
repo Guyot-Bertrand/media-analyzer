@@ -71,6 +71,22 @@ impl std::fmt::Debug for IoError {
     }
 }
 
+/// Pourquoi une copie locale n'a pas une ressource. Un échec du réseau noté par la copie garde son
+/// propre genre ([`NetErrorKind::Status`]…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotCopied {
+    /// La copie ne la cite pas : pas choisie.
+    Unlisted,
+    /// Copie interrompue avant de la recevoir.
+    Pending,
+    /// Le serveur a donné un manifeste à sa place.
+    NotMedia,
+    /// Playlist reçue illisible.
+    Unreadable,
+    /// Son fichier n'a pas pu être écrit.
+    Place,
+}
+
 /// Genre d'échec d'une requête réseau ([`IoError::Net`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetErrorKind {
@@ -92,7 +108,7 @@ pub enum NetErrorKind {
     /// ressources HTTP(S), jamais un fichier local (`file://`).
     Refused,
     /// Copie locale : la ressource n'y est pas, et n'est pas demandée au serveur.
-    NotCopied,
+    NotCopied(NotCopied),
     /// Copie locale : le fichier que cite la table manque, ne se lit pas ou n'a plus sa taille.
     CopyAltered,
 }

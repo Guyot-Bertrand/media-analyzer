@@ -5,7 +5,7 @@
 use ma_core::{MsgDef, Param};
 
 use crate::NetError;
-use ma_io::NetErrorKind;
+use ma_io::{NetErrorKind, NotCopied};
 
 /// Hôte injoignable (résolution, connexion refusée ou coupée).
 pub const NET_UNREACHABLE: MsgDef = MsgDef {
@@ -48,10 +48,10 @@ pub const NET_REFUSED: MsgDef = MsgDef {
     id: "net-refused",
     params: &["url"],
 };
-/// Ressource absente d'une copie locale, jamais demandée au serveur.
+/// Ressource absente d'une copie locale, jamais demandée au serveur ; `why` : [`not_copied_code`].
 pub const NET_NOT_COPIED: MsgDef = MsgDef {
     id: "net-not-copied",
-    params: &["url"],
+    params: &["url", "why"],
 };
 /// Fichier d'une copie locale qui manque, ne se lit pas ou a changé : la copie est en cause, pas le
 /// contenu.
@@ -81,6 +81,18 @@ pub const MESSAGES: &[MsgDef] = &[
     NET_TLS_INSECURE,
 ];
 
+/// Cause d'une absence dans `net-not-copied`.
+#[must_use]
+pub fn not_copied_code(why: NotCopied) -> &'static str {
+    match why {
+        NotCopied::Unlisted => "unlisted",
+        NotCopied::Pending => "pending",
+        NotCopied::NotMedia => "not_media",
+        NotCopied::Unreadable => "unreadable",
+        NotCopied::Place => "place",
+    }
+}
+
 /// Message d'une erreur de ce genre.
 #[must_use]
 pub fn for_kind(kind: &NetErrorKind) -> &'static MsgDef {
@@ -93,7 +105,7 @@ pub fn for_kind(kind: &NetErrorKind) -> &'static MsgDef {
         NetErrorKind::TooLarge => &NET_TOO_LARGE,
         NetErrorKind::Cancelled => &NET_CANCELLED,
         NetErrorKind::Refused => &NET_REFUSED,
-        NetErrorKind::NotCopied => &NET_NOT_COPIED,
+        NetErrorKind::NotCopied(_) => &NET_NOT_COPIED,
         NetErrorKind::CopyAltered => &NET_COPY_ALTERED,
     }
 }
@@ -116,10 +128,10 @@ pub fn params_of(kind: &NetErrorKind, url: &str, detail: &str) -> Vec<(&'static 
             url,
             ("limit", Param::UInt(detail.trim().parse().unwrap_or(0))),
         ],
-        NetErrorKind::Cancelled
-        | NetErrorKind::Refused
-        | NetErrorKind::NotCopied
-        | NetErrorKind::CopyAltered => vec![url],
+        NetErrorKind::NotCopied(why) => {
+            vec![url, ("why", Param::Text(not_copied_code(*why).to_owned()))]
+        }
+        NetErrorKind::Cancelled | NetErrorKind::Refused | NetErrorKind::CopyAltered => vec![url],
         _ => vec![url, detail_p],
     }
 }
@@ -148,7 +160,7 @@ mod tests {
             NetErrorKind::TooLarge,
             NetErrorKind::Cancelled,
             NetErrorKind::Refused,
-            NetErrorKind::NotCopied,
+            NetErrorKind::NotCopied(NotCopied::Unlisted),
             NetErrorKind::CopyAltered,
         ];
         let mut ids: Vec<&str> = kinds.iter().map(|k| for_kind(k).id).collect();

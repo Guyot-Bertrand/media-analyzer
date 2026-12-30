@@ -16,6 +16,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ma_core::{Param, Severity};
+use ma_io::NetErrorKind;
 use ma_open::ott::{
     OttFormat, OttManifest, OttMedia, RenditionKind, SegmentOrigin, SegmentRow, SegmentState,
     SegmentTable, VariantRef, dash_event_frame,
@@ -60,6 +61,13 @@ pub(crate) struct OttCtx {
     pub state: Arc<ManifestState>,
     /// Variante ou rendu de la session ; `None` : manifeste seul.
     pub which: Option<VariantRef>,
+}
+
+impl OttCtx {
+    /// La copie locale n'a qu'une partie de ce que la session analyse : ses passes n'en jugent pas le reste.
+    pub(crate) fn lacks(&self) -> bool {
+        self.which.is_some_and(|w| self.state.lacks(w))
+    }
 }
 
 /// Refus d'une requête OTT sur une session sans manifeste.
@@ -422,16 +430,27 @@ fn marks(r: &SegmentRow) -> Vec<SegmentMarkName> {
     out
 }
 
-fn led(errors: u64, warnings: u64, indexed: bool) -> NodeState {
+/// `lacks` : une partie n'est pas dans la copie locale.
+fn led(errors: u64, warnings: u64, indexed: bool, lacks: bool) -> NodeState {
     if errors > 0 {
         NodeState::Error
     } else if warnings > 0 {
         NodeState::Warning
-    } else if indexed {
-        NodeState::Ok
-    } else {
+    } else if !indexed {
         NodeState::Pending
+    } else if lacks {
+        NodeState::Partial
+    } else {
+        NodeState::Ok
     }
+}
+
+/// `n`, dont une partie n'est pas dans la copie locale si `lacks` : jamais « sans faute ».
+pub(crate) fn partial(mut n: StructureNode, lacks: bool) -> StructureNode {
+    if lacks && n.state == NodeState::Ok {
+        n.state = NodeState::Partial;
+    }
+    n
 }
 
 /// Événements d'octets dans `virt` et de manifeste du segment `index`.
@@ -493,6 +512,13 @@ pub(crate) fn segments(
             }
             _ => None,
         };
+        let lacks = !r.gap
+            && matches!(
+                &r.state,
+                SegmentState::Missing {
+                    kind: NetErrorKind::NotCopied(_)
+                }
+            );
         let (state_name, error) = state_name(&r.state, r.gap);
         let (period, number, time) = ott_dash::place(r.dash);
         rows.push(SegmentView {
@@ -506,7 +532,7 @@ pub(crate) fn segments(
             size: (!r.virt.is_empty()).then(|| r.virt.end - r.virt.start),
             state: state_name,
             error,
-            led: led(errors, warnings, indexed),
+            led: led(errors, warnings, indexed, lacks),
             errors,
             warnings,
             events: u32::try_from(events).unwrap_or(u32::MAX),
@@ -1334,7 +1360,12 @@ pub(crate) fn variants(
                 listed_s: rep.map_or(v.listed_duration, |(d, r)| d.covered_s(r).unwrap_or(0.0)),
                 // Pas encore mesurée (M1 de la revue) : jamais une estimation.
                 reconstructed_s: None,
-                led: led(errors, warnings, state.control_ended()),
+                led: led(
+                    errors,
+                    warnings,
+                    state.control_ended(),
+                    state.lacks(which_of),
+                ),
                 errors,
                 warnings,
                 encrypted: v.encryption.is_some(),
@@ -1364,7 +1395,12 @@ pub(crate) fn variants(
                 name: r.name.clone(),
                 language: r.language.clone(),
                 group_id: r.group_id.clone(),
-                led: led(errors, warnings, state.control_ended()),
+                led: led(
+                    errors,
+                    warnings,
+                    state.control_ended(),
+                    state.lacks(VariantRef::Rendition(r.id)),
+                ),
                 analyzed: which == Some(VariantRef::Rendition(r.id)),
                 dash: dash.and_then(|d| Some(d.rep_info(d.rep(VariantRef::Rendition(r.id))?))),
                 error: r.error.as_ref().map(convert::net_short),
@@ -1489,10 +1525,12 @@ pub(crate) fn node(
         NodeState::Error
     } else if warnings > 0 || child(NodeState::Warning) {
         NodeState::Warning
-    } else if indexed {
-        NodeState::Ok
-    } else {
+    } else if !indexed {
         NodeState::Pending
+    } else if child(NodeState::Partial) {
+        NodeState::Partial
+    } else {
+        NodeState::Ok
     };
     StructureNode {
         id,
@@ -1542,6 +1580,7 @@ pub(crate) fn manifest_structure(
     }
     let m = &state.manifest;
     let done = state.control_ended();
+    let lacking = state.lacking();
     let ts_root = matches!(inner.root.kind, NodeKind::TransportStream { .. });
     let bmff_root = matches!(inner.root.kind, NodeKind::Bmff { .. });
     let (root_errors, root_warnings) = (inner.root.errors, inner.root.warnings);
@@ -1561,7 +1600,7 @@ pub(crate) fn manifest_structure(
                 Vec::new()
             };
             let reconstructed = state.reconstructed_of(v.id);
-            node(
+            let n = node(
                 format!("variant:{}", v.id),
                 NodeKind::Variant {
                     variant: v.id,
@@ -1583,7 +1622,8 @@ pub(crate) fn manifest_structure(
                 warnings,
                 sub,
                 if analyzed { indexed && done } else { done },
-            )
+            );
+            partial(n, lacking.variants.contains(&v.id))
         })
         .collect();
     children.extend(m.renditions.iter().map(|r| {
@@ -1593,7 +1633,7 @@ pub(crate) fn manifest_structure(
                 .iter()
                 .any(|(k, p)| *k == "playlist" && matches!(p, Param::Text(t) if *t == key))
         });
-        node(
+        let n = node(
             key,
             NodeKind::Rendition {
                 rendition: r.id,
@@ -1608,7 +1648,8 @@ pub(crate) fn manifest_structure(
             warnings,
             Vec::new(),
             done,
-        )
+        );
+        partial(n, lacking.renditions.contains(&r.id))
     }));
     let root = node(
         "manifest".to_owned(),

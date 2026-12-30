@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use ma_core::{Alignment, Family, Message, MessageSink, Param, Progress, Severity};
 use ma_hls::{Finding, Key, KeyMethod, MasterPlaylist, MediaPlaylist, Playlist, RenditionKind};
-use ma_io::{HeadError, IoError, NetErrorKind, PROBE_BYTES, ReadAt, Source};
+use ma_io::{HeadError, IoError, NetErrorKind, NotCopied, PROBE_BYTES, ReadAt, Source};
 use ma_net::MAX_TEXT_BYTES;
 use ma_store::{Store, StoreError, Workspace};
 use ma_ts::detect_format;
@@ -537,15 +537,21 @@ fn summarize(v: &mut OttVariant, media: &MediaPlaylist) {
 /// Message d'une playlist média de `which` (`uri`) qui n'a pas été lue : `error` donné,
 /// `hls-playlist-unreachable` avec sa raison (`HLS.CHECK.06`) ; sinon elle n'est pas dans la copie
 /// locale (`hls-playlist-not-copied`, `NET.DL.02`).
-fn unread_playlist(which: VariantRef, uri: &str, error: Option<&NetErrorKind>) -> Message {
-    let m = match error {
-        Some(kind) => {
-            let (code, status) = error_code(kind);
-            variant_message(OttFormat::Hls, &HLS_PLAYLIST_UNREACHABLE, Severity::Error)
-                .param("error", Param::Text(code.to_string()))
-                .param("status", Param::UInt(status))
-        }
-        None => variant_message(OttFormat::Hls, &HLS_PLAYLIST_NOT_COPIED, Severity::Info),
+fn unread_playlist(
+    which: VariantRef,
+    uri: &str,
+    error: Option<&NetErrorKind>,
+    why: Option<NotCopied>,
+) -> Message {
+    let m = if let Some(kind) = error {
+        let (code, status) = error_code(kind);
+        variant_message(OttFormat::Hls, &HLS_PLAYLIST_UNREACHABLE, Severity::Error)
+            .param("error", Param::Text(code.to_string()))
+            .param("status", Param::UInt(status))
+    } else {
+        let why = not_copied_code(why.unwrap_or(NotCopied::Unlisted));
+        variant_message(OttFormat::Hls, &HLS_PLAYLIST_NOT_COPIED, Severity::Info)
+            .param("reason", Param::Text(why.to_owned()))
     };
     let m = match which {
         VariantRef::Variant(n) => m.param("variant", Param::UInt(u64::from(n))),
@@ -580,21 +586,24 @@ fn from_master(
         ));
     }
     let absent = |u: &Option<Url>| {
-        u.as_ref().is_some_and(|u| match resolver.local_copy() {
+        u.as_ref().and_then(|u| match resolver.local_copy() {
             Some(copy) => copy.lacks(u),
-            None => copied && matches!(u.scheme(), "http" | "https"),
+            None => {
+                (copied && matches!(u.scheme(), "http" | "https")).then_some(NotCopied::Unlisted)
+            }
         })
     };
     let urls: Vec<Option<Url>> = jobs
         .iter()
-        .map(|(_, u)| u.clone().filter(|_| !absent(u)))
+        .map(|(_, u)| u.clone().filter(|_| absent(u).is_none()))
         .collect();
     let (mut fetched, skipped) = fetch_all(&urls, resolver, cancel)?;
     let mut messages = Vec::new();
     // Une playlist hors budget est comptée par `ott-manifest-budget`, pas dite injoignable.
     let mut unread = |slot: usize, which: VariantRef, uri: &str, error: Option<&NetErrorKind>| {
-        if absent(&jobs[slot].1) || (error.is_some() && !skipped[slot]) {
-            messages.push(unread_playlist(which, uri, error));
+        let why = absent(&jobs[slot].1);
+        if why.is_some() || (error.is_some() && !skipped[slot]) {
+            messages.push(unread_playlist(which, uri, error, why));
         }
     };
     let mut all_findings = findings;
@@ -996,6 +1005,17 @@ pub(super) fn variant_message(
     Message::new(def, severity, format.family(), VARIANT_SUB_FAMILY)
 }
 
+/// Cause d'une absence dans une copie locale, dans les sélecteurs `error` et `reason`.
+fn not_copied_code(why: NotCopied) -> &'static str {
+    match why {
+        NotCopied::Unlisted => "not-copied",
+        NotCopied::Pending => "not-copied-pending",
+        NotCopied::NotMedia => "not-copied-not-media",
+        NotCopied::Unreadable => "not-copied-unreadable",
+        NotCopied::Place => "not-copied-place",
+    }
+}
+
 /// Code du genre d'échec dans `ott-segment-lost` (sélecteur du catalogue).
 pub(crate) fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
     match kind {
@@ -1007,7 +1027,7 @@ pub(crate) fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
         NetErrorKind::TooLarge => ("too-large", 0),
         NetErrorKind::Cancelled => ("cancelled", 0),
         NetErrorKind::Refused => ("refused", 0),
-        NetErrorKind::NotCopied => ("not-copied", 0),
+        NetErrorKind::NotCopied(why) => (not_copied_code(*why), 0),
         NetErrorKind::CopyAltered => ("copy-altered", 0),
     }
 }
@@ -1016,7 +1036,7 @@ pub(crate) fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
 /// l'a pas (copie interrompue) : ce n'est pas un défaut du contenu.
 pub(super) fn lost_severity(kind: &NetErrorKind) -> Severity {
     match kind {
-        NetErrorKind::NotCopied => Severity::Info,
+        NetErrorKind::NotCopied(_) => Severity::Info,
         _ => Severity::Error,
     }
 }
@@ -1258,6 +1278,21 @@ pub(super) fn soft_boundaries(table: &SegmentTable, before: usize) -> Arc<[u64]>
 /// est refusée (erreur du dernier).
 const PROBE_MAX_LOST: usize = 16;
 
+/// Refus d'une variante sans aucun octet : une copie locale qui a perdu tous ses fichiers est en cause, pas
+/// son contenu.
+fn nothing(table: &SegmentTable) -> OpenError {
+    let first = (!table.is_empty()).then(|| (table.state(0), table.fixed(0)));
+    match first {
+        Some((super::SegmentState::Missing { kind }, seg)) if table.is_settled(0) => {
+            OpenError::Io(IoError::Net {
+                kind,
+                url: seg.url.to_string(),
+            })
+        }
+        _ => OpenError::Empty,
+    }
+}
+
 /// Format TS d'une variante, lu dans sa tête : segment par segment, chaque lecture bornée au
 /// segment lu, jusqu'à [`MIN_PROBE`] octets (au plus `PROBE_BYTES`). Un segment perdu (réponse
 /// en échec, même après un HEAD réussi) ne fait pas échouer la variante (`SEG.MISSING.01`) : les
@@ -1271,7 +1306,7 @@ pub(super) fn probe_variant(
 ) -> Result<FormatKind, OpenError> {
     let total = table.total_len();
     if total == 0 {
-        return Err(OpenError::Empty);
+        return Err(nothing(table));
     }
     let detected = |head: &[u8], base: u64| {
         detect_format(head).map(|(format, start)| FormatKind::Ts {
@@ -1421,7 +1456,7 @@ fn probe_bmff(
 ) -> Result<(Vec<u8>, crate::bmff::BmffKind), OpenError> {
     let total = table.total_len();
     if total == 0 {
-        return Err(OpenError::Empty);
+        return Err(nothing(table));
     }
     let first_end = table
         .inits()
