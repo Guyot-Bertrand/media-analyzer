@@ -387,6 +387,10 @@ const REFID_SEED: &[u8] = include_bytes!("../../fuzz/priming/refid.mpd");
 /// Son octet de tête : un MPD, dont la première Representation n'est pas choisie.
 const REFID_HEAD: u8 = 7;
 
+/// Amorce de `copy_rewrite` trouvée par elle : une playlist (octet de tête compris) dont une balise a un attribut au
+/// nom mal formé qui finit par `URI`.
+const NAME_SEED: &[u8] = include_bytes!("../../fuzz/priming/uri-name.m3u8.seed");
+
 /// Amorces de `hls_parse` : les playlists `*.m3u8` de `dir`. Renvoie le nombre de fichiers
 /// écrits.
 fn seed_hls(dir: &Path, dest: &Path) -> anyhow::Result<usize> {
@@ -434,7 +438,8 @@ fn seed_rewrite(root: &Path, dest: &Path) -> anyhow::Result<usize> {
         }
     }
     write_seed(dest, "mpd_refid", &[&[REFID_HEAD][..], REFID_SEED].concat())?;
-    Ok(n + 1)
+    write_seed(dest, "m3u8_uri_name", NAME_SEED)?;
+    Ok(n + 2)
 }
 
 /// Amorces de `es_audio` : (fichier du corpus, flux audio, format `ffmpeg`).

@@ -13,8 +13,8 @@
 
 use super::names::LocalName;
 use super::{
-    BudgetCause, CopyError, MAX_CONFINE_PASSES, MAX_URI_BYTES, REFUSED_URI, Ticker, cancelled,
-    map_uris, over, refused_url, web,
+    BudgetCause, CopyError, MAX_CONFINE_PASSES, MAX_URI_BYTES, REFUSED_URI, REMOTE_URI_ATTRS,
+    Ticker, cancelled, map_uris, over, refused_url, web,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -311,6 +311,18 @@ pub(super) fn absolute(url: &Url) -> String {
 /// Attributs dont la valeur est une URI, pour un lecteur ou un autre.
 const URI_NAMES: [&str; 4] = ["URI", "SERVER-URI", "X-ASSET-URI", "X-ASSET-LIST"];
 
+/// Fins d'attribut après lesquelles `ExoPlayer` lit une adresse dans une balise `name` : il cherche `URI="…"` dans la
+/// ligne entière, sans la découper (`#EXT-X-KEY:XURI="/etc/…"`, `A="URI=",…`). Il ne cherche rien dans
+/// `EXT-X-STREAM-INF`, et dans `EXT-X-DATERANGE` que les adresses d'intercalaires : les attributs d'un tiers
+/// (`X-COM-…-URI`) y sont permis.
+fn searched(name: &str) -> &'static [&'static str] {
+    match name {
+        "EXT-X-STREAM-INF" => &[],
+        "EXT-X-DATERANGE" => &["X-ASSET-URI", "X-ASSET-LIST"],
+        _ => &["URI", "X-ASSET-LIST"],
+    }
+}
+
 /// Ce que devient une balise ou un commentaire avant la recherche de ses URI.
 enum Plain {
     Text(String),
@@ -319,7 +331,7 @@ enum Plain {
 }
 
 /// `text`, dont les balises et les commentaires sont écrits sans rien que d'autres lecteurs
-/// (`hls.js` 1.6, VLC) prendraient pour une adresse ([`plain_tag`]) ; mêmes lignes, à peine plus
+/// (`hls.js` 1.6, VLC, `ExoPlayer`) prendraient pour une adresse ([`plain_tag`]) ; mêmes lignes, à peine plus
 /// longues. Un `EXT-X-STREAM-INF` sans adresse après lui, et les commentaires qui le suivent,
 /// deviennent « # » : `hls.js` prendrait pour elle le dernier caractère du texte. Nos analyses lisent la playlist reçue : l'ornement ôté ici ne leur manque pas. Seules les
 /// balises refusées vont dans `refused`.
@@ -414,7 +426,7 @@ fn plain_tag(tag: &str, ended: bool) -> Plain {
         Plain::Text("#EXTM3U".to_owned())
     } else if !name.starts_with("EXT-X-") || UPCOMING.contains(&name) {
         gone
-    } else if ambiguous(list) {
+    } else if name.contains('"') || ambiguous(name, list) {
         Plain::Refused
     } else {
         Plain::Text(format!("#{}", inner(&tag[1..])))
@@ -443,11 +455,16 @@ fn plain_extinf(list: &str, ended: bool) -> String {
     format!("#EXTINF:{secs}{}", if ended { title } else { "" })
 }
 
-/// Vrai si la liste d'attributs `list` ne se lit pas de même partout alors qu'une URI peut y être
+/// Vrai si la liste d'attributs `list` de la balise `tag` ne se lit pas de même partout alors qu'une URI peut y être
 /// citée : « \ » (VLC y protège un guillemet), morceau sans « = », valeur précédée ou suivie d'un blanc ou d'autre chose, guillemet dans
-/// une valeur qui n'en a pas, ou nom à guillemet, ou qui se lit `URI` une fois réduit à A-Z et « - » (VLC). Un
-/// guillemet non fermé suffit, même sans URI.
-fn ambiguous(list: &str) -> bool {
+/// une valeur qui n'en a pas, ou nom à guillemet, ou qui se lit `URI` une fois réduit à A-Z et « - » (VLC), ou
+/// nom ou valeur qui finit comme un attribut d'adresse ([`searched`]) sans en être un que nous réécrivons.
+/// Un guillemet non fermé suffit, même sans URI.
+fn ambiguous(tag: &str, list: &str) -> bool {
+    let rewritten = |name: &str| {
+        let others = REMOTE_URI_ATTRS.iter().find(|(t, _)| *t == tag);
+        name == "URI" || others.is_some_and(|(_, names)| names.contains(&name))
+    };
     let reduced = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_ascii_uppercase() || *c == '-')
@@ -474,15 +491,23 @@ fn ambiguous(list: &str) -> bool {
             continue;
         };
         let name = name.trim();
-        let disguised = URI_NAMES.contains(&&*reduced(name)) && !URI_NAMES.contains(&name);
+        let disguised = !rewritten(name)
+            && (URI_NAMES.contains(&&*reduced(name))
+                || searched(tag).iter().any(|n| name.ends_with(n)));
         if disguised || name.contains('"') {
             return true;
         }
         if value.starts_with('"') {
             let open = rest.find('"').map_or(0, |i| i + 1);
-            let Some((_, after)) = rest[open..].split_once('"') else {
+            let Some((value, after)) = rest[open..].split_once('"') else {
                 return true;
             };
+            // Blancs et contrôles à part : la résolution d'une adresse les retire.
+            let value = value.replace(|c: char| c.is_whitespace() || c.is_control(), "");
+            let head = value.strip_suffix('=');
+            if head.is_some_and(|h| searched(tag).iter().any(|n| h.ends_with(n))) {
+                return true;
+            }
             rest = match after.strip_prefix(',') {
                 Some(next) => next,
                 None if after.is_empty() => after,

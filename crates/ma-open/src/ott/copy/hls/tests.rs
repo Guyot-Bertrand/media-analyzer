@@ -379,6 +379,11 @@ fn random_playlists_stay_inside() {
         "U",
         "RI=",
         "xURI=",
+        "x:URI=\"",
+        "SERVER-URI=\"",
+        "URI=\",",
+        "#EXT-X-DATERANGE:",
+        "X-ASSET-LIST=\"",
         "\\\"",
         "A=\"\\\",B=\",",
         "+",
@@ -484,7 +489,8 @@ fn localized_inside(text: &str, draw: impl Fn(&Url) -> usize) {
     let others = naive_uris(bare)
         .into_iter()
         .chain(hls_js_uris(bare))
-        .chain(vlc_uris(bare));
+        .chain(vlc_uris(bare))
+        .chain(exo_uris(bare));
     for v in strict.chain(others) {
         assert!(
             given.contains(&format!("v1/{v}"))
@@ -948,6 +954,92 @@ fn vlc_uris(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Adresses qu'`ExoPlayer` (media3) lit dans `text` : dans la ligne entière d'une balise qui en porte, reconnue à
+/// son début, `URI="(.+?)"` est cherché sans découper la liste (`HlsPlaylistParser`), donc à la fin d'un
+/// autre nom ou d'une valeur. Toutes les places sont rendues, pas seulement la première.
+fn exo_uris(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.split(['\n', '\r']).map(str::trim) {
+        let names: &[&str] = if line.starts_with("#EXT-X-DATERANGE") {
+            &["X-ASSET-URI=\"", "X-ASSET-LIST=\""]
+        } else if line.starts_with("#EXT-X-CONTENT-STEERING") {
+            &["SERVER-URI=\""]
+        } else if ["KEY", "SESSION-KEY", "MAP", "MEDIA", "I-FRAME-STREAM-INF"]
+            .iter()
+            .any(|t| {
+                line.strip_prefix("#EXT-X-")
+                    .is_some_and(|l| l.starts_with(t))
+            })
+        {
+            &["URI=\""]
+        } else {
+            &[]
+        };
+        for name in names {
+            for (at, _) in line.match_indices(name) {
+                let value = &line[at + name.len()..];
+                // « .+? » prend au moins un caractère, fût-il un guillemet.
+                let skip = value.chars().next().map_or(0, char::len_utf8);
+                if let Some(end) = value[skip..].find('"') {
+                    out.push(value[..skip + end].to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Attribut dont le nom ou la valeur finit par `URI=` : `ExoPlayer` y lit une adresse. La balise est refusée, et
+/// dite ; premier cas : ligne réduite trouvée par la cible de fuzzing `copy_rewrite`.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn uri_found_anywhere_in_a_tag_is_refused() {
+    for hostile in [
+        "init.mp4",
+        "/etc/passwd",
+        "../../secret",
+        "http://o.invalid/x",
+        "file:///etc/passwd",
+    ] {
+        for (tag, before) in [
+            ("KEY", ":METHOEXT-X%MAP\u{1}<?xml versi:URI=\""),
+            ("KEY", ":METHOD=AES-128,XURI=\""),
+            ("SESSION-KEY", ":METHOD=AES-128,X-A-URI=\""),
+            ("MAP", ":x:URI=\""),
+            ("MAP", ":SERVER-URI=\""),
+            ("MAP", " URI=\""),
+            ("MAPX", ":X-ASSET-URI=\""),
+            ("MEDIA", ":TYPE=AUDIO,FOO URI=\""),
+            ("I-FRAME-STREAM-INF", ":BANDWIDTH=1,AURI=\""),
+            ("CONTENT-STEERING", ":X-SERVER-URI=\""),
+            ("DATERANGE", ":ID=\"1\",A-X-ASSET-URI=\""),
+            ("DATERANGE", ":ID=\"1\",A.X-ASSET-LIST=\""),
+            // Fin d'une valeur : l'adresse lue commence à son guillemet fermant.
+            ("MAP", ":A=\"URI=\",B=\"/../"),
+            ("KEY", ":URI=\"k?UR\tI= \",B=\"/../"),
+        ] {
+            let line = format!("#EXT-X-{tag}{before}{hostile}\"");
+            assert!(
+                !exo_uris(&line).is_empty() || line.contains('\t'),
+                "{line:?}"
+            );
+            let out = localized(&format!("#EXTM3U\n{line}\n"), "index.m3u8", &[]);
+            assert_eq!(out.text, format!("#EXTM3U\n#{REFUSED_URI}\n"), "{line:?}");
+            assert_eq!((out.refused.len(), out.kept.len()), (1, 0), "{line:?}");
+        }
+    }
+    // Attributs d'un tiers, qu'aucun lecteur ne prend pour une adresse : la balise reste.
+    for line in [
+        "#EXT-X-DATERANGE:ID=\"1\",X-COM-PUB-URI=\"https://o.invalid/x\"",
+        "#EXT-X-STREAM-INF:BANDWIDTH=1,X-THUMB-URI=\"t.jpg\"\nhttps://b.invalid/v",
+    ] {
+        let text = format!("#EXTM3U\n{line}\n");
+        let known = [("https://b.invalid/v", Fate::Remote)];
+        let out = localized(&text, "index.m3u8", &known);
+        assert_eq!((out.text, out.refused), (text, vec![]));
+    }
 }
 
 #[ma_trace::covers("COPY.PLAY.01")]

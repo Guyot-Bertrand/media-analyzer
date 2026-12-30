@@ -9,29 +9,35 @@ use libfuzzer_sys::fuzz_target;
 use ma_dash::{Url, mpd_uris, parse_str, uri_value};
 use ma_open::ott::copy::{REFUSED_URI, rewrite_any};
 
-/// URI d'une playlist, lues sans rien savoir des balises : lignes sans « # », et attributs dont le nom, réduit à
-/// A-Z et « - » (ce que garde VLC), est `URI`,
-/// `SERVER-URI` ou `X-ASSET-URI`. Sans « : » dans la balise, aucun lecteur n'y cherche d'attribut.
+/// URI d'une playlist, lues sans découper les listes d'attributs : lignes sans « # », et tout ce qui suit `URI="` ou
+/// `X-ASSET-LIST="` dans une balise, comme `ExoPlayer`, le plus permissif des lecteurs connus. Il n'en cherche pas dans
+/// `EXT-X-STREAM-INF`, et dans `EXT-X-DATERANGE` que les adresses d'intercalaires. S'y ajoute VLC, qui réduit un
+/// nom à A-Z et « - ».
 fn playlist_uris(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for line in text.trim_start_matches('\u{feff}').split('\n') {
         let line = line.trim();
         if !line.is_empty() && !line.starts_with('#') {
             out.push(line);
-        } else if let Some((_, list)) = line.split_once(':').filter(|_| line.starts_with("#EXT-X-"))
-        {
-            for (at, _) in list.match_indices("URI=\"") {
-                let before = &list[..at];
-                // Dans une valeur entre guillemets, ce n'est pas un attribut.
+        } else if line.starts_with("#EXT-X-") {
+            let tag = line.split(':').next().unwrap_or(line);
+            let searched: &[&str] = match tag {
+                "#EXT-X-STREAM-INF" => &[],
+                "#EXT-X-DATERANGE" => &["X-ASSET-URI", "X-ASSET-LIST"],
+                _ => &["URI", "X-ASSET-LIST"],
+            };
+            for (at, _) in line.match_indices("=\"") {
+                let before = &line[..at];
+                // Dans une valeur entre guillemets, VLC ne lit pas de nom.
                 let quoted = !before.matches('"').count().is_multiple_of(2);
-                let name = before.rsplit([',', ' ', '\t']).next().unwrap_or(before);
+                let name = before.rsplit([',', ':']).next().unwrap_or(before);
                 let mut name = name.to_owned();
                 name.retain(|c| c.is_ascii_uppercase() || c == '-');
-                if quoted || !["", "SERVER-", "X-ASSET-"].contains(&&*name) {
-                    continue;
+                let vlc = !quoted && name == "URI";
+                if vlc || searched.iter().any(|n| before.ends_with(n)) {
+                    let value = &line[at + 2..];
+                    out.push(value.split('"').next().unwrap_or(value));
                 }
-                let value = &list[at + 5..];
-                out.push(value.split('"').next().unwrap_or(value));
             }
         }
     }
