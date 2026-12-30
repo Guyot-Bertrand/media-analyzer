@@ -1,0 +1,16 @@
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:c="urn:mpeg:cenc:2013" type="static" mediaPresentationDuration="PT4S">
+<Period>
+<AdaptationSet mimeType="video/mp4">
+<ContentProtection schemeIdUri="urn:x" refId="k" c:default_KID="00000000-0000-0000-0000-000000000000"><c:pssh>AAAA</c:pssh></ContentProtection>
+<SegmentTemplate media="a$Number$.m4s" duration="2"/><Representation id="a" bandwidth="1"/>
+</AdaptationSet>
+<AdaptationSet mimeType="video/mp4">
+<ContentProtection schemeIdUri="urn:x" ref="k"/>
+<SegmentTemplate media="b$Number$.m4s" duration="2"/><Representation id="b" bandwidth="1"/>
+</AdaptationSet>
+<AdaptationSet mimeType="audio/mp4">
+<ContentProtection schemeIdUri="urn:x" ref="k"/>
+<SegmentTemplate media="c$Number$.m4s" duration="2"/><Representation id="c" bandwidth="1"/>
+</AdaptationSet>
+</Period>
+</MPD>

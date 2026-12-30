@@ -40,12 +40,6 @@ struct Protection {
     inner: Range<usize>,
 }
 
-impl Protection {
-    fn has(&self, attribute: &str) -> bool {
-        self.attributes.iter().any(|(k, _)| k == attribute)
-    }
-}
-
 /// Les `ContentProtection` de `text` à `@ref` ou `@refId`, dans l'ordre ; ceux d'un MPD illisible, jusqu'à
 /// l'erreur. `None` : annulé.
 fn protections(text: &str, cancelled: &mut dyn FnMut() -> bool) -> Option<Vec<Protection>> {
@@ -214,7 +208,11 @@ pub(super) fn relinked(
     let mut placed: HashSet<usize> = HashSet::new();
     let mut result = String::new();
     let mut from = 0;
+    let mut alike: HashMap<(usize, usize), bool> = HashMap::new();
     for one in &now {
+        if cancelled() {
+            return None;
+        }
         let Some(id) = one.cites.as_deref() else {
             continue;
         };
@@ -223,7 +221,11 @@ pub(super) fn relinked(
             continue;
         };
         let source = &was[rank];
-        let same = |i: usize| out[now[i].whole.clone()] == text[source.whole.clone()];
+        // Longues, et citées partout, les mêmes ne se comparent qu'une fois.
+        let same = |i: usize| {
+            let compare = || out[now[i].whole.clone()] == text[source.whole.clone()];
+            *alike.entry((rank, i)).or_insert_with(compare)
+        };
         if placed.contains(&rank) || left.of(period, id).is_some_and(same) {
             continue;
         }
@@ -268,7 +270,9 @@ fn merged(one: &Protection, out: &str, source: &Protection, text: &str) -> Optio
         }
     }
     let own = one.attributes.iter().filter(|(k, _)| k != "ref");
-    let more = source.attributes.iter().filter(|(k, _)| !one.has(k));
+    let has: HashSet<&str> = one.attributes.iter().map(|(k, _)| k.as_str()).collect();
+    let more = source.attributes.iter();
+    let more = more.filter(|(k, _)| !has.contains(k.as_str()));
     by.extend(own.chain(more).map(|(_, raw)| raw.as_str()));
     // Autant de lignes que dans la balise d'origine.
     let tag = &out[one.whole.start..one.inner.start];
@@ -283,4 +287,61 @@ fn merged(one: &Protection, out: &str, source: &Protection, text: &str) -> Optio
         end => by.push_str(end),
     }
     Some(by)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const SOURCE: &str = "<ContentProtection schemeIdUri=\"urn:x\" refId=\"k\">";
+    const CITE: &str = "<ContentProtection schemeIdUri=\"urn:x\" ref=\"k\"/>";
+
+    /// Source longue, citée par beaucoup, partie avec son `AdaptationSet` alors qu'une autre, identique, reste :
+    /// (MPD de départ, MPD réduit).
+    fn hostile(long: usize, cites: usize) -> (String, String) {
+        let source = format!("{SOURCE}{}</ContentProtection>", "A".repeat(long));
+        let cites = CITE.repeat(cites);
+        let mpd = |first: &str| {
+            format!(
+                "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period>{first}<AdaptationSet>{source}{cites}\
+                 </AdaptationSet></Period></MPD>"
+            )
+        };
+        let whole = mpd(&format!("<AdaptationSet>{source}</AdaptationSet>"));
+        (whole, mpd(""))
+    }
+
+    /// Une source n'est comparée qu'une fois à celle qui reste, si nombreuses que soient ses citations.
+    #[ma_trace::covers("COPY.PLAY.01")]
+    #[test]
+    fn many_citations_of_a_long_source_stay_linear() {
+        let (text, out) = hostile(8 << 20, 100_000);
+        let start = Instant::now();
+        // Comparée à chaque citation : 800 Go à relire.
+        let late = &mut || start.elapsed() > Duration::from_secs(10);
+        let got = relinked(&text, out.clone(), &HashSet::new(), late);
+        assert!(got.as_ref() == Some(&out), "annulé : {}", got.is_none());
+    }
+
+    /// L'annulation est vue pendant le raccord des citations, pas seulement pendant les lectures.
+    #[ma_trace::covers("COPY.PLAY.01")]
+    #[test]
+    fn relinking_can_be_cancelled() {
+        let (text, out) = hostile(16, 5_000);
+        let (mut read, mut calls) = (0u32, 0u32);
+        for t in [&text, &out] {
+            protections(t, &mut || {
+                read += 1;
+                false
+            })
+            .unwrap();
+        }
+        let got = relinked(&text, out, &HashSet::new(), &mut || {
+            calls += 1;
+            calls > read
+        });
+        assert!(got.is_none());
+    }
 }

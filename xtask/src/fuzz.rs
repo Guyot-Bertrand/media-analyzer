@@ -381,6 +381,12 @@ absent\tv1/seg-00004.m4s\thttp-404\thttps://exemple.invalid/4.m4s\t=\n\
 attendu\tv1/seg-00005.m4s\t-\thttps://exemple.invalid/5.m4s\t=\n\
 distant\t-\t-\tskd://exemple.invalid/cle\t=\n";
 
+/// Amorce de `copy_rewrite` : une source `@refId` citée dans deux `AdaptationSet` qui restent. Les MPD de test
+/// n'en ont pas.
+const REFID_SEED: &[u8] = include_bytes!("../../fuzz/priming/refid.mpd");
+/// Son octet de tête : un MPD, dont la première Representation n'est pas choisie.
+const REFID_HEAD: u8 = 7;
+
 /// Amorces de `hls_parse` : les playlists `*.m3u8` de `dir`. Renvoie le nombre de fichiers
 /// écrits.
 fn seed_hls(dir: &Path, dest: &Path) -> anyhow::Result<usize> {
@@ -427,7 +433,8 @@ fn seed_rewrite(root: &Path, dest: &Path) -> anyhow::Result<usize> {
             n += 1;
         }
     }
-    Ok(n)
+    write_seed(dest, "mpd_refid", &[&[REFID_HEAD][..], REFID_SEED].concat())?;
+    Ok(n + 1)
 }
 
 /// Amorces de `es_audio` : (fichier du corpus, flux audio, format `ffmpeg`).

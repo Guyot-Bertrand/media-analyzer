@@ -87,3 +87,21 @@ fn run_copy_resolves_the_destination_once() {
     assert_eq!(out.manifest, out.folder.join("manifest.mpd"));
     assert!(out.manifest.is_file());
 }
+
+/// L'amorce de fuzz à `@refId`, tirée comme `xtask` l'écrit (octet de tête 7), atteint le raccord des
+/// citations : sa source part, une citation reçoit son contenu, l'autre la cite toujours.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn the_refid_seed_reaches_the_relinking() {
+    let text = include_str!("../../../fuzz/priming/refid.mpd");
+    let base = url::Url::parse("https://h.invalid/p/q/manifeste").unwrap();
+    let out = ma_open::ott::copy::rewrite_any(text, &base, true, 7 >> 1).unwrap();
+    assert_eq!(
+        out.text.matches("<AdaptationSet").count(),
+        2,
+        "{}",
+        out.text
+    );
+    assert_eq!(out.text.matches("AAAA").count(), 1, "{}", out.text);
+    assert_eq!(out.text.matches(" ref=").count(), 1, "{}", out.text);
+}
