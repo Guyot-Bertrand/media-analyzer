@@ -288,7 +288,7 @@ export type Severity = "error" | "warning" | "info";
 /**
  * Genre d'erreur d'entrée/sortie.
  */
-export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "access_denied" | "other" | "is_directory";
+export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "access_denied" | "other" | "is_directory" | "opened_media";
 
 /**
  * Raison pour laquelle une donnée n'est pas encore disponible.
@@ -2881,8 +2881,9 @@ export type ReportExport = {
  * Chemin absolu du fichier à écrire. Il est remplacé une fois l'export réussi, s'il existe :
  * un fichier (même en lecture seule : seul le droit d'écrire dans le dossier compte) ou un
  * lien symbolique (le lien est remplacé par le fichier, sa cible n'est pas touchée). Un
- * dossier est refusé (`Io { kind: "is_directory" }`). Annulé ou en échec, l'export ne
- * touche pas ce chemin.
+ * dossier est refusé (`Io { kind: "is_directory" }`), le contenu ouvert aussi, par quelque
+ * chemin ou lien que ce soit (`Io { kind: "opened_media" }`). Annulé ou en échec, l'export
+ * ne touche pas ce chemin.
  */
 path: string, format: ExportFormat,
 /**

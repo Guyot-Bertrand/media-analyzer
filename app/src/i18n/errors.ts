@@ -36,6 +36,7 @@ const IO = {
   access_denied: "err-io-access-denied",
   other: "err-io-other",
   is_directory: "err-io-is-directory",
+  opened_media: "err-io-opened-media",
 } as const satisfies Record<IoKind, string>;
 
 const NET = {

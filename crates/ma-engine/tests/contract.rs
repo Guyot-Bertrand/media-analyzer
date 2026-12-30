@@ -481,7 +481,7 @@ fn errors_have_a_catalogued_message() {
 }
 
 /// Tous les genres d'E/S ; la correspondance exhaustive casse la compilation à tout ajout.
-fn every_io_kind() -> [IoKind; 7] {
+fn every_io_kind() -> [IoKind; 8] {
     let all = [
         IoKind::Truncated,
         IoKind::Modified,
@@ -490,6 +490,7 @@ fn every_io_kind() -> [IoKind; 7] {
         IoKind::AccessDenied,
         IoKind::Other,
         IoKind::IsDirectory,
+        IoKind::OpenedMedia,
     ];
     for kind in all {
         match kind {
@@ -499,7 +500,8 @@ fn every_io_kind() -> [IoKind; 7] {
             | IoKind::NotFound
             | IoKind::AccessDenied
             | IoKind::Other
-            | IoKind::IsDirectory => {}
+            | IoKind::IsDirectory
+            | IoKind::OpenedMedia => {}
         }
     }
     all

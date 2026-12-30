@@ -247,7 +247,7 @@ fn write_csv(sink: &dyn Sink, job: &TimingJob) -> Result<(), ApiError> {
         .filter(|_| what.from < to);
     sink.point(ExportPoint::Counted);
     sink.progress(0.0, JobStep::Writing);
-    let mut file = AtomicFile::create(Path::new(&job.path))?;
+    let mut file = AtomicFile::export(Path::new(&job.path), &job.session.path)?;
     let estimated = media
         .buffers_analysis()
         .is_some_and(|b| b.sizes_estimated());
@@ -673,7 +673,7 @@ fn write_text(sink: &dyn Sink, job: &TimingJob) -> Result<(), ApiError> {
         msg::EXPORT_COL_HINT,
     ];
     let titles = titles.map(|d| renderer.render(&MsgRef::plain(d)));
-    let mut file = AtomicFile::create(Path::new(&job.path))?;
+    let mut file = AtomicFile::export(Path::new(&job.path), &job.session.path)?;
     let header = format!("{}\n\n{}\n", head.join("\n"), titles.join("\t"));
     file.writer()
         .write_all(header.as_bytes())

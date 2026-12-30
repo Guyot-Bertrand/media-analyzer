@@ -6,7 +6,8 @@
 //!
 //! - **Destination** : un dossier est refusé d'emblée (`Io { IsDirectory }`). Un lien
 //!   symbolique est remplacé par le fichier (sa cible n'est pas touchée), un fichier en lecture
-//!   seule aussi (le `rename` ne demande que le droit d'écrire dans le dossier).
+//!   seule aussi (le `rename` ne demande que le droit d'écrire dans le dossier). Un export refuse le
+//!   contenu ouvert, par quelque chemin ou lien qu'il soit désigné ([`AtomicFile::export`]).
 //! - **Vie du temporaire** : un verrou exclusif `flock` est tenu sur le temporaire de sa
 //!   création jusqu'à la publication ou l'abandon (fermeture du fichier). Il est pris sur la
 //!   description de fichier ouverte : deux exports du même processus s'excluent aussi.
@@ -83,6 +84,14 @@ fn is_temp(file: &str, name: &str) -> bool {
 /// `path` désigne encore le fichier ouvert `file` (même périphérique, même inœud).
 fn same_file(path: &Path, file: &File) -> bool {
     match (fs::symlink_metadata(path), file.metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// `a` et `b` désignent le même fichier, liens suivis (même périphérique, même inœud).
+fn same_target(a: &Path, b: &Path) -> bool {
+    match (fs::metadata(a), fs::metadata(b)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
     }
@@ -182,6 +191,21 @@ impl AtomicFile {
     /// nom de fichier, noms de temporaires épuisés, autre erreur).
     pub fn create(path: &Path) -> Result<AtomicFile, ApiError> {
         Self::create_with(path, &COUNTER, &|_| None)
+    }
+
+    /// [`AtomicFile::create`], sauf si `path` désigne `media`, le contenu ouvert (URL comprise : elle n'est
+    /// aucun fichier). Rien n'est alors créé.
+    ///
+    /// # Errors
+    /// `Io { OpenedMedia }`, et celles de [`AtomicFile::create`].
+    pub fn export(path: &Path, media: &Path) -> Result<AtomicFile, ApiError> {
+        if same_target(path, media) {
+            return Err(ApiError::Io {
+                kind: IoKind::OpenedMedia,
+                net: None,
+            });
+        }
+        Self::create(path)
     }
 
     /// [`AtomicFile::create`], qui balaie en plus, dans le même parcours du dossier, les fichiers

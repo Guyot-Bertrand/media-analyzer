@@ -3932,18 +3932,19 @@ impl Engine {
         let job = Self::export_path(&req.path)
             .and_then(|()| self.session_and_media(session))
             .and_then(|(s, media)| {
-                let file = s.path.to_string_lossy().into_owned();
+                let opened = s.path.clone();
                 drop(s);
                 let source = self.view_source(session, &req.view)?;
-                Ok((media, file, source))
+                Ok((media, opened, source))
             })
-            .map(|(media, file, source)| {
+            .map(|(media, opened, source)| {
                 let locale = req
                     .lang
                     .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
                 let job = export::views::ViewJob {
                     media,
-                    file,
+                    file: opened.to_string_lossy().into_owned(),
+                    opened,
                     export: req,
                     locale,
                     source,

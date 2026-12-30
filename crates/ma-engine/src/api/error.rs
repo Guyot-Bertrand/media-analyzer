@@ -20,6 +20,9 @@ pub enum IoKind {
     /// Le chemin désigne un dossier là où un fichier est attendu (toute entrée/sortie du
     /// moteur : export du rapport, ouverture d'un média, écriture des réglages).
     IsDirectory,
+    /// Le fichier à écrire est le contenu ouvert, désigné par le même chemin, un autre chemin, un lien
+    /// symbolique ou un lien dur : l'export est refusé, rien n'est écrit.
+    OpenedMedia,
 }
 
 impl IoKind {
@@ -34,6 +37,7 @@ impl IoKind {
             Self::AccessDenied => "access_denied",
             Self::Other => "other",
             Self::IsDirectory => "is_directory",
+            Self::OpenedMedia => "opened_media",
         }
     }
 }
@@ -395,6 +399,7 @@ impl ApiError {
                 IoKind::AccessDenied => messages::API_IO_ACCESS_DENIED,
                 IoKind::Other => messages::API_IO_OTHER,
                 IoKind::IsDirectory => messages::API_IO_IS_DIRECTORY,
+                IoKind::OpenedMedia => messages::API_IO_OPENED_MEDIA,
             }),
             Self::NotDecodable {
                 reason: NotDecodableReason::MissingReference,

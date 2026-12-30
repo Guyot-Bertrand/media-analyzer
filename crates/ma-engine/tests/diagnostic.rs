@@ -21,7 +21,7 @@ use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     ApiError, DIAG_AROUND_PACKETS, DIAG_FIRST_PACKETS, DIAG_MAX_BYTES, DiagnosticExport,
-    DiagnosticPicture, Event, FrameRequest, JobState, Locale, SessionId, SessionState,
+    DiagnosticPicture, Event, FrameRequest, IoKind, JobState, Locale, SessionId, SessionState,
 };
 use ma_engine::{ExportHook, ExportPoint, TestHooks};
 use ma_testkit::corpus_file;
@@ -421,6 +421,60 @@ fn failed_open_still_exports() {
         Err(ApiError::SessionClosed { session: s })
     );
     assert!(!path.exists());
+}
+
+/// Le contenu ouvert n'est jamais remplacé par l'export, quel que soit le chemin qui le désigne : même
+/// chemin, autre écriture, lien symbolique vers le fichier ou son dossier, lien dur. Rien n'est écrit. Un
+/// autre fichier, lui, est remplacé.
+#[covers("DIAG.EXPORT.01")]
+#[test]
+fn never_written_over_the_open_file() {
+    let t = engine_with_ffmpeg();
+    let ts = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let dir = t.files.path().join("captures");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("t.ts");
+    std::fs::write(&file, &ts).unwrap();
+    let s = open_at(&t, &file);
+    let (link, folder, hard) = (dir.join("lien.txt"), dir.join("ici"), dir.join("dur.txt"));
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    std::os::unix::fs::symlink(&dir, &folder).unwrap();
+    std::fs::hard_link(&file, &hard).unwrap();
+    let names = || {
+        let names = std::fs::read_dir(&dir).unwrap();
+        names
+            .map(|e| e.unwrap().file_name())
+            .collect::<BTreeSet<_>>()
+    };
+    let before = names();
+    let end = |path: &Path| {
+        let a = t.export_diagnostic(s, request(path, None, Locale::Fr));
+        wait_job(&t.rx, a.unwrap().value.job, WAIT)
+    };
+    for path in [
+        &file,
+        &dir.join("../captures/t.ts"),
+        &folder.join("t.ts"),
+        &link,
+        &hard,
+    ] {
+        let end = end(path);
+        assert_eq!(end.state, JobState::Failed, "{path:?} {end:?}");
+        let refused = ApiError::Io {
+            kind: IoKind::OpenedMedia,
+            net: None,
+        };
+        assert_eq!(end.error, Some(refused), "{path:?}");
+        assert_eq!(names(), before, "{path:?}");
+        assert!(link.is_symlink(), "{path:?}");
+        for f in [&file, &hard] {
+            assert!(std::fs::read(f).unwrap() == ts, "{path:?}");
+        }
+    }
+    let other = dir.join("copie.ts");
+    std::fs::copy(&file, &other).unwrap();
+    assert_eq!(end(&other).state, JobState::Done);
+    assert!(std::fs::read_to_string(&other).is_ok());
 }
 
 #[covers("DIAG.EXPORT.01")]

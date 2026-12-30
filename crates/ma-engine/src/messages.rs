@@ -86,6 +86,11 @@ pub(crate) const API_IO_IS_DIRECTORY: MsgDef = MsgDef {
     id: "api-io-is-directory",
     params: &[],
 };
+/// Fichier à écrire qui est le contenu ouvert.
+pub(crate) const API_IO_OPENED_MEDIA: MsgDef = MsgDef {
+    id: "api-io-opened-media",
+    params: &[],
+};
 /// Ouverture : fichier vide.
 pub(crate) const API_UNSUPPORTED_EMPTY_FILE: MsgDef = MsgDef {
     id: "api-unsupported-empty-file",
@@ -1383,6 +1388,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_IO_ACCESS_DENIED,
     API_IO_OTHER,
     API_IO_IS_DIRECTORY,
+    API_IO_OPENED_MEDIA,
     API_UNSUPPORTED_EMPTY_FILE,
     API_UNSUPPORTED_UNRECOGNIZED,
     API_UNSUPPORTED_NO_VIDEO,

@@ -59,6 +59,7 @@ err-io-not-found = Fichier ou dossier introuvable.
 err-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
 err-io-other = Le fichier n’a pas pu être lu ou écrit.
 err-io-is-directory = Le chemin désigne un dossier : choisissez un nom de fichier.
+err-io-opened-media = Ce fichier est celui qui est ouvert : l’export l’aurait remplacé. Rien n’a été écrit ; choisissez un autre nom.
 err-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d’accès aléatoire.
 err-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d’images absentes, avant le premier point d’accès aléatoire.
 err-not-decodable-broken-link = Image non décodable : elle dépend d’images remplacées par un raccordement (lien rompu).

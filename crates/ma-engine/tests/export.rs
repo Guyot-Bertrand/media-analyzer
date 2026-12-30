@@ -550,6 +550,43 @@ fn relative_path_is_refused() {
     );
 }
 
+/// Le contenu ouvert n'est remplacé par aucun export, ici par un lien dur : rapport, vue, onglet Timing.
+#[test]
+fn no_export_replaces_the_open_file() {
+    let t = common::engine_with_ffmpeg();
+    let ts = std::fs::read(ma_testkit::corpus_file("h264_720p_closed")).unwrap();
+    let file = t.files.path().join("ouvert.ts");
+    std::fs::write(&file, &ts).unwrap();
+    let hard = t.files.path().join("dur.csv");
+    std::fs::hard_link(&file, &hard).unwrap();
+    let s = t.open(&file, None);
+    common::wait_index(&t, &t.rx);
+    let timing = ExportedView::Timing {
+        video: 0x100,
+        audio: None,
+        from: None,
+        to: None,
+    };
+    for format in [ExportFormat::Csv, ExportFormat::Text] {
+        let report = request(&hard, format, ReportFilter::default(), None);
+        let view = |v| view_request(&hard, format, v, None);
+        for end in [
+            export(&t, s, report),
+            export_view(&t, s, view(ExportedView::Structure)),
+            export_view(&t, s, view(timing.clone())),
+        ] {
+            assert_eq!(end.state, JobState::Failed, "{end:?}");
+            let refused = ApiError::Io {
+                kind: IoKind::OpenedMedia,
+                net: None,
+            };
+            assert_eq!(end.error, Some(refused));
+            let kept = std::fs::read(&hard).unwrap() == ts;
+            assert!(kept, "{end:?}");
+        }
+    }
+}
+
 /// Review Focus 3 : un export en échec ou annulé ne laisse rien au chemin demandé ; réussi, il
 /// le remplace en entier.
 #[test]
