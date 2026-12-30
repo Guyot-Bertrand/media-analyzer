@@ -142,6 +142,7 @@ export function DownloadPanel({
   const online = info?.online ?? 0;
   const replaced = info?.replaced ?? 0;
   const unverified = info?.unverified ?? 0;
+  const repaired = info?.repaired ?? 0;
   const folder = info?.folder ?? null;
   const foreign = info?.foreign ?? [];
   const foreignMore = info?.foreign_more ?? 0;
@@ -223,6 +224,11 @@ export function DownloadPanel({
         {done && replaced > 0 && (
           <div className="open-url-msg" data-testid="download-replaced">
             {t("download-replaced", { n: replaced, count: formatInt(replaced, l) })}
+          </div>
+        )}
+        {done && repaired > 0 && (
+          <div className="open-url-msg" data-testid="download-repaired">
+            {t("download-repaired", { n: repaired, count: formatInt(repaired, l) })}
           </div>
         )}
         {done && missingCount > 0 && (

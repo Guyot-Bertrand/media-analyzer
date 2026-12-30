@@ -321,6 +321,9 @@ pub struct CopyOutcome {
     /// Fichiers d'une copie précédente gardés sans que le serveur ait donné leur taille : rien ne dit
     /// qu'ils sont encore ceux du serveur.
     pub unverified: u32,
+    /// Fichiers de la copie abîmés depuis (leur taille n'était plus celle de la table, ou un manifeste
+    /// n'avait plus son contenu), remplacés.
+    pub repaired: u32,
     /// Fichiers du dossier qui ne sont pas de la copie ([`MAX_FOREIGN_LISTED`] au plus), et le compte
     /// des autres ; jamais touchés. Celui qui tient la place d'une ressource est dans `missing`.
     pub foreign: Vec<String>,

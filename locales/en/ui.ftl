@@ -2728,6 +2728,10 @@ download-replaced = { $n ->
     [one] { $count } file from a previous copy replaced: its size changed on the server.
    *[other] { $count } files from a previous copy replaced: their size changed on the server.
 }
+download-repaired = { $n ->
+    [one] { $count } damaged file of the copy replaced: it had changed since the copy.
+   *[other] { $count } damaged files of the copy replaced: they had changed since the copy.
+}
 download-unverified = { $n ->
     [one] { $count } file from a previous copy kept unchecked: the server did not give its size.
    *[other] { $count } files from a previous copy kept unchecked: the server did not give their size.
@@ -2753,7 +2757,7 @@ download-cause-link = not written: “{ $path }” is a symbolic link { $outside
     [yes] that leads outside the destination folder
    *[no] that the copy does not follow
 }
-download-cause-occupied = not written: “{ $path }” already exists and was not replaced: nothing proves that the copy wrote it as it is (modified, truncated or from elsewhere); delete or move it, then start the copy again to receive it
+download-cause-occupied = not written: “{ $path }” already exists and was not replaced: nothing proves that the copy wrote it; delete or move it, then start the copy again to receive it
 download-cause-unreadable = unreadable manifest
 download-cause-uncopiable = Representation impossible to copy: its addresses cannot be computed, or no rewritten MPD can designate them
 download-cause-mount = not written: “{ $path }” is another disk, mounted inside the copy

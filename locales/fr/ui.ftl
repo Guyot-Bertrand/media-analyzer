@@ -2728,6 +2728,10 @@ download-replaced = { $n ->
     [one] { $count } fichier d’une copie précédente remplacé : sa taille a changé sur le serveur.
    *[other] { $count } fichiers d’une copie précédente remplacés : leur taille a changé sur le serveur.
 }
+download-repaired = { $n ->
+    [one] { $count } fichier abîmé de la copie remplacé : il avait changé depuis la copie.
+   *[other] { $count } fichiers abîmés de la copie remplacés : ils avaient changé depuis la copie.
+}
 download-unverified = { $n ->
     [one] { $count } fichier d’une copie précédente gardé sans vérification : le serveur n’a pas donné sa taille.
    *[other] { $count } fichiers d’une copie précédente gardés sans vérification : le serveur n’a pas donné leur taille.
@@ -2753,7 +2757,7 @@ download-cause-link = non écrit : « { $path } » est un lien symbolique { $
     [yes] qui mène hors du dossier de destination
    *[no] que la copie ne suit pas
 }
-download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé : rien ne prouve que la copie l’a écrit tel quel (modifié, tronqué ou venu d’ailleurs) ; supprimez-le ou déplacez-le, puis relancez la copie pour le recevoir
+download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé : rien ne prouve que la copie l’a écrit ; supprimez-le ou déplacez-le, puis relancez la copie pour le recevoir
 download-cause-unreadable = manifeste illisible
 download-cause-uncopiable = Representation impossible à copier : ses adresses ne se calculent pas, ou aucun MPD réécrit ne peut les désigner
 download-cause-mount = non écrit : « { $path } » est un autre disque, monté dans la copie

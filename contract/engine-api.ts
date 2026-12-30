@@ -4317,6 +4317,11 @@ replaced?: number | null,
  */
 unverified?: number | null,
 /**
+ * Copie finie, relancée sur une précédente : fichiers de la copie abîmés depuis (tronqués, vidés,
+ * changés), reçus ou écrits de nouveau à leur place ; `null` pour une ressource seule. Ajout de M8g.
+ */
+repaired?: number | null,
+/**
  * Dossier de la copie (chemin complet), dès qu'il existe ; `null` pour une ressource seule, ou si
  * une copie arrêtée n'a rien laissé. Ajout de M8g.
  */

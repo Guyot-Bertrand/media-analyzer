@@ -70,7 +70,7 @@
   lot: M8
   acceptance:
     - "Un lien posé par un autre programme entre le contrôle et l'écriture ne fait rien écrire, supprimer ni lire hors de la copie."
-    - "Un fichier non listé n'est jamais écrasé, déplacé ni supprimé ; il est signalé."
+    - "Un fichier non listé, ou à une place que l'application n'a pas écrite, n'est jamais écrasé, déplacé ni supprimé ; il est signalé. Un lien, un dossier ou un montage à la place d'un fichier n'est jamais suivi. Seule une place que la table dit écrite est réparée (COPY.RESUME.01)."
     - "Sur un système sans la protection du noyau, le repli est défini et la limite dite."
     - "Deux instances ne peuvent pas écrire la même copie."
   levels: [unit]
@@ -84,8 +84,9 @@
   lot: M8
   acceptance:
     - "Reprise : les fichiers complets sont sautés ; un choix élargi étend la copie sans rien renommer."
-    - "Manifestes changés, dont un direct : nouvelle copie « <nom>-2 »."
+    - "Manifestes changés, dont un direct : nouvelle copie, à la nouvelle date un autre jour, « -2 » le même jour."
     - "Un fichier listé dont la taille annoncée a changé est remplacé, quelle que soit la destination."
+    - "Fichier abîmé : à une place que la table dit « copié », un fichier qui n'a plus la taille notée (tronqué, vidé, changé) est téléchargé de nouveau et remplacé, même dans une copie recopiée sans ses dates ; si cela échoue (serveur, place, annulation), il est gardé et la relance suivante réessaie. Un manifeste reçu, ou réécrit dans une copie finie, dont le contenu a changé est remis. Le bilan compte ces remplacements. Limite : un segment abîmé sans changer de taille n'est pas vu."
     - "Les fichiers partiels laissés par un arrêt brutal sont retirés au lancement suivant, un niveau sous la destination, dans les seuls dossiers créés par l'application (table valide)."
   levels: [unit]
   source: "conception M8g, « Reprise, relance, direct »"

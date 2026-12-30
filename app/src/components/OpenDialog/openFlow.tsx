@@ -522,8 +522,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     if (end.state === "done" && end.path !== null) {
       setToOpen({ n: end.id, path: end.path, origin: download.url });
       // Absents à lire, copie lue en ligne, fichiers d'une copie précédente remplacés ou non
-      // vérifiés, fichiers étrangers à la copie : le panneau reste ouvert pour le dire.
-      const said = [end.missing.length, end.missing_more, end.online, end.replaced, end.unverified, end.foreign?.length];
+      // vérifiés, fichiers abîmés remplacés, fichiers étrangers à la copie : le panneau reste ouvert pour le dire.
+      const said = [end.missing.length, end.missing_more, end.online, end.replaced, end.unverified, end.repaired, end.foreign?.length];
       if (said.every((n) => (n ?? 0) === 0)) setDownload(null);
     } else if (end.state === "done") {
       // Fini sans fichier à ouvrir (jamais attendu du moteur) : dit, pas tu (revue M10).

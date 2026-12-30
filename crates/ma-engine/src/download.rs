@@ -303,6 +303,7 @@ impl Downloads {
                 online: None,
                 replaced: None,
                 unverified: None,
+                repaired: None,
                 folder: None,
                 foreign: None,
                 foreign_more: None,
@@ -719,6 +720,8 @@ enum Outcome {
         /// Fichiers d'une copie précédente : remplacés, gardés sans vérification.
         replaced: u32,
         unverified: u32,
+        /// Fichiers abîmés de la copie, remplacés.
+        repaired: u32,
         /// Fichiers du dossier étrangers à la copie, et le compte de ceux qui ne sont pas listés.
         foreign: Vec<String>,
         foreign_more: u64,
@@ -729,7 +732,9 @@ enum Outcome {
 
 /// Émet l'état courant de `entry`.
 pub(crate) fn emit(hub: &EventHub, info: DownloadInfo) {
-    hub.emit(Event::Download { info });
+    hub.emit(Event::Download {
+        info: Box::new(info),
+    });
 }
 
 /// Fin d'un téléchargement qui n'a pas pu commencer (client, espace) : `failed` émis.
@@ -787,6 +792,7 @@ fn run(job: &Job) {
             online,
             replaced,
             unverified,
+            repaired,
             foreign,
             foreign_more,
         } => {
@@ -801,6 +807,7 @@ fn run(job: &Job) {
             i.online = online;
             i.replaced = Some(replaced);
             i.unverified = Some(unverified);
+            i.repaired = Some(repaired);
             i.folder = Some(folder.to_string_lossy().into_owned());
             i.foreign = Some(foreign);
             i.foreign_more = Some(foreign_more);
@@ -1555,6 +1562,7 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
                 online: matches!(copy, LocalCopy::Dash(_)).then_some(out.online),
                 replaced: out.replaced,
                 unverified: out.unverified,
+                repaired: out.repaired,
                 foreign: out.foreign,
                 foreign_more: out.foreign_more,
             }

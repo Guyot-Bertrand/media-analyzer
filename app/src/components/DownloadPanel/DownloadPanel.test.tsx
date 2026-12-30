@@ -370,10 +370,11 @@ describe("download panel", () => {
     act(() =>
       transport.emit({
         type: "download",
-        info: info(6, { url, state: "done", received: 10, files_done: 4, files_total: 4, path: "/home/demo/ws/index.m3u8", replaced: 1, unverified: 2 }),
+        info: info(6, { url, state: "done", received: 10, files_done: 4, files_total: 4, path: "/home/demo/ws/index.m3u8", replaced: 1, unverified: 2, repaired: 3 }),
       }),
     );
     expect(await within(panel).findByTestId("download-replaced")).toHaveTextContent("1 fichier d’une copie précédente remplacé");
+    expect(within(panel).getByTestId("download-repaired")).toHaveTextContent("3 fichiers abîmés de la copie remplacés");
     expect(within(panel).getByTestId("download-unverified")).toHaveTextContent("2 fichiers d’une copie précédente gardés sans vérification");
     expect(within(panel).queryByTestId("download-missing")).toBeNull();
     await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "open", request: { path: "/home/demo/ws/index.m3u8" } }));

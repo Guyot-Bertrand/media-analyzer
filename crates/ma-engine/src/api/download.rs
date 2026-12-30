@@ -260,6 +260,11 @@ pub struct DownloadInfo {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub unverified: Option<u32>,
+    /// Copie finie, relancée sur une précédente : fichiers de la copie abîmés depuis (tronqués, vidés,
+    /// changés), reçus ou écrits de nouveau à leur place ; `null` pour une ressource seule. Ajout de M8g.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub repaired: Option<u32>,
     /// Dossier de la copie (chemin complet), dès qu'il existe ; `null` pour une ressource seule, ou si
     /// une copie arrêtée n'a rien laissé. Ajout de M8g.
     #[serde(default)]

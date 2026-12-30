@@ -242,16 +242,20 @@ exemple.invalid-2026-12-30/
   à chaque fois vers un autre serveur ou un autre chemin.
 - **Playlist retirée du serveur** : une copie qui la contient ne peut plus être complétée. Le message la
   nomme ; déplacer cette copie ou choisir une autre destination pour en faire une nouvelle.
-- **Fichiers étrangers** : un fichier que l'application n'a pas écrit, ou qui a été modifié depuis, n'est ni
-  remplacé ni supprimé ; il est nommé à la fin. Exception : `correspondance.txt` est réécrit à la fin de
-  la copie, même si un autre programme l'a changé entre-temps.
+- **Fichiers étrangers** : un fichier à une place que l'application n'a pas écrite n'est ni remplacé ni
+  supprimé ; il est nommé à la fin. À la place d'un fichier de la copie, il passe pour un fichier abîmé
+  (point suivant) : ne rien ranger sous ces noms. `correspondance.txt` est réécrit à la fin de la copie,
+  même si un autre programme l'a changé entre-temps.
 - **Segment abîmé après la copie** (fichier tronqué, écrasé ou modifié par un autre programme, disque en
-  défaut) : relancer la copie ne le répare pas. S'il a changé de taille, il est signalé ; sinon, rien ne le
-  dit. Supprimer ce fichier, puis relancer la copie : il est de nouveau téléchargé.
+  défaut) : relancer la copie. S'il a changé de taille, il est téléchargé de nouveau et remplacé, et le
+  bilan le compte ; si le serveur ne le donne plus, il est gardé et la raison est dite. S'il a gardé sa
+  taille, rien ne le voit : supprimer ce fichier, puis relancer la copie. Un manifeste changé est remis
+  de même, sauf un manifeste réécrit d'une copie arrêtée : le supprimer, puis relancer. Une
+  `correspondance.txt` abîmée ne se répare pas : la relance fait une nouvelle copie.
 - **Dupliquer une copie** : avec `cp -a`, qui garde les dates. Après `cp -r`, ou avec un outil ou un disque
-  qui arrondit les dates, l'application ne reconnaît plus ses fichiers : elle garde ceux de la bonne taille,
-  mais n'en remplace ni n'en supprime aucun. Un segment qui a changé sur le serveur est alors dit absent de
-  la copie ; un choix plus large, qui demande de réécrire un manifeste, est refusé.
+  qui arrondit les dates, une copie finie se complète et se répare aussi, d'après sa table ; seul un segment
+  que le serveur n'a plus y est gardé, et compté non vérifié. Une copie arrêtée est refusée si un manifeste
+  réécrit doit changer : le supprimer, puis relancer.
 
 **Dossier de destination.** Sont refusés, avec la raison, les chemins que FFmpeg lit mal : « # », « ? »,
 « \ », un caractère de contrôle, « & » suivi plus loin d'un « ; », un dossier qui se lirait vide, « . » ou

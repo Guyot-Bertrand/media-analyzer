@@ -919,8 +919,10 @@ Mesures : `docs/26-mesures-m8g.md`. Limites pour l'utilisateur : `INSTALL.md`, �
   - Sans verrou de fichier, deux instances peuvent écrire la même copie, et ses fichiers partiels ne sont pas balayés.
   - Non essayés pour de vrai : noyau sans `openat2`, montage du même système de fichiers (droits root), système de fichiers sans verrou, sshfs, exFAT.
 - **Reprise** :
-  - La preuve d'un fichier est sa taille et sa date (`.verrou`). Copie dupliquée sans ses dates : rien n'est remplacé ni supprimé ; un fichier de la bonne taille est gardé, même sur un 404 ; si sa taille a changé sur le serveur, il est laissé et dit absent.
-  - Segment altéré : pas réparé, à supprimer à la main ; de même taille, pas vu.
+  - La preuve d'un fichier est sa taille et sa date (`.verrou`). À une place que la table dit « copié », elle n'est pas demandée pour remplacer (Tâche 12c), seulement pour supprimer : copie dupliquée sans ses dates, un fichier de la bonne taille est gardé sur un 404.
+  - Segment abîmé : réparé s'il a changé de taille ; de même taille, pas vu. Un fichier que l'utilisateur a mis à la place d'un segment copié est donc remplacé.
+  - Manifeste réécrit abîmé d'une copie arrêtée, sans preuve : pas réparé, la relance le nomme. `correspondance.txt` abîmée : nouvelle copie.
+  - Arrêt brutal pendant une reprise qui a remplacé un segment dont la taille a changé sur le serveur : jusqu'à la relance, l'ouverture le dit modifié.
   - `correspondance.txt` changée par un autre programme pendant la copie : réécrite à la fin.
   - Redirection vers une autre adresse à chaque fois : jamais reprise.
 - **Lecteurs** : FFmpeg prend `@startNumber` pour un rang dans un modèle à `$Time$` ou une liste, et saute alors le premier segment, en ligne comme dans la copie d'un contenu fini (la copie d'un direct l'évite). Un MPD en direct de durée inconnue reste en direct dans sa copie. VLC ne lit pas un `SegmentBase` dont l'init est un fichier à part (il le cherche à la racine de la copie, sans en sortir).

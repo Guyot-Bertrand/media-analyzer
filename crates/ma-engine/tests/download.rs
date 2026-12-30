@@ -79,7 +79,7 @@ fn wait_download(rx: &EventReceiver, id: DownloadId) -> (Vec<DownloadState>, Dow
                 states.push(info.state);
             }
             if info.state != DownloadState::Running {
-                return (states, info);
+                return (states, *info);
             }
         }
     }
@@ -91,7 +91,7 @@ fn wait_any_end(rx: &EventReceiver) -> DownloadInfo {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
-            Some(Event::Download { info }) if info.state != DownloadState::Running => return info,
+            Some(Event::Download { info }) if info.state != DownloadState::Running => return *info,
             Some(_) => {}
             None => panic!("aucun téléchargement fini en {WAIT:?}"),
         }
@@ -1798,8 +1798,8 @@ fn relaunched_copy_reports_replaced_and_unverified_files() {
     assert_eq!(copy(), (Some(1), Some(1)));
 }
 
-/// Une copie relancée est reprise dans son dossier ; un fichier que l'utilisateur a changé y reste, dit
-/// à la place d'un segment.
+/// Une copie relancée est reprise dans son dossier ; un segment abîmé y est reçu de nouveau et compté ;
+/// un fichier que la copie n'a pas écrit y reste, dit à la place d'un segment.
 #[ma_trace::covers("NET.DL.02", "COPY.SAFE.01", "COPY.RESUME.01")]
 #[test]
 fn a_relaunched_copy_keeps_a_file_it_did_not_write() {
@@ -1818,17 +1818,27 @@ fn a_relaunched_copy_keeps_a_file_it_did_not_write() {
         assert_eq!((info.replaced, info.unverified), (Some(0), Some(0)));
         let path = PathBuf::from(info.path.as_ref().unwrap());
         let folder = copy_folder(&ws.dir().join("downloads"), &server, &path);
-        (folder, info.missing_detail.unwrap())
+        let causes = info.missing_detail.unwrap().into_iter();
+        let causes: Vec<_> = causes.map(|m| m.cause).collect();
+        (folder, causes, info.repaired.unwrap())
     };
-    let (first, missing) = copy();
-    assert_eq!(missing, []);
+    server.fault(&fx.segment(0, 0), Fault::NotFound);
+    let (first, causes, _) = copy();
+    assert!(
+        matches!(&causes[..], [MissingCause::Unreachable { net }] if net.status == Some(404)),
+        "{causes:?}"
+    );
+    server.clear_faults(&fx.segment(0, 0));
     let seg = first.join("v1/seg-00001.ts");
     std::fs::write(&seg, b"temoin").unwrap();
-    let (second, missing) = copy();
-    assert_eq!(first, second);
+    let damaged = first.join("v1/seg-00002.ts");
+    let whole = std::fs::read(&damaged).unwrap();
+    std::fs::write(&damaged, &whole[..100]).unwrap();
+    let (second, causes, repaired) = copy();
+    assert_eq!((&first, repaired), (&second, 1));
+    assert_eq!(std::fs::read(&damaged).unwrap(), whole);
     assert_eq!(std::fs::read(&seg).unwrap(), b"temoin");
     let path = seg.to_str().unwrap().to_owned();
-    let causes: Vec<_> = missing.into_iter().map(|m| m.cause).collect();
     assert_eq!(causes, [MissingCause::Occupied { path }]);
 }
 

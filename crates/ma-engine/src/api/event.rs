@@ -100,7 +100,7 @@ pub enum Event {
     /// Ajout v1 (M8c, NET.DL.01) : état d'un téléchargement ; `running` au plus 4 fois par
     /// seconde (fusionné par téléchargement), chaque changement d'état en file. Accesseur :
     /// `download_info()`.
-    Download { info: DownloadInfo },
+    Download { info: Box<DownloadInfo> },
     /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`,
     /// `decode_mode()` et `report_counts()`, `download_info()` de chaque téléchargement suivi, et
     /// l'issue de chaque ticket d'image encore attendu par `wait_frame`.

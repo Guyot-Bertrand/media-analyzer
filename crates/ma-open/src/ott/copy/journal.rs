@@ -2,9 +2,10 @@
 //! ligne par fichier, écrite **avant** qu'il ne reçoive son nom, avec sa taille et sa date.
 //!
 //! La table dit quels noms sont à la copie, pas si le fichier qui s'y trouve est le sien : un arrêt
-//! brutal, ou l'utilisateur après l'arrêt, peut en avoir mis un autre à une place attendue. Seul un
-//! fichier dont la taille et la date sont au journal est remplacé ou supprimé. Dans le doute (journal
-//! perdu, copie recopiée sans ses dates), rien n'est touché.
+//! brutal, ou l'utilisateur après l'arrêt, peut en avoir mis un autre à une place attendue. À une
+//! place que la table ne dit pas écrite, seul un fichier dont la taille et la date sont au journal est
+//! remplacé ; nulle part un fichier sans cette preuve n'est supprimé. Une place `copie` se passe de
+//! preuve pour être remplacée : voir la réparation, dans `run.rs`.
 //!
 //! Texte, en ajout seul : [`MAGIC`], puis « nom ⇥ taille ⇥ date » en nanosecondes. Un nom peut avoir
 //! plusieurs lignes : arrêtée entre la ligne et le renommage, la copie a encore l'ancien fichier. Une

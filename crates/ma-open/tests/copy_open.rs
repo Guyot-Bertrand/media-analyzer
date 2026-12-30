@@ -1214,13 +1214,15 @@ fn interrupted_copy_is_never_green() {
     made.expected(late);
     made.put(late, &bytes);
     let root = made.done();
-    // La taille d'une table en cours ne fait pas foi.
+    // La taille d'un fichier « copie » fait foi, même dans une table en cours : autre, il est abîmé.
     let copy = found(&root);
     let (seg, address) = (
         copies::name("v1/seg-00001.ts"),
         h.server.url(&h.fx.segment(0, 0)),
     );
-    assert_eq!(copy.state(&address), State::Local(&seg, None));
+    let len = std::fs::metadata(root.parent().unwrap().join("v1/seg-00001.ts"));
+    let len = len.unwrap().len();
+    assert_eq!(copy.state(&address), State::Local(&seg, Some(len)));
 
     let (m, r) = opened(&root).unwrap();
     let msgs = control(&m, &r);

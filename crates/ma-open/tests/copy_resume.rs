@@ -19,7 +19,7 @@ use ma_open::ott::RepRef;
 use ma_open::ott::copy::dir::CopyDir;
 use ma_open::ott::copy::names::{CopyDate, CopyName, Names};
 use ma_open::ott::copy::resume::{Folder, Launch, candidates, folder, launch, sweep_copies};
-use ma_open::ott::copy::table::{Entry, TABLE, TableChoice, Why};
+use ma_open::ott::copy::table::{Entry, TABLE, TableChoice};
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyOutcome, CopyPlan, CopyTarget,
     DashCopyChoice, MissingReason, PlanLimits, plan_dash, plan_hls, plan_hls_with,
@@ -598,13 +598,184 @@ fn unlisted_file_is_reported_and_kept() {
     let out = h.run(&CopyChoice::default());
     assert_eq!((out.foreign.len(), out.foreign_more), (100, 103));
     witness(&folder.join("v1/seg-00009.ts"));
-    // Le segment altéré n'est plus celui de la copie : ni remplacé, ni tu.
-    let seg = folder.join("v1/seg-00001.ts");
-    std::fs::write(&seg, b"temoin").unwrap();
+}
+
+/// Dates des fichiers de `folder` perdues, comme par `cp -r` : le journal ne prouve plus rien.
+fn undated(folder: &Path) {
+    for f in walk(folder) {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(folder.join(f))
+            .unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    }
+}
+
+/// Contenu de chaque fichier de `folder` hors de la table et du verrou.
+fn contents(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    let all = state(folder).into_iter();
+    let all = all.filter(|(f, _)| f != TABLE && f != ".verrou");
+    all.map(|(f, (bytes, ..))| (f, bytes)).collect()
+}
+
+/// Segment tronqué, vidé, allongé ou remplacé par un autre fichier depuis la copie : reçu de nouveau et
+/// remplacé, même dans une copie recopiée sans ses dates ; les autres ne sont pas redemandés.
+#[covers("COPY.RESUME.01", "NET.DL.02")]
+#[test]
+fn a_damaged_segment_is_received_again() {
+    for dated in [true, false] {
+        let h = hls(1, 5);
+        let folder = h.run(&CopyChoice::default()).folder;
+        let whole = contents(&folder);
+        let seg = |k: usize| folder.join(format!("v1/seg-0000{k}.ts"));
+        std::fs::write(seg(1), &whole["v1/seg-00001.ts"][..1000]).unwrap();
+        std::fs::write(seg(2), b"").unwrap();
+        let more = [&whole["v1/seg-00003.ts"][..], b"x"].concat();
+        std::fs::write(seg(3), more).unwrap();
+        plant(&folder, "v1/seg-00004.ts");
+        if !dated {
+            undated(&folder);
+        }
+        let from = h.server.requests().len();
+        let out = h.run(&CopyChoice::default());
+        assert_eq!(out.folder, folder);
+        assert_eq!(reasons(&out), [&MissingReason::Refused; 0], "{dated}");
+        let counts = (out.repaired, out.replaced, out.unverified);
+        assert_eq!(counts, (4, 0, 0), "{dated}");
+        assert_eq!(contents(&folder), whole, "{dated}");
+        let mut asked = h.gets(from);
+        asked.retain(|p| p.contains("/seg"));
+        asked.sort();
+        let want: Vec<String> = (0..4).map(|k| h.segment(0, k)).collect();
+        assert_eq!(asked, want, "{dated}");
+        // Réparée : plus rien à dire.
+        assert_eq!(h.run(&CopyChoice::default()).repaired, 0);
+    }
+}
+
+/// Réparation impossible (serveur, réponse qui n'est pas un média, place, annulation) : le fichier présent
+/// est gardé avec sa raison, la copie le dit abîmé à l'ouverture, et la relance suivante le répare.
+#[covers("COPY.RESUME.01", "COPY.SAFE.01", "COPY.OPEN.01")]
+#[test]
+fn a_failed_repair_keeps_the_file() {
+    let unreachable = |s| MissingReason::Unreachable(NetErrorKind::Status(s));
+    for (fault, budget, why) in [
+        (Some(Fault::Status(503)), NO_LIMIT, Some(unreachable(503))),
+        (Some(Fault::NotFound), NO_LIMIT, Some(unreachable(404))),
+        (
+            Some(Fault::Redirect("/master.m3u8".to_owned())),
+            NO_LIMIT,
+            Some(MissingReason::NotMedia),
+        ),
+        (None, 20_000, None),
+        (None, NO_LIMIT, None),
+    ] {
+        let h = hls(1, 3);
+        let one = h.run(&CopyChoice::default());
+        let folder = one.folder;
+        let whole = contents(&folder);
+        plant(&folder, "v1/seg-00002.ts");
+        if let Some(fault) = fault {
+            h.server.fault(&h.fx.segment(0, 1), fault);
+        }
+        let p = h.plan(&CopyChoice::default());
+        let old = CopyTarget::Existing(folder.clone());
+        let stop = AtomicBool::new(false);
+        let halted = budget == NO_LIMIT && why.is_none();
+        let out = copy_with(&p, h.dest.path(), &old, 1, &budget, &stop, &|x| {
+            stop.store(halted && x.files_done == 1, Ordering::SeqCst);
+        });
+        match (&why, &out) {
+            (Some(why), Ok(out)) => {
+                assert_eq!(reasons(out), [why]);
+                assert_eq!((out.repaired, out.replaced), (0, 0));
+            }
+            (None, Err(CopyError::NoSpace { .. })) if !halted => {}
+            (None, Err(CopyError::Net(e))) if halted && e.kind == NetErrorKind::Cancelled => {}
+            _ => panic!("{why:?} {out:?}"),
+        }
+        witness(&folder.join("v1/seg-00002.ts"));
+        assert_eq!(table(&folder).head.done, why.is_some(), "{why:?}");
+        let (_, r) = opened(&one.manifest).expect("copie ouverte");
+        let read = r.open(&ma_open::Location::Url(h.server.url(&h.fx.segment(0, 1))));
+        let altered = matches!(
+            &read,
+            Err(ma_io::IoError::Net {
+                kind: NetErrorKind::CopyAltered,
+                ..
+            })
+        );
+        assert!(altered, "{why:?} {:?}", read.err());
+        h.server.clear_faults(&h.fx.segment(0, 1));
+        let out = h.run(&CopyChoice::default());
+        assert_eq!((out.folder, out.repaired), (folder.clone(), 1), "{why:?}");
+        assert_eq!(contents(&folder), whole, "{why:?}");
+    }
+}
+
+/// Un lien ou un dossier à la place d'un segment copié n'est ni suivi ni remplacé.
+#[covers("COPY.SAFE.01")]
+#[test]
+fn only_a_file_is_repaired() {
+    let h = hls(1, 3);
+    let folder = h.run(&CopyChoice::default()).folder;
+    let away = h.dest.path().join("ailleurs");
+    std::fs::write(&away, b"temoin").unwrap();
+    let [link, dir] = [1, 2].map(|k| folder.join(format!("v1/seg-0000{k}.ts")));
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&away, &link).unwrap();
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    plant(&dir, "mien");
+    for _ in 0..2 {
+        let out = h.run(&CopyChoice::default());
+        let got = reasons(&out);
+        assert!(
+            matches!(
+                got[..],
+                [MissingReason::Link { .. }, MissingReason::Occupied { .. }]
+            ),
+            "{got:?}"
+        );
+        assert_eq!(out.repaired, 0);
+        witness(&away);
+        assert!(link.is_symlink());
+        witness(&dir.join("mien"));
+    }
+}
+
+/// Manifeste réécrit ou reçu, abîmé dans une copie finie : remis, dates perdues ou non. D'une copie
+/// arrêtée, un manifeste réécrit non prouvé reste celui d'un autre programme.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn a_damaged_manifest_is_written_again() {
+    for dated in [true, false] {
+        let h = hls(1, 2);
+        let folder = h.run(&CopyChoice::default()).folder;
+        let whole = contents(&folder);
+        for f in ["master.m3u8", "v1/index.m3u8", "origine/v1-index.m3u8"] {
+            plant(&folder, f);
+        }
+        if !dated {
+            undated(&folder);
+        }
+        let out = h.run(&CopyChoice::default());
+        assert_eq!((out.folder, out.repaired), (folder.clone(), 3), "{dated}");
+        assert_eq!(contents(&folder), whole, "{dated}");
+        assert_eq!(h.run(&CopyChoice::default()).repaired, 0);
+    }
+}
+
+/// Copie recopiée sans ses dates, puis élargie : ses manifestes sont réécrits, sans être dits abîmés.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn an_undated_copy_is_extended() {
+    let h = hls(2, 2);
+    let folder = h.run(&variants(&[0])).folder;
+    undated(&folder);
     let out = h.run(&CopyChoice::default());
-    let taken = MissingReason::Occupied { path: seg.clone() };
-    assert_eq!(reasons(&out), [&taken]);
-    witness(&seg);
+    assert_eq!((out.folder, out.repaired), (folder, 0));
+    assert_eq!(out.missing.len(), 0);
 }
 
 /// Copie élargie, interrompue : l'ancienne s'ouvre toujours, et se dit incomplète.
@@ -782,28 +953,22 @@ fn a_foreign_lock_file_is_not_written() {
 }
 
 /// Dossier recopié sans ses dates : le journal ne prouve plus rien. Les segments de la bonne taille
-/// sont gardés ; ceux que le serveur a changés, ou qu'il n'a plus, sont laissés et dits.
+/// sont gardés ; celui que le serveur a changé est remplacé ; celui qu'il n'a plus est gardé, et dit.
 #[covers("COPY.RESUME.01", "COPY.SAFE.01")]
 #[test]
-fn a_copy_without_its_dates_is_kept_not_replaced() {
+fn a_copy_without_its_dates_is_still_resumed() {
     let h = hls(1, 3);
     let folder = h.run(&CopyChoice::default()).folder;
-    for f in walk(&folder) {
-        let f = std::fs::File::options()
-            .write(true)
-            .open(folder.join(f))
-            .unwrap();
-        f.set_modified(SystemTime::UNIX_EPOCH).unwrap();
-    }
+    undated(&folder);
     let good = std::fs::read(folder.join("v1/seg-00002.ts")).unwrap();
     h.serve(1, &good[188..]);
     h.server.fault(&h.fx.segment(0, 2), Fault::NotFound);
     let out = h.run(&CopyChoice::default());
     assert_eq!(out.folder, folder);
-    let path = folder.join("v1/seg-00002.ts");
-    assert_eq!(std::fs::read(&path).unwrap(), good);
-    assert_eq!(reasons(&out), [&MissingReason::Occupied { path }]);
-    assert_eq!((out.replaced, out.unverified), (0, 1));
+    let now = std::fs::read(folder.join("v1/seg-00002.ts")).unwrap();
+    assert_eq!(now, good[188..]);
+    assert_eq!(out.missing.len(), 0);
+    assert_eq!((out.replaced, out.unverified, out.repaired), (1, 1, 0));
     assert!(folder.join("v1/seg-00003.ts").exists());
 }
 
@@ -913,13 +1078,49 @@ fn a_file_put_while_room_is_asked_is_kept() {
     let path = folder.join(name);
     witness(&path);
     assert_eq!(reasons(&out), [&MissingReason::Occupied { path }]);
+
+    // Segment abîmé, que rien ne prouve : seul le fichier jugé est remplacé, pas celui posé depuis.
+    let h = hls(1, 2);
+    let folder = h.run(&CopyChoice::default()).folder;
+    std::fs::write(folder.join(name), b"").unwrap();
+    let done = AtomicBool::new(false);
+    let budget = OnAllow(folder.clone(), |at: &Path| {
+        if noted(at, name) == 2 && !done.swap(true, Ordering::SeqCst) {
+            plant(at, name);
+        }
+    });
+    let old = CopyTarget::Existing(folder.clone());
+    let p = h.plan(&CopyChoice::default());
+    let out = copy_with(&p, h.dest.path(), &old, 1, &budget, &none, &|_| {}).unwrap();
+    let path = folder.join(name);
+    witness(&path);
+    assert_eq!(reasons(&out), [&MissingReason::Occupied { path }]);
+    assert_eq!(out.repaired, 0);
 }
 
-/// Un segment de la copie changé depuis n'est pas dit « copié » par la table d'une reprise arrêtée,
-/// même si son nom est connu de la table et du journal.
+/// Segment remplacé parce que le serveur l'a changé, puis copie arrêtée : la table en cours note sa
+/// nouvelle taille, et il n'est pas dit abîmé.
+#[covers("COPY.TABLE.01", "COPY.OPEN.01")]
+#[test]
+fn a_segment_replaced_before_a_stop_is_not_called_damaged() {
+    let h = hls(1, 3);
+    let one = h.run(&CopyChoice::default());
+    h.serve(0, &h.served(0)[188..]);
+    let old = CopyTarget::Existing(one.folder.clone());
+    h.stopped(&h.plan(&CopyChoice::default()), &old, 1);
+    assert!(!table(&one.folder).head.done);
+    let now = std::fs::read(one.folder.join("v1/seg-00001.ts")).unwrap();
+    assert_eq!(now, h.served(0));
+    let (_, r) = opened(&one.manifest).expect("copie ouverte");
+    let url = h.server.url(&h.fx.segment(0, 0));
+    assert!(r.open(&ma_open::Location::Url(url)).is_ok());
+}
+
+/// Un segment abîmé reste cité à sa taille d'avant par la table d'une reprise : arrêtée là, la copie le dit
+/// abîmé, et la relance suivante le répare.
 #[covers("COPY.TABLE.01", "COPY.SAFE.01")]
 #[test]
-fn a_changed_segment_is_not_listed_as_copied() {
+fn a_damaged_segment_stays_listed_at_its_size() {
     let h = hls(1, 3);
     let folder = h.run(&CopyChoice::default()).folder;
     plant(&folder, "v1/seg-00002.ts");
@@ -936,16 +1137,14 @@ fn a_changed_segment_is_not_listed_as_copied() {
     h.serve(2, &h.served(2)[188..]);
     copy_with(&p, h.dest.path(), &old, 1, &budget, &none, &|_| {}).unwrap();
     let seen = seen.into_inner().unwrap().expect("table en cours");
-    assert!(matches!(seen[0], Entry::Copied { .. }), "{seen:?}");
-    let place = matches!(
-        &seen[1],
-        Entry::Absent {
-            why: Why::Place,
-            ..
-        }
-    );
-    assert!(place, "{seen:?}");
-    witness(&folder.join("v1/seg-00002.ts"));
+    let len = |e: &Entry| match e {
+        Entry::Copied { len, .. } => Some(*len),
+        _ => None,
+    };
+    let want = h.served(1).len() as u64;
+    assert_eq!(len(&seen[1]), Some(want), "{seen:?}");
+    let now = std::fs::read(folder.join("v1/seg-00002.ts")).unwrap();
+    assert_eq!(now, h.served(1));
 }
 
 /// Le choix demandé tient dans le budget, pas son cumul avec celui de la copie : une copie neuve, qui

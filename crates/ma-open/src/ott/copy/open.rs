@@ -242,8 +242,8 @@ impl LocalCopy {
         self.index.get(&key(u)).copied()
     }
 
-    /// État de l'adresse `u`. Table `en-cours` : le fichier présent fait foi, `copie` disant seulement
-    /// qu'il était là quand elle a été écrite.
+    /// État de l'adresse `u`. Table `en-cours` : un fichier attendu mais présent fait foi ; un fichier
+    /// `copie` doit avoir la taille notée, sinon il est abîmé, ou remplacé avant un arrêt brutal.
     #[must_use]
     pub fn state(&self, u: &Url) -> State<'_> {
         match self.row(u) {
@@ -258,12 +258,16 @@ impl LocalCopy {
                 Entry::Uncopiable { .. } => State::NotCopied(NotCopied::Uncopiable),
                 // Sans adresse : jamais trouvée par elle.
                 Entry::Foreign { .. } => State::NotCopied(NotCopied::Unlisted),
-                Entry::Copied { local, .. } | Entry::Expected { local, .. } => {
+                e @ (Entry::Copied { local, .. } | Entry::Expected { local, .. }) => {
+                    let len = match e {
+                        Entry::Copied { len, .. } => Some(*len),
+                        _ => None,
+                    };
                     match self.dir.read(local) {
                         Err(DirError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                             State::NotCopied(NotCopied::Pending)
                         }
-                        _ => State::Local(local, None),
+                        _ => State::Local(local, len),
                     }
                 }
             },

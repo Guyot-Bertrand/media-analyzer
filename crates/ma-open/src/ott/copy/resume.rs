@@ -352,21 +352,35 @@ fn same_names(plan: &CopyPlan, table: &Table, cancel: &AtomicBool) -> Result<boo
     Ok(same)
 }
 
-/// Octets des ressources du plan que la table cite et dont le fichier est là.
+/// Octets des ressources du plan que la table cite et dont le fichier est là ; abîmé, il est à recevoir de
+/// nouveau, et ne compte pas.
 fn present(
     dir: &CopyDir,
     plan: &CopyPlan,
     table: &Table,
     cancel: &AtomicBool,
 ) -> Result<u64, CopyError> {
-    let known: HashSet<_> = named(table).map(|(_, n)| n).collect();
+    let known: HashMap<_, _> = table
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Copied { local, len, .. } => Some((local, Some(*len))),
+            Entry::Absent { local, .. } | Entry::Expected { local, .. } => Some((local, None)),
+            Entry::Remote { .. } | Entry::Uncopiable { .. } | Entry::Foreign { .. } => None,
+        })
+        .collect();
     let mut ticker = Ticker { n: 0, cancel };
     let mut sum = 0u64;
-    for item in plan.items.iter().filter(|i| known.contains(&i.name)) {
+    for item in &plan.items {
         if ticker.tick() {
             return Err(cancelled(&plan.origin));
         }
-        if let Ok(m) = dir.read(&item.name).and_then(|f| Ok(f.metadata()?)) {
+        let Some(noted) = known.get(&item.name) else {
+            continue;
+        };
+        if let Ok(m) = dir.read(&item.name).and_then(|f| Ok(f.metadata()?))
+            && noted.is_none_or(|n| n == m.len())
+        {
             sum = sum.saturating_add(m.len());
         }
     }
