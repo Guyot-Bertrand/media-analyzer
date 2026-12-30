@@ -3,6 +3,8 @@
 Statut : approuvée par le porteur le 2026-12-30, avec ses choix « (proposition) ». Contour : `2026-12-25-m9-contour.md`. Approche A choisie par le porteur le 2026-12-30.
 Les points marqués « (proposition) » sont des choix du rédacteur, à confirmer.
 
+**Découpage (porteur, 2026-12-30)** : ce document est M9-0b ; la navigation passe avant, en M9-0a (`2026-12-30-m9-0a-navigation-design.md`). Les maquettes (HANDOFF, M9) amendent ce qui suit : la piste se choisit dans l'arbre (pas de sélecteur au-dessus de la bande) ; sur une piste audio, pas d'onglet Vidéo ni d'image à l'écran (seul son numéro est cité) ; onglet « Trames » jusqu'à M9b (porteur) ; débit par piste et vue Pistes viennent de M9-0a.
+
 ## Intention
 
 M9 donne à l'audio un diagnostic du même niveau que la vidéo, pour un opérateur technique qui vérifie la conformité d'un flux. M9-0 en est le socle : ouvrir un média qui n'a pas de vidéo, et pouvoir se placer sur une trame audio comme sur une image. Il ne juge encore rien de l'audio.
