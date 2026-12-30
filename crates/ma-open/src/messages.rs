@@ -843,7 +843,7 @@ pub(crate) const PASS_AU_SKIPPED: MsgDef = MsgDef {
     params: &["count", "first"],
 };
 /// Contrôle vidéo : images d'avant le premier point d'accès qui citent des jeux de paramètres absents, non
-/// jugées ; `access` : `later` (bord normal), `late_pmt` (PMT venue tard), `lost` (paquets perdus avant elles),
+/// jugées ; `access` : `later` (bord normal), `before_pmt` (vidéo commencée avant la PMT), `lost` (paquets perdus avant elles),
 /// ou `none` si le fichier n'a aucun point d'accès.
 pub(crate) const PASS_BEFORE_ACCESS: MsgDef = MsgDef {
     id: "vid-pass-before-access",

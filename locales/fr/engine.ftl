@@ -1216,7 +1216,7 @@ vid-pass-before-access = Contrôle vidéo : { $count ->
    *[other] { $count } images n'ont pas été jugées (la première : image { $first }, ordre de décodage, à partir de 0)
 }. { $access ->
     [none] Des paramètres (SPS, PPS) manquent, et aucun point d'accès n'a été lu dans le fichier : la vidéo ne peut pas être jugée. Si le flux en contient, une capture plus longue permettra de la juger
-    [late_pmt] Des paramètres (SPS, PPS) manquent avant le premier point d'accès lu : la table (PMT) qui déclare la vidéo est arrivée tard, et ce qui la précède n'a pas été lu
+    [before_pmt] Des paramètres (SPS, PPS) manquent avant le premier point d'accès lu : la vidéo commence avant la table (PMT) qui la déclare, et ce qui précède cette table n'a pas été lu
     [lost] Des paramètres (SPS, PPS) manquent avant le premier point d'accès lu : des paquets ont été perdus depuis le début du fichier, et ont pu les emporter
    *[later] Avant le premier point d'accès, des paramètres (SPS, PPS) manquent : c'est normal pour une capture prise en cours de diffusion
 }.

@@ -264,8 +264,8 @@ struct TrackPass<'a> {
     unread: bool,
     resumed_at: Option<u64>,
     /// Les images lues sont d'avant le premier point d'accès : leurs jeux de paramètres absents ne sont pas
-    /// une faute. Jamais dans un MP4, qui a ses jeux à part ; fini aussi à la première image illisible, dont
-    /// la perte est alors la cause des absences.
+    /// une faute. Jamais dans un MP4, qui a ses jeux à part ; fini aussi à la première image illisible
+    /// après la tête, dont la perte est alors la cause des absences.
     early: Option<Unread>,
     /// Un point d'accès a été lu.
     access: bool,
@@ -871,8 +871,13 @@ fn feed_ts(
             p.stale = true;
             if damaged {
                 (p.unread, p.resumed_at) = (true, None);
-            } else {
-                p.early = p.early.max(p.early.map(|_| Unread::LatePmt));
+            }
+            // La 1re entrée est coupée en tête : ce qui la précède est d'avant la capture, et les paramètres
+            // absents ensuite ne sont toujours pas une faute.
+            match (damaged, i) {
+                (false, _) => p.early = p.early.max(p.early.map(|_| Unread::BeforePmt)),
+                (true, 0) => p.early = p.early.map(|_| Unread::Lost),
+                (true, _) => p.end_early(),
             }
             p.before = Some(Before {
                 start,
@@ -896,6 +901,7 @@ fn feed_ts(
             }
             p.stale = true;
             (p.unread, p.resumed_at) = (true, None);
+            p.end_early();
             return Ok(fed);
         }
     }
@@ -1858,9 +1864,6 @@ impl Walk<'_> {
                 p.end_early();
             }
             let fed = target.feed(&self.reader, p, i, &mut self.buf, stopped)?;
-            if p.unread {
-                p.end_early();
-            }
             if let Some(why) = fed.start_lost {
                 if let Some(c) = &mut p.conform {
                     c.start_lost(i, (fed.place, why), &from, sink)?;

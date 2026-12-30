@@ -219,8 +219,9 @@ pub(crate) enum Unread {
     /// La capture commence après eux : bord normal.
     #[default]
     Start,
-    /// La PMT est venue tard : ils ont pu passer avant elle, sans être lus.
-    LatePmt,
+    /// La vidéo commence avant la PMT, qui n'est pas venue aussitôt, ou que rien ne date : ils ont pu passer
+    /// avant elle, sans être lus.
+    BeforePmt,
     /// Des paquets perdus depuis le début ont pu les emporter.
     Lost,
     /// Aucun point d'accès n'a été lu : rien n'est jugé.
@@ -251,7 +252,7 @@ impl Early {
         let (idx, place) = self.images.first?;
         let access = match self.why(found)? {
             Unread::Start => "later",
-            Unread::LatePmt => "late_pmt",
+            Unread::BeforePmt => "before_pmt",
             Unread::Lost => "lost",
             Unread::NoAccess => "none",
         };
@@ -517,7 +518,7 @@ impl Conform {
     pub fn before_access(&mut self, why: Unread) {
         self.gaps.insert(Gap::whole(match why {
             Unread::Start => BEFORE_ACCESS,
-            Unread::LatePmt => BEFORE_PMT,
+            Unread::BeforePmt => BEFORE_PMT,
             Unread::Lost => DAMAGED,
             Unread::NoAccess => NO_ACCESS_POINT,
         }));

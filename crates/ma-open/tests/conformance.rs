@@ -767,6 +767,45 @@ fn pictures_before_the_first_access_point_are_not_accused() {
     }
 }
 
+/// Erreur de continuité, sur n'importe quel PID, avant le premier début de PES d'une capture prise en cours de GOP :
+/// l'image de tête n'est peut-être pas coupée par le début du fichier, mais le flux n'est pas accusé des
+/// paramètres d'avant lui.
+#[covers("LOST.ANA.01", "VCONF.RUN.01")]
+#[test]
+fn a_loss_in_the_head_accuses_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10"] {
+        let ts = std::fs::read(corpus_file(name)).unwrap();
+        let map = picture_map(&ts, VIDEO_PID);
+        let second = (1..map.len()).find(|&i| map[i].kind == 'I').unwrap();
+        let from = map[second - 5].packets[1];
+        let mut cut = cut_before(&ts, from);
+        // Deux paquets d'un autre PID, compteurs 0 puis 5, après la PAT et la PMT remises.
+        let at = cut.len() - (ts.len() - usize::try_from(from).unwrap() * 188);
+        let other = [0x10, 0x15].map(|cc| {
+            let mut p = [0xAA; 188];
+            p[..4].copy_from_slice(&[0x47, 0x01, 0xF0, cc]);
+            p
+        });
+        cut.splice(at..at, other.concat());
+        let path = write_temp(&dir, "head.ts", &cut);
+        let (missing, said, gaps) = early(&path, "vid-pass-before-access");
+        let media = open(&path);
+        checked(media.as_ref(), options(Enabled::default()));
+        let head = media.frame_info(first_video(media.as_ref()), 0);
+        let head = head.unwrap().unwrap().integrity;
+        assert!(
+            matches!(head, Integrity::StartLost(l) if l.why == LostWhy::PesStart),
+            "{name} : {head:?}"
+        );
+        assert_eq!(missing, [], "{name}");
+        assert_eq!(said, [(4, 1, "lost".to_owned())], "{name}");
+        let whys: Vec<_> = gaps.iter().map(|g| g.why).collect();
+        assert!(whys.contains(&"start_lost"), "{name} : {whys:?}");
+        assert!(!whys.contains(&"before_access"), "{name} : {whys:?}");
+    }
+}
+
 /// Premier point d'accès perdu : les images suivantes ne manquent pas de leurs paramètres parce que la capture
 /// est prise en cours de diffusion, mais parce que des paquets ont été perdus.
 #[covers("LOST.ANA.01", "VCONF.RUN.01")]
@@ -842,7 +881,7 @@ fn a_late_pmt_is_not_called_normal() {
         let late = write_temp(&dir, "late.ts", &late);
         let (missing, said, gaps) = early(&late, "vid-pass-before-access");
         assert_eq!(missing, [], "{name}");
-        assert_eq!(said, [(4, 1, "late_pmt".to_owned())], "{name}");
+        assert_eq!(said, [(4, 1, "before_pmt".to_owned())], "{name}");
         let whys: Vec<_> = gaps.iter().map(|g| g.why).collect();
         assert!(whys.contains(&"before_pmt"), "{name} : {whys:?}");
         assert!(!whys.contains(&"before_access"), "{name} : {whys:?}");
