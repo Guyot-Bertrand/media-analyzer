@@ -395,6 +395,17 @@
   font-size: var(--fs-mono);
 }
 
+/* Résultats d'anciens réglages TR 101 290 : dit sous la barre d'outils, dont le bouton les refait. */
+.tr-outdated {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+}
+
 /* Bandeau segment d'une variante (TransportView.dc.html) : encadré bg-2 au-dessus des indicateurs,
    boutons de 24 px, champs clé (text-3, 11 px) / valeur (mono), origine en lettre L / R, URI copiable. */
 .tr-seg {

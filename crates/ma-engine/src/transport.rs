@@ -238,6 +238,7 @@ pub(crate) fn dashboard(
             states: Vec::new(),
             summary: Vec::new(),
             indicators: Vec::new(),
+            outdated: false,
         });
     };
     let store = media.store();
@@ -269,6 +270,7 @@ pub(crate) fn dashboard(
         states: kept.into_iter().map(convert::indicator_row).collect(),
         summary,
         indicators,
+        outdated: false,
     })
 }
 

@@ -214,7 +214,7 @@ impl TsReader {
         let FormatKind::Ts { format, start } = kind else {
             return Err(OpenError::Unrecognized);
         };
-        let downloaded = matches!(file, Source::Http(_));
+        let downloaded = matches!(file, Source::Http(_)) && !file.is_in_memory();
         let mut analysis = self.analysis.clone();
         if extras.ott.is_some() {
             analysis.discontinuities = Arc::clone(&extras.discontinuities);

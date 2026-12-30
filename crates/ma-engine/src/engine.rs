@@ -4353,12 +4353,17 @@ impl Engine {
         let reply = self
             .transport_source(session, AnalysisKind::Tr101290)
             .and_then(|(media, snap)| {
+                let s = self.open_session(session)?;
+                let outdated = self.core.tr_outdated(&s, media.as_ref());
                 self.core.sched.query_api(
                     session,
                     "tr_dashboard",
                     |value| JobResult::TrDashboard { value },
                     JobResult::into_tr_dashboard,
-                    move |_ctx| transport::dashboard(media.as_ref(), snap, &pids, ReadLane::Query),
+                    move |_ctx| {
+                        let d = transport::dashboard(media.as_ref(), snap, &pids, ReadLane::Query)?;
+                        Ok(TrDashboard { outdated, ..d })
+                    },
                 )
             });
         self.still_open(session)?;

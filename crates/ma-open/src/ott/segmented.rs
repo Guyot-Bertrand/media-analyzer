@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use ma_hls::ByteRange;
-use ma_io::{Cancel, IoError, Locality, NetErrorKind, ReadAt, Source, SourceImpl, path_locality};
+use ma_io::{Cancel, IoError, Locality, NetErrorKind, ReadAt, SourceImpl, path_locality};
 use ma_store::{SegCache, StoreError};
 use url::Url;
 
@@ -209,11 +209,7 @@ fn size_one(resolver: &dyn Resolver, url: &Url) -> Result<SizedSeg, IoError> {
             url: shown_url(url),
         });
     }
-    let in_memory = match &src {
-        Source::Http(s) | Source::Segmented(s) => s.is_in_memory(),
-        _ => false,
-    };
-    let bytes = if in_memory {
+    let bytes = if src.is_in_memory() {
         Some(read_range(&src, 0..len)?)
     } else {
         None

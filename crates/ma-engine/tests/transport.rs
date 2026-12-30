@@ -600,6 +600,25 @@ fn http_ts_waits_for_a_request_and_says_why() {
     }
 }
 
+/// Petit fichier d'un serveur sans lecture partielle : lu d'un bloc à l'ouverture, il est en mémoire. L'analyser ne
+/// télécharge plus rien : rien n'attend.
+#[ma_trace::covers("VCONF.RUN.01", "BUF.PASS.01")]
+#[test]
+fn http_ts_held_in_memory_starts_alone() {
+    let path = corpus_file("ts_ref");
+    let server = TestServer::start(path.parent().unwrap().to_owned());
+    let name = format!("/{}", path.file_name().unwrap().to_str().unwrap());
+    server.fault(&name, ma_testkit::http::Fault::NoRange);
+    let t = engine_with_hooks(hooked_mode(DecodeModeName::Hardware));
+    let s = t.open_url(server.url(&name).as_str()).expect("open_url");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    for k in [AnalysisKind::Tr101290, AnalysisKind::Syntax] {
+        assert!(wait_until(WAIT, || status(&t, s, k).auto.is_some()));
+        let a = status(&t, s, k);
+        assert_eq!((a.auto, a.wait), (Some(true), None), "{k:?}");
+    }
+}
+
 /// Variante HLS en TS : ses segments, lus en entier à l'indexation, restent en cache ; ses analyses partent
 /// seules.
 #[ma_trace::covers("VCONF.RUN.01")]
@@ -1395,6 +1414,47 @@ fn changing_a_tr_setting_relaunches_only_tr() {
     st.video.jump_gops = 2;
     t.set_settings(st).expect("réglages");
     assert_eq!(analysis_jobs(&t, s).len(), 3);
+}
+
+/// Média à télécharger : un réglage changé ne relance rien, mais les résultats gardés disent qu'ils sont ceux des
+/// anciens réglages, jusqu'à une demande ou au retour des réglages.
+#[ma_trace::covers("VCONF.RUN.01")]
+#[test]
+fn a_tr_setting_change_never_downloads_again_alone() {
+    let path = corpus_file("ts_ref");
+    let server = TestServer::start(path.parent().unwrap().to_owned());
+    let url = server.url(&format!("/{}", path.file_name().unwrap().to_str().unwrap()));
+    let t = engine_with_hooks(hooked_mode(DecodeModeName::Hardware));
+    let s = t.open_url(url.as_str()).expect("open_url");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let shift = |ms: i64| {
+        let mut st = t.settings();
+        let now = i64::from(st.tr101290.pat_interval_ms);
+        st.tr101290.pat_interval_ms = u32::try_from(now + ms).unwrap();
+        t.set_settings(st).expect("réglages");
+    };
+    shift(10);
+    assert!(!dashboard(&t, s).outdated, "aucune analyse");
+    let kinds = [AnalysisKind::Tr101290, AnalysisKind::Bitrate];
+    for job in start(&t, s, &kinds) {
+        assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    }
+    assert!(!dashboard(&t, s).outdated);
+    let (jobs, before) = (analysis_jobs(&t, s).len(), settled_requests(&server));
+
+    shift(100);
+    assert_eq!(analysis_jobs(&t, s).len(), jobs, "rien ne repart seul");
+    assert_eq!(settled_requests(&server), before);
+    let kept = dashboard(&t, s);
+    assert!(kept.outdated && !kept.indicators.is_empty());
+    shift(-100);
+    assert!(!dashboard(&t, s).outdated, "réglages revenus");
+
+    shift(100);
+    for job in start(&t, s, &kinds) {
+        assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    }
+    assert!(!dashboard(&t, s).outdated);
 }
 
 #[test]

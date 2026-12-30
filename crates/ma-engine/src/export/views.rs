@@ -1607,6 +1607,7 @@ mod tests {
                 summary(TrIndicatorCode::PidMissing, Some(300), 1),
             ],
             indicators: Vec::new(),
+            outdated: false,
         };
         let csv: Vec<String> = tr_rows(&d)
             .map(|r| r.iter().map(Cell::csv).collect::<Vec<_>>().join(","))

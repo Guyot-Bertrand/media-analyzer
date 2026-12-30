@@ -3709,11 +3709,11 @@ pub(crate) struct BmffExtras {
 
 impl BmffMedia {
     /// Le média vient d'un serveur (HTTP, variante d'un manifeste) : le lire en entier le télécharge. Un
-    /// fichier d'un partage réseau monté n'en est pas.
+    /// fichier d'un partage réseau monté n'en est pas, ni un petit fichier déjà gardé en mémoire.
     #[must_use]
     pub fn downloaded(&self) -> bool {
         let src = self.io.source();
-        !matches!(src, Source::File(_)) && src.locality() == Locality::Remote
+        !matches!(src, Source::File(_)) && !src.is_in_memory() && src.locality() == Locality::Remote
     }
 
     /// Lance l'indexation de `input` (forme `kind`) sur `store`, réglages de `reader`.

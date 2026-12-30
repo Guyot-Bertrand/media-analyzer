@@ -101,6 +101,15 @@ impl Source {
         }
     }
 
+    /// Voir [`SourceImpl::is_in_memory`]. Un fichier ne l'est jamais.
+    #[must_use]
+    pub fn is_in_memory(&self) -> bool {
+        match self {
+            Source::File(_) => false,
+            Source::Http(s) | Source::Segmented(s) => s.is_in_memory(),
+        }
+    }
+
     /// Voir [`SourceImpl::resume_after`]. Un fichier ne reprend jamais (`None`).
     #[must_use]
     pub fn resume_after(&self, failed_offset: u64) -> Option<u64> {

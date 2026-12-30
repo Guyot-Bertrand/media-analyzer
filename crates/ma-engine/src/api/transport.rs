@@ -331,6 +331,11 @@ pub struct TrDashboard {
     /// Les 13 indicateurs, dans l'ordre de la norme, chacun sur les PID de la requête réunis
     /// (vide sans analyse TR lancée).
     pub indicators: Vec<IndicatorView>,
+    /// Les réglages `[tr101290]` ont changé depuis que l'analyse a été lancée, et elle ne repart pas seule :
+    /// elle retéléchargerait le média. Une demande (`Engine::start_analysis`) la relance ; absent : faux.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub outdated: bool,
 }
 
 /// Histogramme des occurrences de l'indicateur `indicator` (sur `pid` et `pids` réunis, ou tous les

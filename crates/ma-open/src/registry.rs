@@ -988,7 +988,8 @@ pub trait MediaFile: Send + Sync {
         None
     }
     /// Une passe de fichier retélécharge le média, en tout ou en partie : MP4 et fMP4 venus d'un serveur, TS en
-    /// HTTP simple. Pas une variante HLS en TS, dont l'indexation a gardé les segments en cache.
+    /// HTTP simple. Pas une variante HLS en TS, dont l'indexation a gardé les segments en cache, ni un petit fichier
+    /// lu d'un bloc à l'ouverture, gardé en mémoire.
     fn downloaded(&self) -> bool {
         false
     }

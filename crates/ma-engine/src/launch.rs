@@ -46,6 +46,7 @@
 //!   appelle toujours `Core::tr_settings_changed`, qui compare sous le verrou de la session les
 //!   réglages du moment à ceux de la dernière analyse TR soumise (`Data::tr_config`) : deux
 //!   changements concurrents finissent par l'analyse des derniers réglages, sans relance en double.
+//!   Média à télécharger : rien n'est relancé ; `TrDashboard::outdated` dit les résultats d'anciens réglages.
 //! - **Verrous** : les réglages (`SettingsStore::get`, verrou feuille : copie, aucun autre verrou
 //!   pris) se lisent sous le verrou de la session ; ils viennent après elle dans l'ordre des
 //!   verrous.
@@ -482,9 +483,24 @@ impl Core {
         self.sched.cancel_held(session.id);
     }
 
+    /// La dernière analyse TR soumise l'a été avec les réglages du moment.
+    fn tr_is_current(&self, d: &Data) -> bool {
+        d.tr_config.as_ref() == Some(&self.settings.get().tr101290.to_config())
+    }
+
+    /// L'analyse TR reflétée a été lancée avec d'autres réglages que ceux du moment, et ne repart pas
+    /// seule : `media` est à télécharger.
+    pub(crate) fn tr_outdated(&self, session: &Session, media: &dyn MediaFile) -> bool {
+        let d = session.lock();
+        media.downloaded()
+            && d.reflected(AnalysisKind::Tr101290).is_some()
+            && !self.tr_is_current(&d)
+    }
+
     /// Réglages peut-être changés : relance de l'analyse TR de la session, s'il y en a une et si
     /// les réglages `[tr101290]` du moment diffèrent de ceux de la dernière soumise (comparés
-    /// sous le verrou de la session : voir la documentation du module).
+    /// sous le verrou de la session : voir la documentation du module). Jamais sur un média à télécharger
+    /// ([`Self::tr_outdated`]).
     pub(crate) fn tr_settings_changed(&self, session: &Arc<Session>) {
         let Some(media) = session.media() else {
             return;
@@ -493,7 +509,7 @@ impl Core {
         let Some(tr) = d.reflected(AnalysisKind::Tr101290) else {
             return;
         };
-        if d.tr_config.as_ref() == Some(&self.settings.get().tr101290.to_config()) {
+        if self.tr_is_current(&d) || media.downloaded() {
             return;
         }
         let with_bitrate = d
