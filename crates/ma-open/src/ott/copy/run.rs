@@ -116,8 +116,8 @@ enum Fetch {
         last: Url,
     },
     Missing(MissingReason),
-    /// Fichier abîmé que la copie n'a pas pu recevoir de nouveau : gardé, et sa ligne avec lui, pour que
-    /// la relance suivante le répare.
+    /// Fichier de la copie abîmé et pas reçu de nouveau, ou que le système refuse de lire : gardé, et sa
+    /// ligne avec lui, pour que la relance suivante le juge.
     Damaged(MissingReason),
     /// Copie arrêtée : annulation, budget dépassé, ou erreur fatale (posée dans `fatal`).
     Stop,
@@ -243,14 +243,21 @@ fn misplaced(e: DirError) -> MissingReason {
 
 /// Pourquoi le corps reçu dans `file` n'est pas gardé : un manifeste à la place d'un segment ou
 /// d'un init, un corps illisible, donc impossible à juger, ou une page d'erreur servie à la place de
-/// `old`, le fichier qu'il remplacerait ; `None` : gardé.
-fn refused_body(file: &File, old: Option<&File>) -> Option<MissingReason> {
+/// `old`, le fichier qu'il remplacerait ; `None` : gardé. `damaged` : nom de `old`, qui, abîmé, ne dit plus
+/// ce qu'il était.
+fn refused_body(
+    file: &File,
+    old: Option<&File>,
+    damaged: Option<&LocalName>,
+) -> Option<MissingReason> {
     let Ok(head) = head_of(file) else {
         return Some(MissingReason::Unwritable);
     };
-    let worse = || {
-        old.and_then(|f| head_of(f).ok())
-            .is_some_and(|old| degraded(&old, &head))
+    let worse = || match damaged {
+        Some(name) => unexpected(name, &head),
+        None => old
+            .and_then(|f| head_of(f).ok())
+            .is_some_and(|old| degraded(&old, &head)),
     };
     (is_manifest(&head) || worse()).then_some(MissingReason::NotMedia)
 }
@@ -258,19 +265,34 @@ fn refused_body(file: &File, old: Option<&File>) -> Option<MissingReason> {
 /// `new` n'est pas un média là où `old` en était un : type perdu ; ou, l'ancien n'étant pas reconnu
 /// (chiffré), du texte à la place d'octets.
 fn degraded(old: &[u8], new: &[u8]) -> bool {
-    let text = |b: &[u8]| {
-        let control = |c: char| c.is_control() && !c.is_whitespace();
-        // Une tête coupée au milieu d'un caractère reste du texte.
-        let whole = match std::str::from_utf8(b) {
-            Ok(s) => s,
-            Err(e) if e.error_len().is_none() => {
-                std::str::from_utf8(&b[..e.valid_up_to()]).unwrap_or_default()
-            }
-            Err(_) => return false,
-        };
-        !whole.contains(control)
-    };
     Media::of_head(new).is_none() && (Media::of_head(old).is_some() || (text(new) && !text(old)))
+}
+
+/// `head`, tête du corps reçu pour `name`, n'est pas ce que son type demande : un corps vide, ou du texte
+/// (page d'erreur) qui n'est pas celui d'un sous-titre. Des octets non reconnus peuvent être chiffrés.
+fn unexpected(name: &LocalName, head: &[u8]) -> bool {
+    let html = || head.to_ascii_lowercase().windows(5).any(|w| w == b"<html");
+    let subtitle = match (Media::of_name(name), Media::of_head(head)) {
+        (Some(want @ (Media::Vtt | Media::Ttml)), got) => got == Some(want) && !html(),
+        // Type inconnu dès la copie.
+        (None, got) => got.is_some() && !html(),
+        _ => false,
+    };
+    text(head) && !subtitle
+}
+
+/// `b`, tête d'un fichier, est du texte ; vide, aussi.
+fn text(b: &[u8]) -> bool {
+    let control = |c: char| c.is_control() && !c.is_whitespace();
+    // Une tête coupée au milieu d'un caractère reste du texte.
+    let whole = match std::str::from_utf8(b) {
+        Ok(s) => s,
+        Err(e) if e.error_len().is_none() => {
+            std::str::from_utf8(&b[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return false,
+    };
+    !whole.contains(control)
 }
 
 /// Le contenu de `file` est `bytes`.
@@ -724,12 +746,15 @@ impl<'a> Shared<'a> {
     fn fetch(&self, item: &CopyItem) -> Fetch {
         let file = match self.dir.read(&item.name) {
             Err(DirError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                return self.body(item, None);
+                return self.body(item, None, false);
             }
-            Err(e) => return self.misplaced(e),
+            Err(e) => return self.unread(item, e),
             Ok(file) => file,
         };
-        let len = file.metadata().map_or(0, |m| m.len());
+        let len = match file.metadata() {
+            Ok(m) => m.len(),
+            Err(e) => return self.unread(item, DirError::Io(e)),
+        };
         let proven = self.proven(&item.name, &file);
         let noted = self.old.get(&item.name).map(|(n, ..)| *n);
         if !proven {
@@ -757,7 +782,7 @@ impl<'a> Shared<'a> {
             }
             Present::Gone | Present::Stale => {}
         }
-        let got = self.body(item, Some(&file));
+        let got = self.body(item, Some(&file), false);
         match &got {
             // Même taille qu'avant : la taille annoncée était fausse, elle ne prouvait rien.
             Fetch::Done { len: new, .. } if *new == len => {
@@ -789,9 +814,20 @@ impl<'a> Shared<'a> {
         got
     }
 
+    /// Le fichier de `item` ne se lit pas (droits, panne, trop de fichiers ouverts) : s'il est à la copie,
+    /// il le reste.
+    fn unread(&self, item: &CopyItem, e: DirError) -> Fetch {
+        match self.misplaced(e) {
+            Fetch::Missing(reason) if !proves(&reason) && self.old.contains_key(&item.name) => {
+                Fetch::Damaged(reason)
+            }
+            end => end,
+        }
+    }
+
     /// Reçoit de nouveau `item`, dont le fichier `file` est abîmé.
     fn repair(&self, item: &CopyItem, file: &File) -> Fetch {
-        match self.body(item, Some(file)) {
+        match self.body(item, Some(file), true) {
             // La place n'est plus à la copie.
             Fetch::Missing(reason) if !proves(&reason) => {
                 let len = file.metadata().map_or(0, |m| m.len());
@@ -807,10 +843,10 @@ impl<'a> Shared<'a> {
         }
     }
 
-    /// Transfert d'une ressource (`old` : à la place de ce fichier périmé). Le corps est écrit dans
+    /// Transfert d'une ressource (`old` : à la place de ce fichier périmé, ou `damaged`). Le corps est écrit dans
     /// un fichier partiel à la racine de la copie ; son dossier n'est créé qu'une fois le corps reçu et
     /// reconnu.
-    fn body(&self, item: &CopyItem, old: Option<&File>) -> Fetch {
+    fn body(&self, item: &CopyItem, old: Option<&File>, damaged: bool) -> Fetch {
         let mut part = match self.part() {
             Ok(part) => part,
             Err(e) => return self.misplaced(e),
@@ -844,7 +880,7 @@ impl<'a> Shared<'a> {
         );
         let refused = got
             .is_ok()
-            .then(|| refused_body(part.file(), old))
+            .then(|| refused_body(part.file(), old, damaged.then_some(&item.name)))
             .flatten();
         // Le fichier reste ouvert, donc verrouillé, jusqu'à son nom final ; supprimé, sa place est
         // rendue.
@@ -1430,6 +1466,40 @@ mod tests {
     use super::*;
     use crate::ott::copy::{CopyChoice, CopyKind, ManifestKind, table::TableChoice};
 
+    /// Corps reçu à la place d'un fichier abîmé, jugé sur le type que dit son nom.
+    #[test]
+    fn a_repair_wants_the_expected_type() {
+        let page = b"<!DOCTYPE HTML><HTML><p><tt>404</tt></HTML>";
+        let (vtt, ttml) = (b"WEBVTT\n\n", b"<?xml version=\"1.0\"?><tt xmlns=\"u\"/>");
+        let key = [0x12, 0x00, 0xff, 0x80];
+        for (ext, refused, kept) in [
+            ("ts", vec![&page[..], b"", b"{}", vtt], vec![&key[..]]),
+            (
+                "vtt",
+                vec![&page[..], b"", b"{}", ttml],
+                vec![&vtt[..], &key],
+            ),
+            (
+                "ttml",
+                vec![&page[..], b"", b"{}", vtt],
+                vec![&ttml[..], &key],
+            ),
+            (
+                "bin",
+                vec![&page[..], b"", b"{}"],
+                vec![&vtt[..], ttml, &key],
+            ),
+        ] {
+            let name = LocalName::parse(&format!("v1/seg-00001.{ext}")).unwrap();
+            for body in refused {
+                assert!(unexpected(&name, body), "{ext} {body:?}");
+            }
+            for body in kept {
+                assert!(!unexpected(&name, body), "{ext} {body:?}");
+            }
+        }
+    }
+
     /// Revue N1 : une lecture finie alors que le budget est déjà franchi (par un autre fil) n'est
     /// jamais validée : `NoSpace`, rien sous son nom.
     #[test]
@@ -1489,7 +1559,10 @@ mod tests {
         let mut f = File::create(dir.path().join("x")).unwrap();
         f.write_all(b"#EXTM3U\n").unwrap();
         assert!(head_of(&f).is_err());
-        assert_eq!(refused_body(&f, None), Some(MissingReason::Unwritable));
+        assert_eq!(
+            refused_body(&f, None, None),
+            Some(MissingReason::Unwritable)
+        );
     }
 
     /// La raison d'un segment sans fichier nomme ce qui tient sa place.

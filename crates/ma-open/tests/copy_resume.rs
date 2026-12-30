@@ -713,6 +713,63 @@ fn a_failed_repair_keeps_the_file() {
     }
 }
 
+/// Page d'erreur servie avec un statut 200 : elle ne remplace pas un segment abîmé, même vide ou devenu
+/// du texte, et n'est pas comptée comme une réparation.
+#[covers("COPY.RESUME.01")]
+#[test]
+fn an_error_page_repairs_nothing() {
+    for page in ["<!DOCTYPE html><html><body>Erreur</body></html>", "{}", ""] {
+        let h = hls(1, 3);
+        let folder = h.run(&CopyChoice::default()).folder;
+        let whole = contents(&folder);
+        let good = [h.served(0), h.served(1)];
+        let seg = |k: usize| folder.join(format!("v1/seg-0000{k}.ts"));
+        std::fs::write(seg(1), b"").unwrap();
+        std::fs::write(seg(2), b"temoin").unwrap();
+        for k in 0..2 {
+            h.serve(k, page.as_bytes());
+        }
+        let out = h.run(&CopyChoice::default());
+        assert_eq!(reasons(&out), [&MissingReason::NotMedia; 2], "{page}");
+        assert_eq!((out.repaired, out.replaced), (0, 0), "{page}");
+        assert_eq!(std::fs::read(seg(1)).unwrap(), b"");
+        witness(&seg(2));
+        for (k, bytes) in good.iter().enumerate() {
+            h.serve(k, bytes);
+        }
+        assert_eq!(h.run(&CopyChoice::default()).repaired, 2, "{page}");
+        assert_eq!(contents(&folder), whole);
+    }
+}
+
+/// Segment que le système refuse de lire un moment : dit, mais sa ligne « copié » reste, et la relance
+/// suivante le retrouve ou le répare.
+#[covers("COPY.RESUME.01", "COPY.TABLE.01")]
+#[test]
+fn a_file_unreadable_for_a_while_stays_copied() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = hls(1, 2);
+    let folder = h.run(&CopyChoice::default()).folder;
+    let whole = contents(&folder);
+    let before = table(&folder).entries;
+    let seg = folder.join("v1/seg-00001.ts");
+    let allow = |mode| {
+        std::fs::set_permissions(&seg, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o000);
+    if std::fs::File::open(&seg).is_ok() {
+        return; // Superutilisateur : aucun droit ne l'arrête.
+    }
+    let out = h.run(&CopyChoice::default());
+    assert_eq!(reasons(&out), [&MissingReason::Unwritable]);
+    assert_eq!(table(&folder).entries, before);
+    allow(0o644);
+    std::fs::write(&seg, b"").unwrap();
+    undated(&folder);
+    assert_eq!(h.run(&CopyChoice::default()).repaired, 1);
+    assert_eq!(contents(&folder), whole);
+}
+
 /// Un lien ou un dossier à la place d'un segment copié n'est ni suivi ni remplacé.
 #[covers("COPY.SAFE.01")]
 #[test]
