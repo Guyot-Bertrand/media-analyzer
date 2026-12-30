@@ -315,7 +315,7 @@ fn copied_like(local: &str, name: &str) -> Option<(&'static str, &'static str)> 
 }
 
 /// Élément dont le texte est une URI, quels que soient son espace de noms et sa casse.
-fn uri_element(local: &str) -> Option<&'static str> {
+pub(crate) fn uri_element(local: &str) -> Option<&'static str> {
     [
         "BaseURL",
         "Location",
