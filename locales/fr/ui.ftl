@@ -2690,7 +2690,7 @@ open-url-dest = Destination
 open-url-dest-workspace = Espace de travail
 open-url-dest-workspace-tip = Dans l’espace de travail : compté dans sa taille maximale, supprimé par « Vider l’espace de travail »
 open-url-dest-downloads = Dossier Téléchargements
-open-url-dest-downloads-tip = Dans votre dossier Téléchargements (XDG_DOWNLOAD_DIR), gardé ; un fichier existant n’est jamais écrasé
+open-url-dest-downloads-tip = Dans votre dossier Téléchargements (XDG_DOWNLOAD_DIR), gardé ; un fichier seul n’écrase jamais un fichier existant, une copie HLS ou DASH a son propre dossier
 open-url-download-go-tip = Télécharger puis ouvrir (Entrée)
 open-url-direct-warn = Ouverte directement depuis le serveur. Cochez « Télécharger puis ouvrir » pour une copie locale (analyse hors ligne, état figé d’un direct).
 download-title = Téléchargement
@@ -2759,9 +2759,16 @@ download-cause-uncopiable = Representation impossible à copier : ses adresses 
 download-cause-mount = non écrit : « { $path } » est un autre disque, monté dans la copie
 download-close = Fermer
 download-close-tip = Fermer (Échap) ; la copie reste ouverte
+download-folder = Dossier de la copie :
+download-foreign = Fichiers trouvés dans le dossier de la copie sans en faire partie ; ils n'ont pas été touchés :
 hls-copy-title = Copie locale HLS
 hls-copy-dest-workspace = Destination : espace de travail
 hls-copy-dest-downloads = Destination : dossier Téléchargements
+copy-folder-new = Un dossier sera créé pour cette copie dans la destination choisie ; il recevra tous les fichiers :
+copy-folder-resumed = Une copie de cette adresse existe déjà ; elle sera complétée dans son dossier :
+copy-resumed-space = L’estimation ({ $estimate }) vaut pour tout le choix et dépasse la place libre ({ $free }) ; ce qui est déjà copié n’est pas recopié, ce qui manque à cette copie est complété. La place est vérifiée au lancement.
+copy-risk-ampersand = Le chemin contient « & » : FFmpeg, et les lecteurs qui l'emploient, peuvent lire un dossier voisin au lieu de cette copie. La copie reste possible.
+copy-risk-dollars = Le chemin contient « $$ » : FFmpeg, et les lecteurs qui l'emploient, peuvent lire un dossier voisin au lieu de cette copie. La copie reste possible.
 hls-copy-pending = Lecture du maître et des playlists… (jusqu’à une minute)
 hls-copy-variants = Variantes
 hls-copy-all = Toutes les variantes
@@ -2780,7 +2787,6 @@ hls-copy-estimating = Estimation de la taille…
 hls-copy-too-large = Place insuffisante : l’estimation ({ $estimate }) dépasse la place libre ({ $free }) de la destination. Choisissez moins de variantes, ou l’autre destination.
 hls-copy-none = Cochez au moins une variante.
 hls-copy-live = Playlist en direct : la copie sera un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
-hls-copy-rewritten = Le maître sera réécrit : les URI des variantes, rendus ou playlists I-frame non choisis deviennent des URL distantes absolues ; il n’est pas copié octet pour octet (l’original est gardé sous « .orig »).
 hls-copy-start = Télécharger
 hls-copy-start-tip = Copier les playlists et segments choisis, puis ouvrir le manifeste local
 hls-copy-cancel-tip = Échap
@@ -2816,11 +2822,8 @@ dash-copy-xlinks = { $n ->
     [one] { $count } élément xlink n'est ni résolu ni copié.
    *[other] { $count } éléments xlink ne sont ni résolus ni copiés.
 }
-dash-copy-rewritten = Le MPD sera réécrit (adresses locales, encodage) : il n'est pas copié octet pour octet (l'original est gardé sous « .orig »).
 dash-copy-start-tip = Copier le MPD et les segments choisis, puis ouvrir le MPD local
 recent-origin = Téléchargé depuis { $url }
-manifest-show-original = Voir l’original
-manifest-show-original-tip = Copie locale : afficher le manifeste tel que reçu du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne
 
 ## Arbre d'un MPD (M8d, UI.DASH.TREE.01) ; Period, AdaptationSet et Representation ne se traduisent pas
 tree-dash-periods = { $n ->

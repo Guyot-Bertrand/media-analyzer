@@ -2690,7 +2690,7 @@ open-url-dest = Save to
 open-url-dest-workspace = Workspace
 open-url-dest-workspace-tip = In the workspace: counted in its maximum size, deleted by “Empty the workspace”
 open-url-dest-downloads = Downloads folder
-open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept; an existing file is never overwritten
+open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept; a single file never overwrites an existing one, an HLS or DASH copy has its own folder
 open-url-download-go-tip = Download, then open (Enter)
 open-url-direct-warn = Opened directly from the server. Check “Download, then open” for a local copy (offline analysis, a frozen state of a live stream).
 download-title = Download
@@ -2759,9 +2759,16 @@ download-cause-uncopiable = Representation impossible to copy: its addresses can
 download-cause-mount = not written: “{ $path }” is another disk, mounted inside the copy
 download-close = Close
 download-close-tip = Close (Esc); the copy stays open
+download-folder = Folder of the copy:
+download-foreign = Files found in the folder of the copy but not part of it; they were not touched:
 hls-copy-title = HLS local copy
 hls-copy-dest-workspace = Destination: workspace
 hls-copy-dest-downloads = Destination: Downloads folder
+copy-folder-new = A folder will be created for this copy in the chosen destination; it will hold all the files:
+copy-folder-resumed = A copy of this address already exists; it will be completed in its folder:
+copy-resumed-space = The estimate ({ $estimate }) covers the whole choice and exceeds the free space ({ $free }); what is already copied is not copied again, and what this copy lacks is completed. Space is checked at launch.
+copy-risk-ampersand = The path contains “&”: FFmpeg, and the players that use it, may read a neighbouring folder instead of this copy. The copy is still possible.
+copy-risk-dollars = The path contains “$$”: FFmpeg, and the players that use it, may read a neighbouring folder instead of this copy. The copy is still possible.
 hls-copy-pending = Reading the master and playlists… (up to one minute)
 hls-copy-variants = Variants
 hls-copy-all = All variants
@@ -2780,7 +2787,6 @@ hls-copy-estimating = Estimating the size…
 hls-copy-too-large = Not enough space: the estimate ({ $estimate }) exceeds the free space ({ $free }) at the destination. Choose fewer variants, or the other destination.
 hls-copy-none = Check at least one variant.
 hls-copy-live = Live playlist: the copy will be a snapshot of the segments listed at download time; the rest of the live stream is not copied.
-hls-copy-rewritten = The master will be rewritten: the URIs of the variants, renditions or I-frame playlists not chosen become absolute remote URLs; it is not copied byte for byte (the original is kept as “.orig”).
 hls-copy-start = Download
 hls-copy-start-tip = Copy the chosen playlists and segments, then open the local manifest
 hls-copy-cancel-tip = Esc
@@ -2816,11 +2822,8 @@ dash-copy-xlinks = { $n ->
     [one] { $count } xlink element is neither resolved nor copied.
    *[other] { $count } xlink elements are neither resolved nor copied.
 }
-dash-copy-rewritten = The MPD will be rewritten (local addresses, encoding): it is not copied byte for byte (the original is kept as “.orig”).
 dash-copy-start-tip = Copy the MPD and the chosen segments, then open the local MPD
 recent-origin = Downloaded from { $url }
-manifest-show-original = Show original
-manifest-show-original-tip = Local copy: show the manifest as received from the server (“.orig”), before its URIs were rewritten; same line numbers
 
 ## Tree of an MPD (M8d, UI.DASH.TREE.01); Period, AdaptationSet and Representation are not translated
 tree-dash-periods = { $n ->

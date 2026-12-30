@@ -1,7 +1,8 @@
 // Fenêtre de choix d'une copie locale HLS (M8c, NET.DL.02, Tâche 9d) : variantes du plan du
 // moteur (1er appel au choix vide), estimation contre la place libre, refus au-delà, estimation
-// inconnue (0) jamais dite « tient », choix partiel signalé, direct signalé, erreur du plan dite.
-import type { DownloadPlanRequest, HlsCopyChoice, HlsCopyPlanView } from "@contract";
+// inconnue (0) jamais dite « tient », direct signalé, erreur du plan dite ; dossier de la copie annoncé,
+// à la date locale (M8g, COPY.PATH.01).
+import type { CopyFolder, DownloadPlanRequest, HlsCopyChoice, HlsCopyPlanView } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
@@ -17,20 +18,32 @@ const VARIANTS: HlsCopyPlanView["variants"] = [
   { rank: 1, bandwidth: 2_000_000, resolution: [1280, 720], duration_s: 600 },
 ];
 
+/** Dossier annoncé. */
+const FOLDER: CopyFolder = {
+  path: "/home/demo/.cache/media-analyzer/ws/cdn.lab-2026-12-30",
+  name: "cdn.lab-2026-12-30",
+  resumed: false,
+  risks: [],
+};
+
+/** Date envoyée au plan. */
+const DATE: unknown = expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/);
+
 /** Estimation simulée : Σ débit × durée / 8 des variantes choisies. */
 function estimateOf(choice: HlsCopyChoice): number {
   const ranks = choice.variants ?? VARIANTS.map((v) => v.rank);
   return VARIANTS.filter((v) => ranks.includes(v.rank)).reduce((a, v) => a + (v.bandwidth * v.duration_s) / 8, 0);
 }
 
-/** Moteur simulé : maître réécrit dès qu'une variante est écartée (pas de playlist I-frame). */
+/** Moteur simulé : copie neuve, `free` octets libres. */
 function engine(free: number, over: Partial<HlsCopyPlanView> = {}) {
   return new FakeTransport().on("download_plan", (r: DownloadPlanRequest) => ({
     variants: VARIANTS,
     estimate_bytes: estimateOf(r.choice),
     free_bytes: free,
     live: false,
-    master_rewritten: r.choice.variants !== null,
+    master_rewritten: true,
+    folder: FOLDER,
     ...over,
   }));
 }
@@ -53,7 +66,7 @@ describe("HLS copy dialog", () => {
     // 1er appel : choix vide (liste rendue même au-delà du budget du manifeste).
     expect(transport.calls[0]).toEqual({
       method: "download_plan",
-      request: { url: URL, choice: { variants: [], audio: false, iframe: false }, dest: "workspace" },
+      request: { url: URL, choice: { variants: [], audio: false, iframe: false }, dest: "workspace", date: DATE },
     });
     const rows = within(dialog).getAllByTestId("hls-copy-variant");
     expect(rows[0]).toHaveTextContent("1920×1080");
@@ -62,25 +75,23 @@ describe("HLS copy dialog", () => {
     for (const r of rows) expect(within(r).getByRole("checkbox")).toBeChecked();
     // Toutes cochées : `variants: null` ; au-delà de la place libre, refusé avec la raison.
     await waitFor(() => expect(within(dialog).getByTestId("hls-copy-reason")).toHaveTextContent("Place insuffisante"));
-    expect(transport.calls.at(-1)?.request).toEqual({ url: URL, choice: { variants: null, audio: true, iframe: false }, dest: "workspace" });
+    expect(transport.calls.at(-1)?.request).toEqual({ url: URL, choice: { variants: null, audio: true, iframe: false }, dest: "workspace", date: DATE });
     expect(within(dialog).getByTestId("hls-copy-estimate")).toHaveTextContent("Estimation : 572 Mo");
     expect(within(dialog).getByTestId("hls-copy-estimate")).toHaveTextContent("place libre : 477 Mo");
     const start = within(dialog).getByTestId("hls-copy-start");
     expect(start).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(start);
     expect(onStart).not.toHaveBeenCalled();
-    expect(within(dialog).queryByTestId("hls-copy-rewritten")).toBeNull();
-    // Variante 720p seule : 150 Mo, tient ; choix partiel signalé.
+    // Variante 720p seule : 150 Mo, tient.
     fireEvent.click(within(rows[0] as HTMLElement).getByRole("checkbox"));
     await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
-    expect(transport.calls.at(-1)?.request).toEqual({ url: URL, choice: { variants: [1], audio: true, iframe: false }, dest: "workspace" });
+    expect(transport.calls.at(-1)?.request).toEqual({ url: URL, choice: { variants: [1], audio: true, iframe: false }, dest: "workspace", date: DATE });
     expect(within(dialog).queryByTestId("hls-copy-reason")).toBeNull();
-    expect(within(dialog).getByTestId("hls-copy-rewritten")).toHaveTextContent("octet pour octet");
     fireEvent.click(within(dialog).getByTestId("hls-copy-iframe"));
-    await waitFor(() => expect(transport.calls.at(-1)?.request).toEqual({ url: URL, choice: { variants: [1], audio: true, iframe: true }, dest: "workspace" }));
+    await waitFor(() => expect(transport.calls.at(-1)?.request).toEqual({ url: URL, choice: { variants: [1], audio: true, iframe: true }, dest: "workspace", date: DATE }));
     await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
     fireEvent.click(start);
-    expect(onStart).toHaveBeenCalledWith({ variants: [1], audio: true, iframe: true }, false);
+    expect(onStart).toHaveBeenCalledWith({ variants: [1], audio: true, iframe: true }, false, FOLDER.name);
   });
 
   test("an unknown estimate is never shown as fitting; live and no variant are said", async () => {
@@ -121,24 +132,68 @@ describe("HLS copy dialog", () => {
     expect(within(dialog).getByTestId("hls-copy-start")).toHaveAttribute("aria-disabled", "true");
   });
 
-  test("the rewrite note follows the engine plan, even with every variant chosen", async () => {
-    covers("NET.DL.02");
-    // Maître aux playlists I-frame, case I-frame décochée (défaut) : le moteur dit « réécrit ».
-    const transport = new FakeTransport().on("download_plan", (r: DownloadPlanRequest) => ({
-      variants: VARIANTS,
-      estimate_bytes: 1000,
-      free_bytes: 1e12,
-      live: false,
-      master_rewritten: !r.choice.iframe,
-    }));
-    renderDialog(transport);
+  test("the full path is shown before the start", async () => {
+    covers("COPY.PATH.01");
+    const onStart = renderDialog(engine(1e12));
     const dialog = screen.getByTestId("hls-copy-dialog");
-    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-rewritten")).toHaveTextContent("Le maître sera réécrit"));
-    expect(within(dialog).getByTestId("hls-copy-all")).toBeChecked();
-    expect(within(dialog).getByTestId("hls-copy-all").closest("[data-tip]")?.getAttribute("data-tip") ?? "").not.toContain("tel quel");
-    fireEvent.click(within(dialog).getByTestId("hls-copy-iframe"));
-    await waitFor(() => expect(within(dialog).queryByTestId("hls-copy-rewritten")).toBeNull());
-    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-start")).not.toHaveAttribute("aria-disabled"));
+    const start = within(dialog).getByTestId("hls-copy-start");
+    expect(within(dialog).queryByTestId("copy-folder")).toBeNull();
+    expect(start).toHaveAttribute("aria-disabled", "true");
+    const note = await within(dialog).findByTestId("copy-folder");
+    expect(note).toHaveTextContent("Un dossier sera créé pour cette copie dans la destination choisie");
+    // Entier dans le texte (sélection, lecteur d'écran) et dans l'infobulle, coupé ou non à l'écran.
+    const path = within(note).getByTestId("copy-path");
+    expect(path.textContent).toBe(FOLDER.path);
+    expect(path).toHaveAttribute("data-tip", FOLDER.path);
+    // Coupé, il garde le nom du dossier.
+    expect(path.lastElementChild?.textContent).toBe(`/${FOLDER.name}`);
+    fireEvent.click(start);
+    expect(onStart).not.toHaveBeenCalled();
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
+    expect(within(dialog).getByTestId("copy-path")).toBeInTheDocument();
+    // Rien sur la réécriture : le maître l'est toujours, et l'application montre l'original.
+    expect(dialog).not.toHaveTextContent(".orig");
+  });
+
+  test("the plan request carries the local date", async () => {
+    covers("COPY.PATH.01");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // Minuit et demi à Paris : encore la veille en UTC. 21 h la veille à New York : déjà le jour en UTC.
+      for (const [zone, now, day] of [
+        ["Europe/Paris", "2026-12-31T23:30:00Z", "2027-01-01"],
+        ["America/New_York", "2027-01-01T02:00:00Z", "2026-12-31"],
+      ] as const) {
+        vi.stubEnv("TZ", zone);
+        vi.setSystemTime(new Date(now));
+        expect(new Date().toISOString().slice(0, 10)).not.toBe(day);
+        const transport = engine(1e12);
+        const { unmount } = renderWithApp(<HlsCopyDialog url={URL} dest="workspace" onStart={vi.fn()} onClose={() => undefined} />, { transport });
+        await waitFor(() => expect(transport.calls).toHaveLength(2));
+        expect(transport.calls.map((c) => (c.request as DownloadPlanRequest).date)).toEqual([day, day]);
+        unmount();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  });
+
+  test("a resumed copy says so, and the engine judges its room", async () => {
+    covers("COPY.PATH.01", "COPY.RESUME.01");
+    // 600 Mo pour tout le choix, 500 Mo libres : ce qui est déjà copié n'est pas dans l'estimation.
+    const folder = { ...FOLDER, resumed: true };
+    const onStart = renderDialog(engine(500_000_000, { folder }));
+    const dialog = screen.getByTestId("hls-copy-dialog");
+    const note = await within(dialog).findByTestId("copy-folder");
+    expect(note).toHaveTextContent("Une copie de cette adresse existe déjà");
+    expect(note).not.toHaveTextContent("Un dossier sera créé");
+    const start = within(dialog).getByTestId("hls-copy-start");
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
+    expect(within(dialog).queryByTestId("hls-copy-reason")).toBeNull();
+    expect(within(dialog).getByTestId("copy-resumed-space")).toHaveTextContent("ce qui est déjà copié n’est pas recopié");
+    fireEvent.click(start);
+    expect(onStart).toHaveBeenCalledWith({ variants: null, audio: true, iframe: false }, false, FOLDER.name);
   });
 
   test("estimates are debounced, one call in flight, stale answers dropped", async () => {
@@ -149,7 +204,7 @@ describe("HLS copy dialog", () => {
       const plans: DownloadPlanRequest[] = [];
       const transport = new FakeTransport().on("download_plan", (r: DownloadPlanRequest) => {
         plans.push(r);
-        if (plans.length === 1) return { variants: VARIANTS, estimate_bytes: 0, free_bytes: 1e12, live: false, master_rewritten: false };
+        if (plans.length === 1) return { variants: VARIANTS, estimate_bytes: 0, free_bytes: 1e12, live: false };
         return new Promise<HlsCopyPlanView>((resolve) => answers.push(resolve));
       });
       renderDialog(transport);
@@ -182,14 +237,14 @@ describe("HLS copy dialog", () => {
       expect(plans).toHaveLength(2);
       // La réponse périmée n'est pas montrée ; le choix courant est alors demandé.
       await act(async () => {
-        answers[0]?.({ variants: VARIANTS, estimate_bytes: 111_111_111, free_bytes: 1e12, live: false, master_rewritten: false });
+        answers[0]?.({ variants: VARIANTS, estimate_bytes: 111_111_111, free_bytes: 1e12, live: false });
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(within(dialog).getByTestId("hls-copy-estimate")).toHaveTextContent("Estimation de la taille");
       expect(plans).toHaveLength(3);
       expect(plans[2]?.choice).toEqual({ variants: null, audio: true, iframe: false });
       await act(async () => {
-        answers[1]?.({ variants: VARIANTS, estimate_bytes: 2048, free_bytes: 1e12, live: false, master_rewritten: false });
+        answers[1]?.({ variants: VARIANTS, estimate_bytes: 2048, free_bytes: 1e12, live: false });
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(within(dialog).getByTestId("hls-copy-estimate")).toHaveTextContent("Estimation : 2,00 Ko");

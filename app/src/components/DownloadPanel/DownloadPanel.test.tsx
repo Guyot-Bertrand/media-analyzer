@@ -381,6 +381,52 @@ describe("download panel", () => {
     expect(screen.queryByTestId("download-panel")).toBeNull();
   });
 
+  test("start sends back the announced folder; the panel tells the folder really used, and foreign files", async () => {
+    covers("COPY.PATH.01", "COPY.SAFE.01");
+    const url = "https://demo-host/v/index.m3u8";
+    const dir = "/home/demo/Téléchargements";
+    const transport = new FakeTransport()
+      .on("download_plan", () => ({
+        variants: [{ rank: 0, bandwidth: 0, resolution: null, duration_s: 12 }],
+        estimate_bytes: 0,
+        free_bytes: 1e9,
+        live: false,
+        folder: { path: `${dir}/demo-host-2026-12-30`, name: "demo-host-2026-12-30", resumed: false, risks: [] },
+      }))
+      .on("download_start", () => 6)
+      .on("open", () => 2);
+    renderApp(transport);
+    startDownload(url);
+    const dialog = await screen.findByTestId("hls-copy-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(dialog).getByTestId("hls-copy-start"));
+    expect(transport.calls.at(-1)).toEqual({
+      method: "download_start",
+      request: { request: { url, dest: "workspace", hls: { variants: null, audio: true, iframe: false }, folder: "demo-host-2026-12-30" } },
+    });
+    const panel = await screen.findByTestId("download-panel");
+    expect(within(panel).queryByTestId("download-folder")).toBeNull();
+    // Le nom annoncé a été pris entre-temps : le vrai dossier est dit dès qu'il existe.
+    const folder = `${dir}/demo-host-2026-12-30-2`;
+    act(() => transport.emit({ type: "download", info: info(6, { url, received: 10, folder }) }));
+    expect(await within(panel).findByTestId("download-folder")).toHaveTextContent(`Dossier de la copie :${folder}`);
+    expect(within(panel).queryByTestId("download-foreign")).toBeNull();
+    act(() =>
+      transport.emit({
+        type: "download",
+        info: info(6, { url, state: "done", received: 10, files_done: 4, files_total: 4, path: `${folder}/index.m3u8`, folder, foreign: ["notes.txt", "v1/x.ts"], foreign_more: 5 }),
+      }),
+    );
+    // Rien d'autre à dire : le panneau reste pour ces fichiers.
+    const foreign = await within(panel).findByTestId("download-foreign");
+    expect(foreign).toHaveTextContent("ils n'ont pas été touchés");
+    expect(within(foreign).getAllByRole("listitem").map((e) => e.textContent)).toEqual(["notes.txt", "v1/x.ts"]);
+    expect(foreign).toHaveTextContent("et 5 autres");
+    expect(within(panel).getByTestId("copy-path").textContent).toBe(folder);
+    fireEvent.click(within(panel).getByTestId("download-close"));
+    expect(screen.queryByTestId("download-panel")).toBeNull();
+  });
+
   test("refused URIs are decoded, other URLs are not", () => {
     covers("NET.DL.02");
     expect(refusedUri("media-analyzer-refused:file%3A%2F%2F%2Fetc%2Fpasswd")).toBe("file:///etc/passwd");

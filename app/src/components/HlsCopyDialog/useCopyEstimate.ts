@@ -9,6 +9,15 @@ import { EngineFailure, asFailure } from "../../api/errors";
 import { useMsg } from "../../i18n/I18nProvider";
 import { useFailureText } from "../EmptyState/EmptyState";
 
+/**
+ * Jour local « AAAA-MM-JJ », qui nomme le dossier d'une copie neuve (M8g). `toISOString` donnerait celui
+ * d'UTC : la veille ou le lendemain, près de minuit.
+ */
+export function localDate(now = new Date()): string {
+  const pad = (n: number, width: number): string => String(n).padStart(width, "0");
+  return `${pad(now.getFullYear(), 4)}-${pad(now.getMonth() + 1, 2)}-${pad(now.getDate(), 2)}`;
+}
+
 /** Délai entre le dernier changement du choix et la demande de son estimation (revue I2). */
 export const ESTIMATE_DEBOUNCE_MS = 300;
 

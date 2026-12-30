@@ -6,7 +6,8 @@
 // au-delà de celles listées par le moteur ; une URI refusée (`media-analyzer-refused:`) est dite
 // refusée ou non résoluble, jamais montrée brute. Copie DASH encore lue sur le
 // serveur (`online`) : dite, jamais annoncée comme complète. Copie relancée : fichiers remplacés, et
-// fichiers gardés sans que le serveur ait donné leur taille. Le panneau rend le focus à l'élément d'origine
+// fichiers gardés sans que le serveur ait donné leur taille. Copie (M8g) : son vrai dossier dès qu'il existe
+// (le nom annoncé a pu être pris entre-temps), et à la fin les fichiers trouvés là sans en faire partie. Le panneau rend le focus à l'élément d'origine
 // en se fermant. L'URL est montrée entière (identifiants compris, décision du porteur).
 import type { DownloadInfo, MissingCause } from "@contract";
 import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
@@ -14,10 +15,12 @@ import { createPortal } from "react-dom";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
+import { CopyPath } from "../HlsCopyDialog/CopyPath";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "../ErrorDialog/ErrorDialog.css";
 import "../OpenUrlDialog/OpenUrlDialog.css";
+import "../HlsCopyDialog/HlsCopyDialog.css";
 import "./DownloadPanel.css";
 
 /** Préfixe d'une URI refusée qui ne se résout pas (`ma_open::ott::copy::REFUSED_URI`). */
@@ -139,6 +142,9 @@ export function DownloadPanel({
   const online = info?.online ?? 0;
   const replaced = info?.replaced ?? 0;
   const unverified = info?.unverified ?? 0;
+  const folder = info?.folder ?? null;
+  const foreign = info?.foreign ?? [];
+  const foreignMore = info?.foreign_more ?? 0;
   const partial = missingCount > 0 || online > 0 || unverified > 0;
 
   return createPortal(
@@ -184,6 +190,12 @@ export function DownloadPanel({
           )}
           {info !== null && !done && <span data-testid="download-rate">{t("download-rate", { rate: bytes(info.rate_bps) })}</span>}
         </div>
+        {folder !== null && (
+          <div className="copy-folder" data-testid="download-folder">
+            <span>{t("download-folder")}</span>
+            <CopyPath path={folder} />
+          </div>
+        )}
         {live && (
           <div className="open-url-msg hls-copy-warn" data-testid="download-live">
             <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
@@ -233,6 +245,23 @@ export function DownloadPanel({
               <span className="download-missing-more" data-testid="download-missing-more">
                 {t("download-missing-more", { n: more, count: formatInt(more, l) })}
               </span>
+            )}
+          </section>
+        )}
+        {done && foreign.length > 0 && (
+          <section className="download-missing" data-testid="download-foreign">
+            <span id={`${id}-foreign`}>{t("download-foreign")}</span>
+            <ul className="download-missing-list" aria-labelledby={`${id}-foreign`}>
+              {foreign.map((f) => (
+                <li key={f} className="download-missing-row">
+                  <span className="mono" translate="no">
+                    {f}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {foreignMore > 0 && (
+              <span className="download-missing-more">{t("download-missing-more", { n: foreignMore, count: formatInt(foreignMore, l) })}</span>
             )}
           </section>
         )}
