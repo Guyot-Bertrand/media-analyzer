@@ -3,6 +3,16 @@
 [test-groups]
 serial-timing = { max-threads = 1 }
 
+# Ces deux-là jugent un temps (ouverture sous 100 ms, indexation en moins de 60 s) : ils prennent
+# tous les fils, sinon les autres essais de la passe les font échouer sans défaut (M8g). Seuils
+# inchangés.
+[[profile.default.overrides]]
+filter = """
+test(=open_goes_opening_then_ready_and_reports_the_file)
+| test(=many_tracks_backlog_memory_bounded)
+"""
+threads-required = "num-test-threads"
+
 [[profile.default.overrides]]
 filter = """
 test(=five_million_messages_page_fast)
