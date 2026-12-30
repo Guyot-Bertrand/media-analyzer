@@ -2,8 +2,9 @@
 // (sans fichier), ouverture d'un fichier (notre fenêtre d'ouverture, dans le navigateur comme dans
 // l'application à fenêtre ; la zone sert aussi au dépôt d'un fichier quand l'hôte sait en recevoir, `Host.canDropFiles`,
 // surlignée pendant le survol), extensions reconnues,
-// fichiers récents (taille, chemin, date, état du fichier), formats et analyses disponibles, barre
-// d'état. L'ouverture en cours d'un fichier y est dite jusqu'à l'écran principal.
+// fichiers récents (taille, chemin, date, état du fichier), formats, codecs, contrôles et vues
+// disponibles (quatre blocs côte à côte, le tout sur un écran de 1366 × 768), barre d'état.
+// L'ouverture en cours d'un fichier y est dite jusqu'à l'écran principal.
 import { useAnyModal } from "../Dialog/modal";
 import type { JSX } from "react";
 import { useShortcuts } from "../../hooks/useShortcuts";
@@ -22,10 +23,15 @@ import { Tooltip } from "../Tooltip/Tooltip";
 import { RecentList } from "./RecentList";
 import "./WelcomeScreen.css";
 
-/** Rubriques du panneau « Formats et analyses disponibles » (clés `welcome-mod-*`). */
+/**
+ * Rubriques du panneau « Formats et analyses disponibles » (clés `welcome-mod-*`), à tenir à jour à
+ * chaque fin de jalon : ce qui n'est que reconnu ou repéré est dit tel, jamais « analysé ».
+ */
 const MODULES: readonly { title: string; items: readonly string[] }[] = [
-  { title: "welcome-formats-containers", items: ["ts", "es", "mp4", "hls", "dash", "audio"] },
-  { title: "welcome-formats-analyses", items: ["structure", "tr", "syntax", "image", "report"] },
+  { title: "welcome-formats-containers", items: ["ts", "es", "mp4", "hls", "dash", "source"] },
+  { title: "welcome-formats-codecs", items: ["video", "audio", "subtitles", "ads", "metadata"] },
+  { title: "welcome-formats-checks", items: ["tr", "conformance", "timing", "declared", "manifests"] },
+  { title: "welcome-formats-explore", items: ["structure", "bitrate", "syntax", "image", "report"] },
 ];
 
 function OpenIcon(): JSX.Element {
@@ -70,7 +76,7 @@ export function WelcomeScreen(): JSX.Element {
       />
       <main className="welcome" aria-label={t("welcome-label")}>
         <div className="welcome-inner">
-          <div className="welcome-main">
+          <div className="welcome-start">
             <div>
               <h1 className="welcome-title">{t("welcome-title")}</h1>
               <p className="welcome-intro">{t("welcome-intro")}</p>
@@ -81,28 +87,30 @@ export function WelcomeScreen(): JSX.Element {
               data-dragging={canDrop && flow.dragging ? "true" : undefined}
             >
               <OpenIcon />
-              <Tooltip content={t("welcome-open-tip")} shortcut="Ctrl+O">
-                <button
-                  type="button"
-                  className="button button-primary welcome-open-button"
-                  data-testid="welcome-open"
-                  data-open-focus
-                  onClick={() => flow.showOpenDialog()}
-                >
-                  {t("welcome-open")}
-                </button>
-              </Tooltip>
-              <Tooltip content={t("welcome-open-url-tip")} shortcut={OPEN_URL_SHORTCUT}>
-                <button
-                  type="button"
-                  className="button button-secondary welcome-open-url"
-                  data-testid="welcome-open-url"
-                  onClick={() => flow.showUrlDialog()}
-                >
-                  <Icon name="globe" size={15} />
-                  {t("welcome-open-url")}
-                </button>
-              </Tooltip>
+              <div className="welcome-open-buttons">
+                <Tooltip content={t("welcome-open-tip")} shortcut="Ctrl+O">
+                  <button
+                    type="button"
+                    className="button button-primary welcome-open-button"
+                    data-testid="welcome-open"
+                    data-open-focus
+                    onClick={() => flow.showOpenDialog()}
+                  >
+                    {t("welcome-open")}
+                  </button>
+                </Tooltip>
+                <Tooltip content={t("welcome-open-url-tip")} shortcut={OPEN_URL_SHORTCUT}>
+                  <button
+                    type="button"
+                    className="button button-secondary welcome-open-url"
+                    data-testid="welcome-open-url"
+                    onClick={() => flow.showUrlDialog()}
+                  >
+                    <Icon name="globe" size={15} />
+                    {t("welcome-open-url")}
+                  </button>
+                </Tooltip>
+              </div>
               {canDrop && (
                 <span className="welcome-drop-hint" data-testid="welcome-drop-hint">
                   {t("welcome-drop-hint")}
@@ -120,51 +128,53 @@ export function WelcomeScreen(): JSX.Element {
                 {t("welcome-opening", { path: flow.opening })}
               </div>
             )}
-            <section className="welcome-recent" aria-labelledby="welcome-recent-title">
-              <div className="welcome-recent-head">
-                <h2 id="welcome-recent-title" className="welcome-h2">
-                  {t("welcome-recent-title")}
-                </h2>
-                <span className="welcome-recent-hint">{t("welcome-recent-hint")}</span>
-                <div className="welcome-spacer" />
-                {recent.length > 0 && (
-                  <Tooltip content={t("welcome-recent-clear-tip")}>
-                    <button
-                      type="button"
-                      className="welcome-recent-clear"
-                      onClick={() => store.getState().updatePrefs({ recent: [] })}
-                    >
-                      {t("welcome-recent-clear")}
-                    </button>
-                  </Tooltip>
-                )}
-              </div>
-              {recent.length === 0 ? (
-                <p className="welcome-recent-empty">{t("welcome-recent-empty")}</p>
-              ) : (
-                <RecentList recents={recent} onOpen={(path) => flow.openRecent(path)} />
-              )}
-            </section>
           </div>
+          <section className="welcome-recent" aria-labelledby="welcome-recent-title">
+            <div className="welcome-recent-head">
+              <h2 id="welcome-recent-title" className="welcome-h2">
+                {t("welcome-recent-title")}
+              </h2>
+              <span className="welcome-recent-hint">{t("welcome-recent-hint")}</span>
+              <div className="welcome-spacer" />
+              {recent.length > 0 && (
+                <Tooltip content={t("welcome-recent-clear-tip")}>
+                  <button
+                    type="button"
+                    className="welcome-recent-clear"
+                    onClick={() => store.getState().updatePrefs({ recent: [] })}
+                  >
+                    {t("welcome-recent-clear")}
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+            {recent.length === 0 ? (
+              <p className="welcome-recent-empty">{t("welcome-recent-empty")}</p>
+            ) : (
+              <RecentList recents={recent} onOpen={(path) => flow.openRecent(path)} />
+            )}
+          </section>
           <aside className="welcome-aside" aria-labelledby="welcome-formats-title">
             <h2 id="welcome-formats-title" className="welcome-h2">
               {t("welcome-formats-title")}
             </h2>
-            {MODULES.map((m) => (
-              <section key={m.title} className="welcome-module">
-                <span className="welcome-module-title">{t(m.title)}</span>
-                <dl className="welcome-module-items">
-                  {m.items.map((it) => (
-                    <Tooltip key={it} content={t(`welcome-mod-${it}-tip`)}>
-                      <div className="welcome-module-item" tabIndex={0}>
-                        <dt>{t(`welcome-mod-${it}`)}</dt>
-                        <dd>{t(`welcome-mod-${it}-v`)}</dd>
-                      </div>
-                    </Tooltip>
-                  ))}
-                </dl>
-              </section>
-            ))}
+            <div className="welcome-modules">
+              {MODULES.map((m) => (
+                <section key={m.title} className="welcome-module">
+                  <span className="welcome-module-title">{t(m.title)}</span>
+                  <dl className="welcome-module-items">
+                    {m.items.map((it) => (
+                      <Tooltip key={it} content={t(`welcome-mod-${it}-tip`)}>
+                        <div className="welcome-module-item" tabIndex={0}>
+                          <dt>{t(`welcome-mod-${it}`)}</dt>
+                          <dd>{t(`welcome-mod-${it}-v`)}</dd>
+                        </div>
+                      </Tooltip>
+                    ))}
+                  </dl>
+                </section>
+              ))}
+            </div>
           </aside>
         </div>
       </main>

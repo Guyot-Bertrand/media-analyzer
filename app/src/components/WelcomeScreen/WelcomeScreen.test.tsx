@@ -36,14 +36,14 @@ function hostWith(stat: (path: string) => Promise<FileStat | null>): Host {
   return { ...fakeHost, stat };
 }
 
-function renderWelcome(o: { recent: RecentFile[]; host?: Host; transport?: FakeTransport }) {
+function renderWelcome(o: { recent: RecentFile[]; host?: Host; transport?: FakeTransport; locale?: "fr" | "en" }) {
   return renderWithApp(
     <OpenFlowProvider>
       <SettingsFlowProvider>
         <WelcomeScreen />
       </SettingsFlowProvider>
     </OpenFlowProvider>,
-    { prefs: { recent: o.recent }, ...(o.host === undefined ? {} : { host: o.host }), ...(o.transport === undefined ? {} : { transport: o.transport }) },
+    { prefs: { recent: o.recent }, locale: o.locale ?? "fr", ...(o.host === undefined ? {} : { host: o.host }), ...(o.transport === undefined ? {} : { transport: o.transport }) },
   );
 }
 
@@ -180,5 +180,45 @@ describe("welcome screen", () => {
     expect(screen.getByText("Aucun fichier ouvert récemment.")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("welcome-open"));
     expect(screen.getByRole("dialog", { name: "Ouvrir un fichier" })).toBeInTheDocument();
+  });
+
+  test.each([
+    {
+      locale: "fr" as const,
+      blocks: {
+        "Conteneurs et sources": ["MPEG-2 TS / TTS", "ES bruts", "MP4 / MOV / fMP4", "HLS", "DASH", "Sources"],
+        "Codecs et pistes": ["Vidéo", "Audio", "Sous-titres", "Publicité", "Métadonnées"],
+        "Contrôles": ["TR 101 290", "Conformité vidéo", "Timing, buffers", "MP4 / CMAF", "HLS / DASH"],
+        "Exploration": ["Structure", "Débits", "Syntaxe", "Image", "Rapport"],
+      },
+      partial: { Audio: /pas analysés$/, "Sous-titres": /pas décodés$/, "Publicité": /contenu pas décodé$/, "Métadonnées": /contenu pas décodé$/ },
+      tr: /priorités 1 et 2 \(pas la 3\)/,
+    },
+    {
+      locale: "en" as const,
+      blocks: {
+        "Containers and sources": ["MPEG-2 TS / TTS", "Raw ES", "MP4 / MOV / fMP4", "HLS", "DASH", "Sources"],
+        "Codecs and tracks": ["Video", "Audio", "Subtitles", "Advertising", "Metadata"],
+        "Checks": ["TR 101 290", "Video conformance", "Timing, buffers", "MP4 / CMAF", "HLS / DASH"],
+        "Exploration": ["Structure", "Bitrates", "Syntax", "Picture", "Report"],
+      },
+      partial: { Audio: /not analyzed$/, Subtitles: /not decoded$/, Advertising: /content not decoded$/, Metadata: /content not decoded$/ },
+      tr: /priorities 1 and 2 \(not 3\)/,
+    },
+  ])("formats, codecs, checks and views are listed, partial support said as such ($locale)", ({ locale, blocks, partial, tr }) => {
+    const { container } = renderWelcome({ recent: [], locale });
+    const modules = [...container.querySelectorAll(".welcome-module")];
+    const shown = modules.map((m) => [
+      m.querySelector(".welcome-module-title")?.textContent,
+      [...m.querySelectorAll("dt")].map((dt) => dt.textContent),
+    ]);
+    expect(shown).toEqual(Object.entries(blocks));
+    const text = (label: string): string => {
+      const dt = [...container.querySelectorAll("dt")].find((d) => d.textContent === label);
+      return dt?.nextElementSibling?.textContent ?? "";
+    };
+    for (const [label, said] of Object.entries(partial)) expect(text(label), label).toMatch(said);
+    expect(text("TR 101 290")).toMatch(tr);
+    for (const size of ["188", "192", "204", "208"]) expect(text("MPEG-2 TS / TTS")).toContain(size);
   });
 });
