@@ -12,6 +12,7 @@
 
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
+use std::hash::Hash;
 use std::io::{self, BufRead, Read as _, Write};
 
 use ma_core::mask_userinfo;
@@ -26,18 +27,16 @@ use crate::ott::MpdTime;
 
 /// Nom du fichier de la table, à la racine de la copie.
 pub const TABLE: &str = "correspondance.txt";
-/// Fichier verrou de la copie : comme [`TABLE`], jamais le nom d'une ressource.
-const LOCK: &str = ".verrou";
 /// Dossier des manifestes reçus.
 const ORIGINALS: &str = "origine/";
 /// Début de la première ligne, suivi de la version.
 const MAGIC: &str = "media-analyzer correspondance ";
 
-/// Octets de l'en-tête (« -- » compris).
+/// Octets de l'en-tête (« -- » compris), et de sa ligne `choix`, qui cite chaque Representation.
 const HEAD_MAX: usize = 1 << 20;
 /// Octets du corps.
 const BODY_MAX: usize = 256 << 20;
-/// Octets d'une ligne, hors LF.
+/// Octets d'une autre ligne, hors LF.
 const LINE_MAX: usize = 9 << 10;
 /// Lignes du corps.
 const LINES_MAX: usize = 1_100_000;
@@ -105,11 +104,15 @@ impl TableChoice {
     }
 }
 
-fn list_covers<T: PartialEq>(a: Option<&[T]>, b: Option<&[T]>) -> bool {
+fn list_covers<T: Eq + Hash>(a: Option<&[T]>, b: Option<&[T]>) -> bool {
     match (a, b) {
         (None, _) => true,
         (Some(_), None) => false,
-        (Some(a), Some(b)) => b.iter().all(|x| a.contains(x)),
+        // Par ensemble : une table hostile ne coûte pas le produit des deux listes.
+        (Some(a), Some(b)) => {
+            let a: HashSet<&T> = a.iter().collect();
+            b.iter().all(|x| a.contains(x))
+        }
     }
 }
 
@@ -217,7 +220,7 @@ pub fn read(mut r: impl BufRead) -> Read<Table> {
     };
     let mut entries = Vec::new();
     loop {
-        let entry = match parser.next(&mut r) {
+        let entry = match parser.next(&mut r, LINE_MAX) {
             Ok(Some(line)) => parser.entry(&line, head.done),
             Ok(None) => return Read::Good(Table { head, entries }),
             Err(fault) => Err(fault),
@@ -493,11 +496,11 @@ impl Parser {
         TableFault::Line { line: self.line }
     }
 
-    /// Ligne suivante, sans son LF ; `None` : fin. Jamais plus de [`LINE_MAX`] octets gardés.
-    fn next(&mut self, r: &mut impl BufRead) -> Result<Option<String>, TableFault> {
+    /// Ligne suivante, sans son LF ; `None` : fin. Jamais plus de `max` octets gardés.
+    fn next(&mut self, r: &mut impl BufRead, max: usize) -> Result<Option<String>, TableFault> {
         self.line = self.line.saturating_add(1);
         let mut bytes = Vec::new();
-        r.take(LINE_MAX as u64 + 1)
+        r.take(max as u64 + 1)
             .read_until(b'\n', &mut bytes)
             .map_err(|_| self.bad())?;
         if bytes.is_empty() {
@@ -505,7 +508,7 @@ impl Parser {
         }
         if bytes.pop_if(|b| *b == b'\n').is_none() {
             // Trop longue, ou coupée : une ligne entière finit par LF.
-            return Err(if bytes.len() > LINE_MAX {
+            return Err(if bytes.len() > max {
                 TableFault::TooLarge
             } else {
                 self.bad()
@@ -515,10 +518,10 @@ impl Parser {
     }
 
     /// Ligne d'en-tête, comptée.
-    fn head_line(&mut self, r: &mut impl BufRead) -> Result<String, TableFault> {
-        let line = self.next(r)?.ok_or_else(|| self.bad())?;
+    fn head_line(&mut self, r: &mut impl BufRead, max: usize) -> Result<String, TableFault> {
+        let line = self.next(r, max)?.ok_or_else(|| self.bad())?;
         self.head_bytes += line.len() + 1;
-        if self.head_bytes > HEAD_MAX || line.len() > LINE_MAX {
+        if self.head_bytes > HEAD_MAX || line.len() > max {
             return Err(TableFault::TooLarge);
         }
         Ok(line)
@@ -531,17 +534,19 @@ impl Parser {
         key: &str,
         parse: impl FnOnce(&str) -> Option<T>,
     ) -> Result<T, TableFault> {
-        let line = self.head_line(r)?;
+        let max = if key == "choix" { HEAD_MAX } else { LINE_MAX };
+        let line = self.head_line(r, max)?;
         line.strip_prefix(key)
             .and_then(|v| v.strip_prefix('\t'))
             .and_then(parse)
             .ok_or_else(|| self.bad())
     }
 
-    /// Nom local de l'alphabet, ni la table ni le verrou.
+    /// Nom local ([`LocalName::parse`] écarte déjà la table et le verrou), qui ne masque ni le
+    /// dossier des originaux ni la table.
     fn local(&self, s: &str) -> Result<LocalName, TableFault> {
         LocalName::parse(s)
-            .filter(|_| s != TABLE && s != LOCK)
+            .filter(|_| s != "origine" && s.split('/').next() != Some(TABLE))
             .ok_or(TableFault::Name { line: self.line })
     }
 
@@ -556,7 +561,7 @@ impl Parser {
     /// En-tête entier, première ligne comprise.
     fn head(&mut self, r: &mut impl BufRead) -> Read<Head> {
         // Première ligne : elle seule dit que le fichier est à nous.
-        let Ok(Some(first)) = self.next(r) else {
+        let Ok(Some(first)) = self.next(r, LINE_MAX) else {
             return Read::NotATable;
         };
         let version = first
@@ -597,7 +602,7 @@ impl Parser {
         })?;
         let mut manifests = Vec::new();
         loop {
-            let text = self.head_line(r)?;
+            let text = self.head_line(r, LINE_MAX)?;
             if text == "--" {
                 break;
             }
@@ -949,6 +954,17 @@ mod tests {
             ("v1/init.mp4", "v1/Init.mp4", Name { line: 10 }),
             ("v1/init.mp4", "correspondance.txt", Name { line: 10 }),
             ("v1/init.mp4", ".verrou", Name { line: 10 }),
+            ("v1/init.mp4", "origine", Name { line: 10 }),
+            (
+                "v1/init.mp4",
+                "correspondance.txt/init.mp4",
+                Name { line: 10 },
+            ),
+            (
+                "\tmanifest.mpd",
+                "\tcorrespondance.txt/a.mpd",
+                Name { line: 8 },
+            ),
             ("v1/init.mp4", "origine/init.mp4", Name { line: 10 }),
             ("v1/init.mp4", "v1/seg-00004.m4s", Duplicate { line: 11 }),
             ("v1/init.mp4", "manifest.mpd", Duplicate { line: 10 }),
@@ -1106,6 +1122,56 @@ mod tests {
         // Une taille annoncée n'est qu'un nombre.
         let huge = good.replace("\t812\t", &format!("\t{}\t", u64::MAX));
         assert!(matches!(read_str(&huge), Read::Good(_)));
+    }
+
+    #[test]
+    #[covers("COPY.TABLE.01")]
+    fn long_choice_line_is_read_back() {
+        // 300 Periods de 6 qualités : bien au-delà de la borne d'une ligne ordinaire.
+        let reps = (0..300)
+            .flat_map(|period| {
+                (0..6).map(move |rep| RepRef {
+                    period,
+                    set: 0,
+                    rep,
+                })
+            })
+            .collect();
+        let mut t = good_table();
+        t.head.choice = TableChoice::Dash(DashCopyChoice {
+            reps: Some(reps),
+            audio: true,
+            ..DashCopyChoice::default()
+        });
+        let file = written(&t);
+        assert!(file.split(|&b| b == b'\n').any(|l| l.len() > LINE_MAX));
+        assert_eq!(read(file.as_slice()), Read::Good(t.clone()));
+        assert_eq!(read_head(file.as_slice()), Read::Good(t.head));
+        // Sa borne est celle de l'en-tête.
+        let endless = good().replace("reps=0.0.0,", &format!("reps={}", "0.0.0,".repeat(1 << 18)));
+        assert_eq!(read_str(&endless), Read::Bad(TableFault::TooLarge));
+    }
+
+    #[test]
+    #[covers("COPY.TABLE.01")]
+    fn line_of_exactly_the_bound_is_accepted() {
+        for (len, fits) in [(LINE_MAX, true), (LINE_MAX + 1, false)] {
+            let start = "distant\t-\t-\thttp://exemple.invalid/";
+            let line = format!("{start}{}\t=", "a".repeat(len - start.len() - 2));
+            assert_eq!(line.len(), len);
+            let read = read_str(&format!("{}{line}\n", good()));
+            if fits {
+                let Read::Good(t) = read else {
+                    panic!("{read:?}");
+                };
+                assert_eq!(
+                    String::from_utf8(written(&t)).unwrap().lines().last(),
+                    Some(line.as_str())
+                );
+            } else {
+                assert_eq!(read, Read::Bad(TableFault::TooLarge));
+            }
+        }
     }
 
     #[test]
