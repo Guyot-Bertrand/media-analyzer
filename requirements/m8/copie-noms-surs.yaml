@@ -16,7 +16,7 @@
     - "La copie contient les manifestes réécrits, les manifestes reçus sous « origine/ », octet pour octet, et la table de correspondance."
   levels: [unit]
   source: "conception M8g, « Disposition » ; décision du porteur"
-  status: validated
+  status: implemented
 
 - id: COPY.TABLE.01
   title: "Table de correspondance"
@@ -29,7 +29,7 @@
     - "Une table trafiquée (nom hors alphabet, chemin qui sort, lien) est refusée avec la raison et ne fait lire aucun fichier hors de la copie."
   levels: [unit]
   source: "conception M8g, « Table de correspondance »"
-  status: validated
+  status: implemented
 
 - id: COPY.OPEN.01
   title: "Ouvrir une copie"
@@ -44,7 +44,7 @@
     - "Sans table, le manifeste s'ouvre comme un manifeste local ordinaire ; avec une table invalide, la copie est refusée avec la raison."
   levels: [unit, ui]
   source: "conception M8g, « Manifestes »"
-  status: validated
+  status: implemented
 
 - id: COPY.PLAY.01
   title: "Lisible par les autres lecteurs, et confinée"
@@ -62,7 +62,7 @@
     - "FFmpeg ne lit aucun fichier local hors de la copie et ne contacte que les adresses déclarées distantes."
   levels: [unit]
   source: "conception M8g, « Manifestes »"
-  status: validated
+  status: implemented
 
 - id: COPY.SAFE.01
   title: "Écritures protégées"
@@ -76,7 +76,7 @@
     - "Deux instances ne peuvent pas écrire la même copie."
   levels: [unit]
   source: "conception M8g, « Reprise, relance, direct »"
-  status: validated
+  status: implemented
 
 - id: COPY.RESUME.01
   title: "Reprise et nouvelle copie"
@@ -87,11 +87,11 @@
     - "Reprise : les fichiers complets sont sautés ; un choix élargi étend la copie sans rien renommer."
     - "Manifestes changés, dont un direct : nouvelle copie, à la nouvelle date un autre jour, « -2 » le même jour."
     - "Un fichier listé dont la taille annoncée a changé est remplacé, quelle que soit la destination."
-    - "Fichier abîmé : à une place que la table dit « copié », un fichier qui n'a plus la taille notée (tronqué, vidé, changé) est téléchargé de nouveau et remplacé, même dans une copie recopiée sans ses dates ; si cela échoue (serveur, page d'erreur à la place du média, place, annulation, lecture refusée un moment), il est gardé et la relance suivante réessaie. Un manifeste reçu, ou réécrit dans une copie finie, dont le contenu a changé est remis. Le bilan compte ces remplacements. Limite : un segment abîmé sans changer de taille n'est pas vu."
+    - "Fichier abîmé : à une place que la table dit « copié », un fichier qui n'a plus la taille notée (tronqué, vidé, changé) est téléchargé de nouveau et remplacé, même dans une copie recopiée sans ses dates ; si cela échoue (serveur, page d'erreur à la place du média, réponse coupée, place, annulation, lecture refusée un moment), il est gardé et la relance suivante réessaie. Un manifeste reçu, ou réécrit dans une copie finie, dont le contenu a changé est remis. Le bilan compte ces remplacements, et dit gardé un fichier abîmé qui n'a pas pu être reçu. Une page d'erreur (HTML quel que soit son encodage, gzip) ne remplace pas non plus un fichier intact. Limite : un segment abîmé sans changer de taille n'est pas vu."
     - "Les fichiers partiels laissés par un arrêt brutal sont retirés au lancement suivant, un niveau sous la destination, dans les seuls dossiers créés par l'application (table valide)."
   levels: [unit]
   source: "conception M8g, « Reprise, relance, direct »"
-  status: validated
+  status: implemented
 
 - id: COPY.PATH.01
   title: "Dossier choisi par l'utilisateur"
@@ -106,4 +106,4 @@
     - "Les limites d'une copie déplacée ensuite restent écrites dans INSTALL.md."
   levels: [unit, ui]
   source: "décisions du porteur des 2026-12-28 et 2026-12-29"
-  status: validated
+  status: implemented

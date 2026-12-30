@@ -152,7 +152,8 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   serveur qui ne lit pas les plages ne sert qu'un fichier de 64 Mio au plus (lu d'un bloc, en
   mémoire) : au-delà, télécharger le fichier et l'ouvrir en local. Les analyses d'un fichier lu par
   plages doivent le relire en entier, donc le télécharger : elles attendent « Lancer », même avec le
-  réglage « Toujours ».
+  réglage « Toujours ». Cela vaut pour un TS ou un MP4 ; un flux élémentaire brut (H.264, HEVC, MPEG-2) en
+  HTTP n'attend pas : ses analyses partent seules.
   Les segments téléchargés sont gardés dans le cache du dossier de travail (taille maximale :
   Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
   sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués
@@ -294,6 +295,9 @@ MPD, un autre « & » ou « $$ » donne un avertissement : FFmpeg peut lire un d
 - Un fichier de la copie qu'un autre programme échange à l'instant où l'application le remplace est perdu. Sur un
   système de fichiers sans renommage exclusif ni lien dur, un fichier créé à cet instant peut aussi être
   remplacé.
+- Compléter une grosse copie sur un disque réseau : « Annuler » peut attendre la fin des accès au disque en
+  cours. Beaucoup de copies d'une même adresse dans la destination rallongent le lancement : chacune est
+  comparée au serveur.
 - Une seule instance écrit une copie à la fois, sauf sur un système de fichiers sans verrou : ne pas y
   lancer deux fois la même copie. Les fichiers partiels d'un arrêt brutal n'y sont pas nettoyés non plus.
 

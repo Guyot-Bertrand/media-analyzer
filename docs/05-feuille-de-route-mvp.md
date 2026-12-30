@@ -675,7 +675,7 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
   - ~~Nom `<nom>.old-N` fourni par le serveur.~~ Fait : aucun nom du serveur n'est repris, `hostile_names_never_reach_the_disk`.
   - ~~Deux copies simultanées vers le même dossier.~~ Fait : `second_instance_is_busy`, `a_copy_being_written_is_busy_not_doubled` ; sauf sur un système de fichiers sans verrou (« Reports de M8g »).
   - ~~Fichier partiel laissé dans un sous-dossier par un arrêt brutal (n4).~~ Fait : partiels à la racine de la copie, `killed_copy_is_swept_at_launch`, `only_free_copies_are_swept`.
-- **Dette de la copie et du réseau (relecture du lot 1)** : ~~une page d'erreur servie en 200, ou un `HEAD` à longueur 0, fait juger périmés les segments déjà copiés, et un échec passager du `GET` retire alors l'ancien (espace de travail seulement ; piste : longueur 0 = taille non donnée, ne retirer que sur 404 ou 410) (m2)~~ fait en M8g, `transient_failure_keeps_the_good_file` ; deux jeux de données ZFS d'un même pool passent pour deux disques, donc les promesses des autres téléchargements n'y sont pas déduites (le disque plein reste géré) (m3) ; un segment de copie sans longueur ni blocs, coupé, est validé comme complet, la règle ne valant que pour le téléchargement simple (m5) ; la ligne d'un modèle DASH inutilisable peut citer le segment laissé en place d'une autre Representation du même dossier (n1).
+- **Dette de la copie et du réseau (relecture du lot 1)** : ~~une page d'erreur servie en 200, ou un `HEAD` à longueur 0, fait juger périmés les segments déjà copiés, et un échec passager du `GET` retire alors l'ancien (espace de travail seulement ; piste : longueur 0 = taille non donnée, ne retirer que sur 404 ou 410) (m2)~~ fait en M8g, `transient_failure_keeps_the_good_file` ; deux jeux de données ZFS d'un même pool passent pour deux disques, donc les promesses des autres téléchargements n'y sont pas déduites (le disque plein reste géré) (m3) ; ~~un segment de copie sans longueur ni blocs, coupé, est validé comme complet (m5)~~ fait en M8g, `a_body_cut_without_a_length_is_not_complete`, sauf si ni le serveur ni la table ne donnent sa taille ; la ligne d'un modèle DASH inutilisable peut citer le segment laissé en place d'une autre Representation du même dossier (n1).
 - **Dette du moteur (relecture finale, lot 5)**, non corrigée :
   - Changer de variante peut fermer un autre fichier ouvert au même instant (z5-m1) : deux appels concurrents dans une fenêtre très courte ; touche la création de toute session.
   - `set_init_segment` ne s'annule pas (z5-m2) : l'appel va au bout des délais réseau si la session se ferme ; l'interface n'est pas figée.
@@ -905,7 +905,7 @@ Décidée par le porteur : image perdue visible dans le bandeau d'images, et exp
 
 ## Étape M8g, copie locale à noms sûrs
 
-Dernière étape de M8, en cours sur `feat/m8g`. Conception et plan : `docs/superpowers/specs/2026-12-28-m8g-copie-noms-surs-design.md` et `docs/superpowers/plans/2026-12-29-m8g-copie-noms-surs.md` (recalé le 2026-12-30 sur b4644e3f ; questions tranchées par le porteur le même jour). Exigences : `requirements/m8/copie-noms-surs.yaml`. Points réglés par cette étape : « Reports de M8d », « Réglé par M8g ».
+Dernière étape de M8, faite : branche `feat/m8g`. Conception et plan : `docs/superpowers/specs/2026-12-28-m8g-copie-noms-surs-design.md` et `docs/superpowers/plans/2026-12-29-m8g-copie-noms-surs.md` (recalé le 2026-12-30 sur b4644e3f ; questions tranchées par le porteur le même jour). Exigences : `requirements/m8/copie-noms-surs.yaml`. Points réglés par cette étape : « Reports de M8d », « Réglé par M8g ».
 
 ### Reports de M8g
 
@@ -926,6 +926,8 @@ Mesures : `docs/26-mesures-m8g.md`. Limites pour l'utilisateur : `INSTALL.md`, �
   - Arrêt brutal pendant une reprise qui a remplacé un segment dont la taille a changé sur le serveur : jusqu'à la relance, l'ouverture le dit modifié.
   - `correspondance.txt` changée par un autre programme pendant la copie : réécrite à la fin.
   - Redirection vers une autre adresse à chaque fois : jamais reprise.
+  - Relance : un plan est fait par dossier candidat (copie de la même adresse dans la destination) ; beaucoup de copies d'une même adresse rallongent donc le lancement.
+  - Reprise d'une grosse copie sur un disque réseau : l'annulation peut attendre la fin des accès au disque en cours.
 - **Lecteurs** : FFmpeg prend `@startNumber` pour un rang dans un modèle à `$Time$` ou une liste, et saute alors le premier segment, en ligne comme dans la copie d'un contenu fini (la copie d'un direct l'évite). Un MPD en direct de durée inconnue reste en direct dans sa copie. VLC ne lit pas un `SegmentBase` dont l'init est un fichier à part (il le cherche à la racine de la copie, sans en sortir).
 - **Bornes** : réécriture d'un MPD limitée à 128 Mio de textes et d'adresses (environ 460 000 entrées).
 - **Interface** : une playlist perdue parce que trop grande est dite « réponse illisible ».
