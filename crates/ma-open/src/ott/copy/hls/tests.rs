@@ -1,7 +1,11 @@
 //! Essais des lectures divergentes d'une playlist copiée (`NET.DL.02`) : lecteur naïf écrit d'après
 //! ce que `FFmpeg` 6.1 ouvre (`strace`), copie formée par le plan et le contrôle final réels.
 
+use super::super::names::{LocalName, Media, Names, Role};
 use super::super::*;
+use super::{Fate, Localized, localize};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 const ROOT: &str = "/home/demo/copie";
 /// Adresse de la playlist des essais : 3 dossiers sous la destination (`h.test/a/b`).
@@ -199,6 +203,7 @@ fn stays_inside(lines: &str) -> (String, Vec<Url>) {
     let (out, refused) = copied(&text, AT);
     assert_eq!(naive_escape(&out, ROOT, rel), None, "{lines:?} ⇒\n{out}");
     assert_eq!(out.split('\n').count(), text.split('\n').count(), "{out}");
+    localized_inside(&text, |_| 0);
     (out, refused)
 }
 
@@ -435,6 +440,7 @@ fn hidden_readings_never_reach_a_neighbour() {
         assert_eq!(reach(&out), None, "{l:?} ⇒\n{out}");
         assert_eq!(naive_escape(&out, ROOT, rel), None, "{l:?} ⇒\n{out}");
         assert_eq!(out.split('\n').count(), master.split('\n').count());
+        localized_inside(&master, |_| 0);
         // Le contrôle final seul.
         let names = ["h.test/a/b/v.m3u8", "h.test/a/b/v.m3u8.orig~"].map(Path::new);
         let c = confined(&master, Path::new(rel), names.into_iter());
@@ -467,6 +473,10 @@ fn final_check_judges_the_text_it_writes() {
                 let long = "n".repeat(total - head.len() - tail.len());
                 let text =
                     format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n{head}{long}{tail}\n");
+                if total % 10 == 0 || (4085..4110).contains(&total) {
+                    localized_inside(&text, |_| 0);
+                    localized_inside(&text, |_| 1);
+                }
                 let out = confined(&text, Path::new(rel), names.into_iter())
                     .text
                     .unwrap();
@@ -652,6 +662,352 @@ fn random_playlists_stay_inside() {
         let (out, _) = copied(&text, AT);
         let p = naive_escape(&out, ROOT, rel.to_str().unwrap());
         assert_eq!(p, None, "{lines:?} ⇒ {out:?}");
+        // Sort tiré de l'adresse : local, en ligne ou refusé.
+        localized_inside(&text, |u| u.as_str().len() % 4);
     }
     assert!(hostile > 1000, "{hostile}");
+}
+
+// --- Réécriture en noms fabriqués (M8g, `COPY.PLAY.01`) ---
+
+/// Adresse finale des playlists réécrites.
+const BASE: &str = "https://b.invalid/x/y/p.m3u8";
+
+fn local(s: &str) -> LocalName {
+    LocalName::parse(s).unwrap()
+}
+
+/// Playlist `text` lue en [`BASE`] et rangée en `at` ; `known` : sort de chaque adresse (sans
+/// fragment), refusée si elle n'y est pas.
+fn localized(text: &str, at: &str, known: &[(&str, Fate)]) -> Localized {
+    let fate = |url: &Url| {
+        known
+            .iter()
+            .find(|(k, _)| same_resource(&u(k), url))
+            .map_or(Fate::Refused, |(_, f)| f.clone())
+    };
+    let (mut room, cancel) = (u64::MAX, AtomicBool::new(false));
+    localize(text, &u(BASE), &local(at), &fate, &mut room, &cancel).unwrap()
+}
+
+/// Réécrit la playlist hostile `text` (`draw` : 1 en ligne, 2 refusé, sinon local) et contrôle la
+/// sortie : le lecteur naïf n'y ouvre que des fichiers aux noms donnés, chaque URI que l'un ou
+/// l'autre lecteur voit est un de ces noms, une adresse absolue ou [`REFUSED_URI`], et les lignes
+/// restent aussi nombreuses.
+fn localized_inside(text: &str, draw: impl Fn(&Url) -> usize) {
+    let names = RefCell::new((Names::new(), BTreeSet::new()));
+    let fate = |url: &Url| match draw(url) {
+        1 => Fate::Remote,
+        2 => Fate::Refused,
+        _ => {
+            let (names, given) = &mut *names.borrow_mut();
+            let name = names.name("v1", Role::Segment, Media::Ts, url).unwrap();
+            given.insert(name.as_str().to_owned());
+            Fate::Local(name)
+        }
+    };
+    let (mut room, cancel) = (u64::MAX, AtomicBool::new(false));
+    let at = local("v1/index.m3u8");
+    let out = localize(text, &u(AT), &at, &fate, &mut room, &cancel).unwrap();
+    let given = names.into_inner().1;
+    for p in naive_opened(&out.text, ROOT, at.as_str()) {
+        let rel = p.strip_prefix(&format!("{ROOT}/"));
+        assert!(
+            rel.is_some_and(|r| given.contains(r)),
+            "{p} : {text:?} ⇒ {:?}",
+            out.text
+        );
+    }
+    let strict = out.text.trim_start_matches('\u{feff}').lines();
+    let strict = strict.flat_map(|l| {
+        uri_spans(l)
+            .into_iter()
+            .map(|(r, _)| l[r].to_owned())
+            .collect::<Vec<_>>()
+    });
+    // `FFmpeg` perd la fin d'une adresse au-delà de 4095 octets : elle reste en ligne.
+    for v in strict.chain(naive_uris(out.text.trim_start_matches('\u{feff}'))) {
+        assert!(
+            given.contains(&format!("v1/{v}"))
+                || v == REFUSED_URI
+                || v.starts_with("http://")
+                || v.starts_with("https://")
+                // Clé d'un autre schéma (`skd:`…) : dite en ligne.
+                || out.remote.iter().any(|r| super::absolute(r) == v),
+            "{v:?} : {text:?} ⇒ {:?}",
+            out.text
+        );
+    }
+    let ends = |t: &str| t.split('\n').count();
+    assert_eq!(ends(&out.text), ends(text), "{:?}", out.text);
+}
+
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn every_copied_uri_is_a_local_name() {
+    let out = localized(
+        concat!(
+            "#EXTM3U\r\n#EXT-X-MAP:URI=\"https://b.invalid/i%231.mp4\"\r\n",
+            "#EXTINF:2,\r\n../a&b/s?x=1#f\r\n#EXT-X-ENDLIST\r\n",
+        ),
+        "v1/index.m3u8",
+        &[
+            (
+                "https://b.invalid/i%231.mp4",
+                Fate::Local(local("v1/init.mp4")),
+            ),
+            (
+                "https://b.invalid/x/a&b/s?x=1",
+                Fate::Local(local("v1/seg-00001.m4s")),
+            ),
+        ],
+    );
+    assert_eq!(
+        out.text,
+        concat!(
+            "#EXTM3U\r\n#EXT-X-MAP:URI=\"init.mp4\"\r\n",
+            "#EXTINF:2,\r\nseg-00001.m4s\r\n#EXT-X-ENDLIST\r\n",
+        )
+    );
+    assert_eq!((out.remote, out.refused), (vec![], vec![]));
+}
+
+/// Tout ce qui n'est pas une URI reste, octet pour octet : LF, CRLF, BOM, lignes vides, dernière
+/// ligne sans fin. Les blancs qui entourent une URI partent avec elle.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn lines_and_endings_unchanged() {
+    let known = [
+        (
+            "https://b.invalid/x/y/a.ts",
+            Fate::Local(local("v1/seg-00001.ts")),
+        ),
+        (
+            "https://b.invalid/x/y/b.ts",
+            Fate::Local(local("v1/seg-00002.ts")),
+        ),
+    ];
+    let text = "#EXTM3U\n\n# note : été\n#EXTINF:2.0,a.ts, \"b\"\na.ts\n\n#EXTINF:2,\nb.ts";
+    let want = text
+        .replace("\na.ts", "\nseg-00001.ts")
+        .replace("\nb.ts", "\nseg-00002.ts");
+    for (t, w) in [
+        (text.to_owned(), want.clone()),
+        (text.replace('\n', "\r\n"), want.replace('\n', "\r\n")),
+        (format!("{text}\n"), format!("{want}\n")),
+        (format!("\u{feff}{text}"), format!("\u{feff}{want}")),
+        (text.replace("\na.ts", "\n \ta.ts \u{a0}"), want.clone()),
+    ] {
+        assert_eq!(localized(&t, "v1/index.m3u8", &known).text, w);
+    }
+    // Un blanc hors ASCII seul sur sa ligne y serait une URI pour un autre lecteur.
+    let blank = localized("#EXTM3U\n \t\n\u{2028}\n\u{a0} \r\n", "index.m3u8", &[]);
+    assert_eq!(blank.text, "#EXTM3U\n \t\n\n\r\n");
+    let hidden = localized("#EXTM3U\n#n\r\u{2028}\n#n\r \u{b}\n", "index.m3u8", &[]);
+    assert_eq!(
+        hidden.text,
+        format!("#EXTM3U\n#{REFUSED_URI}\n#n\r \u{b}\n")
+    );
+    let bare = "#EXTM3U\r\n#EXT-X-ENDLIST";
+    assert_eq!(localized(bare, "index.m3u8", &[]).text, bare);
+}
+
+/// Clés, données de session, pilotage, intercalaires et indications LL-HLS : adresse absolue, dite
+/// une fois, jamais soumise au plan, même quand la même adresse est copiée.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn keys_steering_interstitials_stay_absolute() {
+    let text = concat!(
+        "#EXTM3U\n",
+        "#EXT-X-CONTENT-STEERING:SERVER-URI=\"/steer?v=1\",PATHWAY-ID=\"P\"\n",
+        "#EXT-X-SESSION-DATA:DATA-ID=\"d\",URI=\"d.json\"\n",
+        "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"skd://id?a=b&c\"\n",
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"../k#1\",IV=0x01\n",
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"../k#1\",IV=0x02\n",
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain;base64,AA==\"\n",
+        "#EXT-X-DATERANGE:ID=\"1\",X-ASSET-URI=\"ad.m3u8\",X-ASSET-LIST=\"HTTPS://ad.invalid/l\"\n",
+        "#EXT-X-PART:DURATION=1,URI=\"a.ts\"\n",
+        "#EXTINF:2,\na.ts\n",
+    );
+    let known = [(
+        "https://b.invalid/x/y/a.ts",
+        Fate::Local(local("v1/seg-00001.ts")),
+    )];
+    let out = localized(text, "v1/index.m3u8", &known);
+    assert_eq!(
+        out.text,
+        concat!(
+            "#EXTM3U\n",
+            "#EXT-X-CONTENT-STEERING:SERVER-URI=\"https://b.invalid/steer?v=1\",PATHWAY-ID=\"P\"\n",
+            "#EXT-X-SESSION-DATA:DATA-ID=\"d\",URI=\"https://b.invalid/x/y/d.json\"\n",
+            "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"skd://id?a=b&c\"\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://b.invalid/x/k#1\",IV=0x01\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://b.invalid/x/k#1\",IV=0x02\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain;base64,AA==\"\n",
+            "#EXT-X-DATERANGE:ID=\"1\",X-ASSET-URI=\"https://b.invalid/x/y/ad.m3u8\",",
+            "X-ASSET-LIST=\"https://ad.invalid/l\"\n",
+            "#EXT-X-PART:DURATION=1,URI=\"https://b.invalid/x/y/a.ts\"\n",
+            "#EXTINF:2,\nseg-00001.ts\n",
+        )
+    );
+    let remote: Vec<&str> = out.remote.iter().map(Url::as_str).collect();
+    assert_eq!(
+        remote,
+        [
+            "https://b.invalid/steer?v=1",
+            "https://b.invalid/x/y/d.json",
+            "skd://id?a=b&c",
+            "https://b.invalid/x/k#1",
+            "data:text/plain;base64,AA==",
+            "https://b.invalid/x/y/ad.m3u8",
+            "https://ad.invalid/l",
+            "https://b.invalid/x/y/a.ts",
+        ]
+    );
+    assert_eq!(out.refused, []);
+}
+
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn unchosen_variant_is_absolute() {
+    let text = concat!(
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/p.m3u8\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=2\n/high.m3u8?t=\"a\\b\"\n",
+        "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=1,URI=\"i.m3u8\"\n",
+    );
+    let known = [
+        (
+            "https://b.invalid/x/y/low/p.m3u8",
+            Fate::Local(local("v1/index.m3u8")),
+        ),
+        ("https://b.invalid/high.m3u8?t=\"a\\b\"", Fate::Remote),
+        ("https://b.invalid/x/y/i.m3u8", Fate::Remote),
+    ];
+    let out = localized(text, "master.m3u8", &known);
+    assert_eq!(
+        out.text,
+        concat!(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv1/index.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2\nhttps://b.invalid/high.m3u8?t=%22a%5Cb%22\n",
+            "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=1,URI=\"https://b.invalid/x/y/i.m3u8\"\n",
+        )
+    );
+    // L'adresse dite est celle du serveur, que l'application demanderait.
+    assert_eq!(out.remote, [u(known[1].0), u(known[2].0)]);
+    assert_eq!(out.refused, []);
+}
+
+/// Fichier local, protocole qui en ouvre un, schéma autre que `http(s)` pour une ressource copiée,
+/// adresse trop longue ou refusée par le plan : refusée, quoi que dise le plan de son sort.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn file_uri_is_refused() {
+    let run = |text: &str, fate: Fate| {
+        let (mut room, cancel) = (u64::MAX, AtomicBool::new(false));
+        let at = local("v1/index.m3u8");
+        localize(text, &u(BASE), &at, &|_| fate.clone(), &mut room, &cancel).unwrap()
+    };
+    let taken = Fate::Local(local("v1/seg-00001.ts"));
+    for v in [
+        "file:///etc/passwd",
+        "FILE:/x",
+        "crypto:/etc/hostname",
+        "data:,x",
+        "skd://k",
+    ] {
+        for fate in [&taken, &Fate::Remote] {
+            let line = |v: &str| media(&format!("#EXT-X-MAP:URI=\"{v}\"\n#EXTINF:2,\n{v}"));
+            let out = run(&line(v), fate.clone());
+            assert_eq!(out.text, line(REFUSED_URI), "{v}");
+            assert_eq!((out.remote.len(), out.refused.len()), (0, 2), "{v}");
+        }
+    }
+    let key = |v: &str| media(&format!("#EXT-X-KEY:METHOD=AES-128,URI=\"{v}\""));
+    for v in [
+        "file:///k",
+        "crypto:/k",
+        "skd:x|file:/k",
+        "https://b.invalid/?u=file:/k",
+    ] {
+        let out = run(&key(v), taken.clone());
+        assert_eq!(out.text, key(REFUSED_URI), "{v}");
+        assert_eq!((out.remote.len(), out.refused.len()), (0, 1), "{v}");
+    }
+    // Trop longue, écrite ou résolue (`é` : un caractère, six octets).
+    for v in ["a".repeat(MAX_URI_BYTES + 1), "é".repeat(MAX_URI_BYTES / 4)] {
+        let out = run(&media(&format!("#EXTINF:2,\n{v}")), taken.clone());
+        assert_eq!(out.text, media(&format!("#EXTINF:2,\n{REFUSED_URI}")));
+        assert_eq!((out.remote.len(), out.refused.len()), (0, 1));
+    }
+    let out = run(&media("#EXTINF:2,\na.ts"), Fate::Refused);
+    assert_eq!(out.text, media(&format!("#EXTINF:2,\n{REFUSED_URI}")));
+    assert_eq!(out.refused, [u("https://b.invalid/x/y/a.ts")]);
+}
+
+/// Segment déclaré absent : son nom local, comme les autres ; le fichier manquera.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn gap_segment_has_a_local_name() {
+    let known = [(
+        "https://b.invalid/x/y/g.ts",
+        Fate::Local(local("v1/seg-00007.ts")),
+    )];
+    let out = localized(
+        &media("#EXT-X-GAP\n#EXTINF:2,\ng.ts"),
+        "v1/index.m3u8",
+        &known,
+    );
+    assert_eq!(out.text, media("#EXT-X-GAP\n#EXTINF:2,\nseg-00007.ts"));
+}
+
+/// Une ressource rangée avec une autre playlist (G2), ou une playlist vue de la racine.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn shared_audio_goes_through_parent() {
+    let known = [(
+        "https://b.invalid/x/y/a.aac",
+        Fate::Local(local("a1/seg-00001.aac")),
+    )];
+    for (at, want) in [
+        ("v2/index.m3u8", "../a1/seg-00001.aac"),
+        ("a1/index.m3u8", "seg-00001.aac"),
+        ("index.m3u8", "a1/seg-00001.aac"),
+    ] {
+        let out = localized(&media("#EXTINF:2,\na.aac"), at, &known);
+        assert_eq!(out.text, media(&format!("#EXTINF:2,\n{want}")));
+    }
+}
+
+/// La place permise compte chaque passage ; l'annulation est vue ; trop d'URI sur une ligne : hors
+/// du budget.
+#[ma_trace::covers("COPY.PLAY.01")]
+#[test]
+fn bounded_and_cancellable() {
+    let at = local("v1/index.m3u8");
+    let run = |text: &str, mut room: u64, stop: bool| {
+        let fate = |_: &Url| Fate::Remote;
+        localize(
+            text,
+            &u(BASE),
+            &at,
+            &fate,
+            &mut room,
+            &AtomicBool::new(stop),
+        )
+        .map(|o| (o.text, room))
+    };
+    let text = media("#EXTINF:2,\na.ts");
+    let (out, left) = run(&text, 1 << 20, false).unwrap();
+    let used = (1 << 20) - left;
+    assert_eq!(used, 2 * out.len() as u64);
+    assert!(run(&text, used, false).is_ok());
+    let over = |r| matches!(r, Err(CopyError::ManifestBudget { .. }));
+    assert!(over(run(&text, used - 1, false)));
+    let many = format!("#EXT-X-KEY:{}", "URI=\"k\",".repeat(MAX_URI_SPANS + 1));
+    assert!(over(run(&media(&many), 1 << 20, false)));
+    let long = media(&"#EXTINF:2,\na.ts\n".repeat(1024));
+    assert!(matches!(
+        run(&long, 1 << 20, true),
+        Err(CopyError::Net(e)) if e.kind == NetErrorKind::Cancelled
+    ));
 }

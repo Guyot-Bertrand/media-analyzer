@@ -1122,9 +1122,9 @@ fn map_uris(
                     .then(|| written.to_owned())
             });
             if let Some(by) = by {
-                // Ligne d'URI : les blancs laissés devant elle partent avec l'ancien texte.
+                // Ligne d'URI : les blancs qui l'entourent partent avec l'ancien texte.
                 if uri_line {
-                    range.start = start;
+                    range = start..start + body.len();
                 }
                 out.replace(&range, &by)?;
             }

@@ -14,9 +14,18 @@
 //!   ([`plain`]) ;
 //! - il ne lit que 4095 octets d'une ligne : `URI="v.m3u8.orig~"` peut y perdre son « ~ » ([`line`]) ;
 //! - il ouvre un fichier à travers un protocole imbriqué (`crypto:/…`, [`stays_remote`]).
+//!
+//! [`localize`] (M8g, `COPY.PLAY.01`) ne laisse au serveur aucun nom de fichier : chaque URI de la
+//! playlist réécrite est un nom fabriqué, une adresse absolue ou [`REFUSED_URI`].
 
-use super::{REFUSED_URI, percent_decode, reserved};
+use super::names::LocalName;
+use super::{
+    BudgetCause, CopyError, MAX_CONFINE_PASSES, MAX_URI_BYTES, REFUSED_URI, map_uris, over,
+    percent_decode, refused_url, reserved, web,
+};
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
 use url::Url;
 
 /// Schémas qui en enveloppent un autre, ou désignent un fichier ou un descripteur de la machine.
@@ -87,12 +96,149 @@ pub(super) fn stays_remote(v: &str) -> Remote {
     }
 }
 
+/// Sort d'une ressource citée par une playlist copiée.
+#[cfg_attr(not(test), expect(dead_code))] // employé avec le nouveau plan de copie
+#[derive(Debug, Clone)]
+pub(super) enum Fate {
+    /// Rangée sous ce nom, reçue ou non.
+    Local(LocalName),
+    /// Laissée en ligne (variante non choisie).
+    Remote,
+    Refused,
+}
+
+/// Playlist réécrite par [`localize`]. Sans `Debug` : les adresses peuvent porter des identifiants.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(super) struct Localized {
+    pub text: String,
+    /// Adresses que le texte laisse en ligne, chacune une fois, dans l'ordre du texte : clés et
+    /// semblables, et ressources au sort [`Fate::Remote`].
+    pub remote: Vec<Url>,
+    /// Une entrée par URI ou ligne remplacée par [`REFUSED_URI`].
+    pub refused: Vec<Url>,
+}
+
+/// Une adresse écrite par [`localize`].
+struct Written {
+    /// Adresse laissée en ligne ; `None` : nom local.
+    remote: Option<Url>,
+    /// Dernier passage qui l'a relue.
+    pass: u32,
+}
+
+/// Réécrit la playlist `text`, rangée sous le nom `at` : aucune URI du serveur n'y reste telle
+/// quelle. `fate` : sort d'une URI de ressource copiée, résolue contre `base` (URL finale) ; les
+/// autres (clés, données de session, pilotage, intercalaires) restent en ligne sans lui être
+/// soumises, quel que soit leur schéma (`skd:`…) s'il n'ouvre pas de fichier. Une ressource copiée
+/// n'est jamais qu'en `http(s)`. Même nombre de lignes, mêmes fins de ligne.
+///
+/// Le texte est ensuite relu jusqu'à ne plus changer : seules y passent les adresses écrites ici, et
+/// une ligne qu'un autre lecteur lirait autrement est refusée ([`line`]). Chaque passage, deux au
+/// moins, est décompté de `room` ; au-delà, ou après [`MAX_CONFINE_PASSES`] relectures,
+/// `ManifestBudget`.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(super) fn localize(
+    text: &str,
+    base: &Url,
+    at: &LocalName,
+    fate: &dyn Fn(&Url) -> Fate,
+    room: &mut u64,
+    cancel: &AtomicBool,
+) -> Result<Localized, CopyError> {
+    let mut written: HashMap<String, Written> = HashMap::new();
+    let mut refused = Vec::new();
+    let first = map_uris(text, room, cancel, base, |uri, stays| {
+        let (by, remote) = match target(uri, base, stays, fate) {
+            Ok((_, Some(name))) => (name.from(at), None),
+            Ok((url, None)) => (absolute(&url), Some(url)),
+            Err(url) => {
+                refused.push(url);
+                return Some(REFUSED_URI.to_owned());
+            }
+        };
+        let known = Written { remote, pass: 0 };
+        written.entry(by.clone()).or_insert(known);
+        Some(by)
+    })?;
+    refused.extend(first.refused);
+    let mut text = first.text.unwrap_or_else(|| text.to_owned());
+    for pass in 1..=MAX_CONFINE_PASSES {
+        // Relevées au dernier passage : une adresse refusée entre-temps n'est plus en ligne.
+        let mut remote = Vec::new();
+        let check = map_uris(&text, room, cancel, base, |uri, stays| {
+            if uri == REFUSED_URI {
+                return None;
+            }
+            let known = written.get_mut(uri).filter(|w| match &w.remote {
+                Some(url) => stays_remote(uri) == Remote::Keep && (stays || web(url)),
+                None => !stays,
+            });
+            let Some(known) = known else {
+                refused.push(refused_url(uri));
+                return Some(REFUSED_URI.to_owned());
+            };
+            if known.pass != pass {
+                known.pass = pass;
+                remote.extend(known.remote.clone());
+            }
+            None
+        })?;
+        refused.extend(check.refused);
+        match check.text {
+            Some(changed) => text = changed,
+            None => {
+                return Ok(Localized {
+                    text,
+                    remote,
+                    refused,
+                });
+            }
+        }
+    }
+    Err(over(BudgetCause::Rewrite, false))
+}
+
+/// Ce que désigne l'URI `uri` lue avec la base `base` : son adresse et son nom local (`None` : elle
+/// reste en ligne). `stays` : URI qui reste toujours en ligne. Erreur : l'adresse refusée.
+fn target(
+    uri: &str,
+    base: &Url,
+    stays: bool,
+    fate: &dyn Fn(&Url) -> Fate,
+) -> Result<(Url, Option<LocalName>), Url> {
+    let url = match base.join(uri) {
+        Ok(r) if uri.len() <= MAX_URI_BYTES && r.as_str().len() <= MAX_URI_BYTES => r,
+        _ => return Err(refused_url(uri)),
+    };
+    if !stays {
+        if !web(&url) {
+            return Err(url);
+        }
+        match fate(&url) {
+            Fate::Local(name) => return Ok((url, Some(name))),
+            Fate::Remote => {}
+            Fate::Refused => return Err(url),
+        }
+    }
+    if stays_remote(&absolute(&url)) == Remote::Keep {
+        Ok((url, None))
+    } else {
+        Err(url)
+    }
+}
+
+/// Adresse `url` telle qu'elle s'écrit dans une playlist : sans guillemet ni « \ », qui y ferment ou
+/// protègent (un schéma opaque et une requête les gardent).
+fn absolute(url: &Url) -> String {
+    url.as_str().replace('"', "%22").replace('\\', "%5C")
+}
+
 /// Ce que deviendrait une ligne avant l'examen de ses URI.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Line {
     /// Lue de même par tous, URI à part.
     Same,
-    /// Balise ou commentaire derrière `n` octets de blancs, à retirer.
+    /// Balise, commentaire ou rien derrière `n` octets de blancs, à retirer.
     Blank(usize),
     /// Un lecteur y verrait une URI que nous n'y lisons pas : à remplacer en entier par ce texte.
     Refused(String),
@@ -109,8 +255,10 @@ pub(super) fn line(body: &str, spans: impl Iterator<Item = Range<usize>>) -> Lin
     let long = first.len() > LINE_BYTES;
     let short = &first[..first.floor_char_boundary(LINE_BYTES)];
     let far = |v: &str| Url::parse(v).is_ok() && stays_remote(v) == Remote::Keep;
-    let mut refused =
-        pieces.any(|p| !p.trim().is_empty()) || (!is_tag && (cut || long && !far(short)));
+    // Seuls les blancs ASCII sont retirés par tous.
+    let ascii = |c: char| c == '\x0b' || c.is_ascii_whitespace();
+    let mut refused = pieces.any(|p| !p.trim_matches(ascii).is_empty())
+        || (!is_tag && (cut || long && !far(short)));
     // Le reste d'une ligne coupée est déjà jugé : ses attributs sont lus dans le 1er morceau.
     if !refused && first.trim_start().starts_with("#EXT") && first.contains("URI=") {
         let known: Vec<&str> = spans.map(|r| &body[r]).collect();
@@ -122,7 +270,8 @@ pub(super) fn line(body: &str, spans: impl Iterator<Item = Range<usize>>) -> Lin
         let mark = if is_tag { "#" } else { "" };
         return Line::Refused(format!("{mark}{REFUSED_URI}"));
     }
-    if is_tag && tag.len() < body.len() {
+    // Une ligne de blancs hors ASCII est vide pour nous, une URI pour qui ne les retire pas.
+    if is_tag && tag.len() < body.len() || tag.is_empty() && !body.is_ascii() {
         return Line::Blank(body.len() - tag.len());
     }
     Line::Same
