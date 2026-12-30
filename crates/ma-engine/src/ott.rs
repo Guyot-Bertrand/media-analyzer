@@ -19,7 +19,7 @@ use ma_core::{Param, Severity};
 use ma_io::NetErrorKind;
 use ma_open::ott::{
     OttFormat, OttManifest, OttMedia, RenditionKind, SegmentOrigin, SegmentRow, SegmentState,
-    SegmentTable, VariantRef, dash_event_frame,
+    SegmentTable, VariantRef, dash_event_frame, representation_chain,
 };
 use ma_open::{BmffMedia, MediaFile};
 use ma_store::{EventFilter, EventKind, EventRow, EventSource, ReadLane};
@@ -65,8 +65,21 @@ pub(crate) struct OttCtx {
 
 impl OttCtx {
     /// La copie locale n'a qu'une partie de ce que la session analyse : ses passes n'en jugent pas le reste.
+    /// En DASH, la suite de la Representation dans les Period suivantes en est.
     pub(crate) fn lacks(&self) -> bool {
-        self.which.is_some_and(|w| self.state.lacks(w))
+        let Some(which) = self.which else {
+            return false;
+        };
+        let reps = &self.state.lacking().reps;
+        let start = self.state.dash.as_ref().and_then(|d| d.rep(which));
+        match (self.state.manifest.dash(), start) {
+            (Some(_), _) if reps.is_empty() => false,
+            (Some(m), Some(start)) => {
+                let (chain, _) = representation_chain(m, start);
+                chain.iter().any(|(r, _)| reps.contains(r))
+            }
+            _ => self.state.lacks(which),
+        }
     }
 }
 

@@ -459,7 +459,7 @@ pub(crate) fn reason(code: &str) -> TimingReason {
 
 /// Toutes les raisons nommées.
 #[cfg(test)]
-pub(crate) const REASONS: [TimingReason; 56] = {
+pub(crate) const REASONS: [TimingReason; 57] = {
     use TimingReason as T;
     [
         T::NoArrival,
@@ -471,6 +471,7 @@ pub(crate) const REASONS: [TimingReason; 56] = {
         T::UnknownRate,
         T::Encrypted,
         T::Loss,
+        T::NotCopied,
         T::Damaged,
         T::BeforeAccess,
         T::AccessLate,
@@ -652,18 +653,14 @@ pub(crate) fn harmless(u: &TimingUnjudged) -> bool {
 fn left_of(results: &Results, lacks: bool) -> Vec<TimingUnjudged> {
     let mut unjudged: Vec<_> = results.unjudged.iter().map(unjudged).collect();
     for r in results.rules.iter().filter(|r| lacks && r.judged) {
-        let known =
-            |u: &TimingUnjudged| u.rule == r.rule && u.why == TimingReason::Loss && !harmless(u);
-        if !unjudged.iter().any(known) {
-            unjudged.push(TimingUnjudged {
-                rule: r.rule.clone(),
-                why: TimingReason::Loss,
-                partial: true,
-                edge: false,
-                exempt: false,
-                count: 0,
-            });
-        }
+        unjudged.push(TimingUnjudged {
+            rule: r.rule.clone(),
+            why: TimingReason::NotCopied,
+            partial: true,
+            edge: false,
+            exempt: false,
+            count: 0,
+        });
     }
     unjudged
 }

@@ -93,7 +93,7 @@ open-copy-table = Copie locale refusée : sa table « correspondance.txt » {
     [too_large] dépasse la taille admise
     [name] contient, ligne { $line }, un nom de fichier que l'application n'a pas pu écrire
     [duplicate] cite deux fois le même fichier, ligne { $line }
-    [fingerprint] ne correspond pas aux manifestes d'origine ; l'un d'eux a été modifié
+    [fingerprint] ne correspond pas aux manifestes d'origine ; l'un d'eux manque ou a été modifié
     [link] est un lien symbolique, ou mène à un lien
     [denied] ne peut pas être lue : accès refusé
     [disk] ne peut pas être lue : erreur du disque
@@ -123,7 +123,7 @@ ott-segment-lost = Segment { $number } absent : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-        [copy-altered] le fichier de la copie locale manque ou a été modifié
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }. L'indexation reprend au segment suivant, marqué discontinu.
 ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des segments est lue, mais le contenu n'est pas indexé (aucun octet n'est déchiffré).
@@ -155,7 +155,7 @@ hls-playlist-unreachable = Playlist média injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-        [copy-altered] le fichier de la copie locale manque ou a été modifié
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-playlist-not-copied = Non copié : cette playlist média n'est pas dans la copie locale{ $reason ->
@@ -178,7 +178,7 @@ hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-        [copy-altered] le fichier de la copie locale manque ou a été modifié
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $error ->
@@ -194,7 +194,7 @@ hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $er
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-        [copy-altered] le fichier de la copie locale manque ou a été modifié
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 hls-init-unreadable = Section d'initialisation (EXT-X-MAP) illisible : le serveur répond, mais ces octets ne sont pas l'en-tête d'un MP4 (boîte moov absente ou abîmée).
@@ -706,7 +706,7 @@ net-not-copied = { $why ->
     [place] Pas dans la copie locale, son fichier n'a pas pu être écrit : { $url }
    *[unlisted] Pas dans la copie locale : { $url }
 }. Rien n'a été demandé au serveur.
-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque ou a été modifié. Refaites la copie.
+net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
 net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
 
 # Téléchargement d'une ressource (ma-engine, NET.DL.01)
@@ -1072,7 +1072,7 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-        [copy-altered] le fichier de la copie locale manque ou a été modifié
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-rep-not-copied = Representation { $online ->
@@ -1094,7 +1094,7 @@ dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-        [copy-altered] le fichier de la copie locale manque ou a été modifié
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
@@ -1110,7 +1110,7 @@ dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
         [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
         [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
         [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-        [copy-altered] le fichier de la copie locale manque ou a été modifié
+        [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
        *[unreachable] serveur injoignable
     }.
 dash-bandwidth-exceeded = Débit déclaré trop faible (@bandwidth : { $declared } b/s) : le segment { $segment } arriverait trop tard avec un @minBufferTime de { $buffer_ms } ms ; il faudrait au moins { $needed } b/s.
@@ -1215,7 +1215,7 @@ vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
     [not-copied-not-media] pas dans la copie locale : le serveur a donné un manifeste à la place d'un média
     [not-copied-unreadable] pas dans la copie locale : la playlist reçue est illisible
     [not-copied-place] pas dans la copie locale : son fichier n'a pas pu être écrit
-    [copy-altered] le fichier de la copie locale manque ou a été modifié
+    [copy-altered] le fichier de la copie locale manque, est illisible ou a changé
    *[unreachable] serveur injoignable
 }.{ $advice ->
     [server] {" "}Relancez le contrôle quand le serveur répond de nouveau.
@@ -1836,6 +1836,7 @@ export-timing-unjudged = { $part ->
     [none] Pas jugé
    *[some] Jugé en partie
 }{ $video } : { $rules }, { $count ->
+    [0] nombre d'images inconnu
     [one] { $count } image non jugée
    *[other] { $count } images non jugées
 } ({ $why })
@@ -1891,6 +1892,7 @@ export-timing-why = { $reason ->
     [unknown_rate] la cadence n'est ni déclarée ni reconnue
     [encrypted] le contenu est chiffré
     [loss] des paquets sont peut-être perdus, ou un raccord n'est pas signalé
+    [not_copied] une partie n'est pas dans la copie locale
     [damaged] des octets de l'image sont perdus
     [before_access] avant le premier point d'accès, comme au début de toute capture
     [access_late] aucun point d'accès dans les 10 premières secondes

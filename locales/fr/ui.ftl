@@ -990,6 +990,7 @@ tree-pcr-row-info = PID dédié au PCR, sans flux élémentaire
 tree-pcr-row-tip = PID porteur du PCR (PCR_PID de la PMT) sans flux élémentaire ; ses messages comptent dans l’état du programme
 tree-tip-ok = Aucun message
 tree-tip-pending = Indexation en cours : état provisoire
+tree-tip-partial = Copie locale incomplète, une partie n'est pas jugée
 tree-tip-errors = { $n ->
     [one] { $count } erreur
    *[other] { $count } erreurs
@@ -1805,7 +1806,7 @@ err-net-not-copied-pending = Pas encore reçu, la copie locale a été interromp
 err-net-not-copied-not-media = Pas dans la copie locale, le serveur a donné un manifeste à la place d’un média : { $url }.
 err-net-not-copied-unreadable = Pas dans la copie locale, la playlist reçue est illisible : { $url }.
 err-net-not-copied-place = Pas dans la copie locale, son fichier n’a pas pu être écrit : { $url }.
-err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque ou a été modifié. Refaites la copie.
+err-net-copy-altered = Copie locale modifiée : le fichier de { $url } manque, est illisible ou a changé. Refaites la copie.
 
 ## Onglets Segments et Variantes (UI.SEG.TAB.01)
 
@@ -1860,7 +1861,7 @@ seg-error-not-copied-pending = pas encore reçu, copie interrompue
 seg-error-not-copied-not-media = pas copié : manifeste reçu à la place d’un média
 seg-error-not-copied-unreadable = pas copié : playlist reçue illisible
 seg-error-not-copied-place = pas copié : fichier impossible à écrire
-seg-error-copy-altered = fichier de la copie manquant ou modifié
+seg-error-copy-altered = fichier de la copie manquant, illisible ou changé
 seg-error-gap = déclaré par EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-clic ou Entrée : 1re image
 seg-none = Aucun segment
@@ -3536,6 +3537,7 @@ timing-why-unknown-level = le niveau du flux est inconnu
 timing-why-unknown-rate = la cadence n'est ni déclarée ni reconnue
 timing-why-encrypted = le contenu est chiffré
 timing-why-loss = des paquets sont peut-être perdus, ou un raccord n'est pas signalé
+timing-why-not-copied = une partie n'est pas dans la copie locale
 timing-why-damaged = des octets de l'image sont perdus
 timing-why-before-access = avant le premier point d'accès, comme au début de toute capture
 timing-why-access-late = aucun point d'accès dans les 10 premières secondes

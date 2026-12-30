@@ -300,6 +300,7 @@ function stateSummary(node: StructureNode, t: T, n: (v: number) => string, unche
   // État en défaut sans message compté : un indicateur TR 101 290.
   if (node.state === "error" || node.state === "warning") return t("tree-tip-indicator");
   if (node.state === "pending") return t("tree-tip-pending");
+  if (node.state === "partial") return t("tree-tip-partial");
   return unchecked === null ? t("tree-tip-ok") : `${t("tree-tip-ok")} · ${unchecked.text}`;
 }
 

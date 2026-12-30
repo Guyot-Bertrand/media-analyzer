@@ -461,7 +461,8 @@ impl ManifestState {
         self.lacking.get_or_init(|| self.manifest.lacking())
     }
 
-    /// La copie locale n'a qu'une partie de `w`.
+    /// La copie locale n'a qu'une partie de `w` ; DASH : de cette seule Representation, pas de sa suite dans
+    /// les autres Period (`OttCtx::lacks`).
     pub(crate) fn lacks(&self, w: VariantRef) -> bool {
         let lacking = self.lacking();
         match (&self.dash, w) {

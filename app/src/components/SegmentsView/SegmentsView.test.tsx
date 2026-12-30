@@ -362,7 +362,7 @@ describe("segments table", () => {
     await waitFor(() => expect(segRow(2)).toHaveAttribute("data-led", "info"));
     expect(segRow(2)).toHaveTextContent("absent (pas encore reçu, copie interrompue)");
     expect(segRow(3)).toHaveAttribute("data-led", "err");
-    expect(segRow(3)).toHaveTextContent("absent (fichier de la copie manquant ou modifié)");
+    expect(segRow(3)).toHaveTextContent("absent (fichier de la copie manquant, illisible ou changé)");
   });
 
   test("a missing segment has no first picture: Enter says so", async () => {

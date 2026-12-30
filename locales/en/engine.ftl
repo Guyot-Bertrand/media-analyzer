@@ -93,7 +93,7 @@ open-copy-table = Local copy refused: its table "correspondance.txt" { $fault ->
     [too_large] exceeds the allowed size
     [name] contains, line { $line }, a file name the application cannot have written
     [duplicate] names the same file twice, line { $line }
-    [fingerprint] does not match the original manifests; one of them was modified
+    [fingerprint] does not match the original manifests; one of them is missing or was modified
     [link] is a symbolic link, or leads to a link
     [denied] cannot be read: access denied
     [disk] cannot be read: disk error
@@ -123,7 +123,7 @@ ott-segment-lost = Segment { $number } missing: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
-        [copy-altered] the file of the local copy is missing or was modified
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }. Indexing resumes at the next segment, marked discontinuous.
 ott-encrypted-not-indexed = Encrypted variant ({ $method }): the segment table is read, but the content is not indexed (no byte is ever decrypted).
@@ -155,7 +155,7 @@ hls-playlist-unreachable = Media playlist unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
-        [copy-altered] the file of the local copy is missing or was modified
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 hls-playlist-not-copied = Not copied: this media playlist is not in the local copy{ $reason ->
@@ -178,7 +178,7 @@ hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
-        [copy-altered] the file of the local copy is missing or was modified
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error ->
@@ -194,7 +194,7 @@ hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error 
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
-        [copy-altered] the file of the local copy is missing or was modified
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 hls-init-unreadable = Initialization section (EXT-X-MAP) unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
@@ -706,7 +706,7 @@ net-not-copied = { $why ->
     [place] Not in the local copy, its file could not be written: { $url }
    *[unlisted] Not in the local copy: { $url }
 }. Nothing was requested from the server.
-net-copy-altered = Local copy modified: the file of { $url } is missing or was modified. Make the copy again.
+net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
 
 # Resource download (ma-engine, NET.DL.01)
@@ -1072,7 +1072,7 @@ dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
-        [copy-altered] the file of the local copy is missing or was modified
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 dash-rep-not-copied = Representation { $online ->
@@ -1094,7 +1094,7 @@ dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
-        [copy-altered] the file of the local copy is missing or was modified
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 dash-init-unreachable = Initialization segment unreachable: { $error ->
@@ -1110,7 +1110,7 @@ dash-init-unreachable = Initialization segment unreachable: { $error ->
         [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
         [not-copied-unreadable] not in the local copy: the playlist received is unreadable
         [not-copied-place] not in the local copy: its file could not be written
-        [copy-altered] the file of the local copy is missing or was modified
+        [copy-altered] the file of the local copy is missing, unreadable or has changed
        *[unreachable] server unreachable
     }.
 dash-bandwidth-exceeded = Declared bitrate too low (@bandwidth: { $declared } b/s): segment { $segment } would arrive too late with a @minBufferTime of { $buffer_ms } ms; at least { $needed } b/s would be needed.
@@ -1215,7 +1215,7 @@ vid-pass-segments-unreachable = Video check incomplete: { $count ->
     [not-copied-not-media] not in the local copy: the server gave a manifest instead of media
     [not-copied-unreadable] not in the local copy: the playlist received is unreadable
     [not-copied-place] not in the local copy: its file could not be written
-    [copy-altered] the file of the local copy is missing or was modified
+    [copy-altered] the file of the local copy is missing, unreadable or has changed
    *[unreachable] server unreachable
 }.{ $advice ->
     [server] {" "}Run the check again when the server responds.
@@ -1820,6 +1820,7 @@ export-timing-unjudged = { $part ->
     [none] Not judged
    *[some] Judged in part
 }{ $video }: { $rules }, { $count ->
+    [0] unknown number of pictures
     [one] { $count } picture not judged
    *[other] { $count } pictures not judged
 } ({ $why })
@@ -1875,6 +1876,7 @@ export-timing-why = { $reason ->
     [unknown_rate] the cadence is neither declared nor recognised
     [encrypted] the content is encrypted
     [loss] packets may be lost, or a splice is not announced
+    [not_copied] a part is not in the local copy
     [damaged] bytes of the picture are lost
     [before_access] before the first access point, as at the start of any capture
     [access_late] no access point in the first 10 seconds

@@ -990,6 +990,7 @@ tree-pcr-row-info = PID dedicated to the PCR, no elementary stream
 tree-pcr-row-tip = PID carrying the PCR (PCR_PID of the PMT) with no elementary stream; its messages count in the program state
 tree-tip-ok = No messages
 tree-tip-pending = Indexing in progress: provisional state
+tree-tip-partial = Incomplete local copy, a part is not judged
 tree-tip-errors = { $n ->
     [one] { $count } error
    *[other] { $count } errors
@@ -1805,7 +1806,7 @@ err-net-not-copied-pending = Not received yet, the local copy was interrupted: {
 err-net-not-copied-not-media = Not in the local copy, the server gave a manifest instead of media: { $url }.
 err-net-not-copied-unreadable = Not in the local copy, the playlist received is unreadable: { $url }.
 err-net-not-copied-place = Not in the local copy, its file could not be written: { $url }.
-err-net-copy-altered = Local copy modified: the file of { $url } is missing or was modified. Make the copy again.
+err-net-copy-altered = Local copy modified: the file of { $url } is missing, unreadable or has changed. Make the copy again.
 
 ## Segments and Variants tabs (UI.SEG.TAB.01)
 
@@ -1860,7 +1861,7 @@ seg-error-not-copied-pending = not received yet, copy interrupted
 seg-error-not-copied-not-media = not copied: manifest received instead of media
 seg-error-not-copied-unreadable = not copied: playlist received unreadable
 seg-error-not-copied-place = not copied: file could not be written
-seg-error-copy-altered = file of the copy missing or modified
+seg-error-copy-altered = file of the copy missing, unreadable or changed
 seg-error-gap = declared by EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-click or Enter: first picture
 seg-none = No segment
@@ -3533,6 +3534,7 @@ timing-why-unknown-level = the level of the stream is unknown
 timing-why-unknown-rate = the cadence is neither declared nor recognised
 timing-why-encrypted = the content is encrypted
 timing-why-loss = packets may be lost, or a splice is not announced
+timing-why-not-copied = a part is not in the local copy
 timing-why-damaged = bytes of the picture are lost
 timing-why-before-access = before the first access point, as at the start of any capture
 timing-why-access-late = no access point in the first 10 seconds

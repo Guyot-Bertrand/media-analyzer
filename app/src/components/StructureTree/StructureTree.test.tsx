@@ -868,6 +868,17 @@ describe("OTT nodes", () => {
     expect(screen.getByTestId("tree-analyze-variant")).toBeInTheDocument();
   });
 
+  test("a node the local copy only has a part of says so", async () => {
+    covers("COPY.OPEN.01");
+    const tree = syntheticTree();
+    tree.root.children = tree.root.children.map((c) => ({ ...c, state: "partial", errors: 0, warnings: 0, children: [] }));
+    renderWithApp(<Harness />, { transport: treeTransport(() => tree), state: READY });
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    const node = row(tree.root.children[0]?.id ?? "");
+    expect(node.dataset["led"]).toBe("info");
+    expect(node.getAttribute("data-tip")).toContain("Copie locale incomplète");
+  });
+
   test("an encrypted manifest and variant show a lock with its tooltip", async () => {
     covers("UI.OTT.TREE.01", "HLS.ENC.01");
     renderWithApp(<Harness />, {

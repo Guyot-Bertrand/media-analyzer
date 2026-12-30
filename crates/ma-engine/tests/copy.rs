@@ -224,9 +224,16 @@ fn controlled(t: &TestEngine, s: SessionId) {
 /// États de la racine et de chaque variante, rendu ou Representation de l'arbre, par identifiant.
 fn tree(t: &TestEngine, s: SessionId) -> Vec<(String, NodeState)> {
     fn walk(n: &StructureNode, out: &mut Vec<(String, NodeState)>) {
-        if ["manifest", "variant:", "rendition:", "period:", "set:"]
-            .iter()
-            .any(|p| n.id.starts_with(p))
+        if [
+            "manifest",
+            "variant:",
+            "rendition:",
+            "period:",
+            "aset:",
+            "rep:",
+        ]
+        .iter()
+        .any(|p| n.id.starts_with(p))
         {
             out.push((n.id.clone(), n.state));
         }
@@ -339,26 +346,62 @@ fn incomplete_copy_leaves_the_passes_unjudged() {
         cut(&mut made);
         let t = engine();
         let s = variant(&t, &made.done());
-        decided(&t, s);
-        let whole = what == "entière";
-        let videos = t.analyses(s).unwrap().value.videos.expect("vidéos");
-        let left = videos[0].unjudged.as_ref().expect("contrôle fini");
-        let lost = |u: &&UnjudgedRule| u.why == UnjudgedReason::SegmentUnreachable;
-        assert_eq!(
-            left.iter().filter(lost).count(),
-            usize::from(!whole),
-            "{what}"
-        );
-        let video = t.session().file.unwrap().video.unwrap();
-        let view = value(
-            &t,
-            t.timing_view(s, video, true),
-            JobResult::into_timing_view,
-        );
-        let lost = |u: &&TimingUnjudged| u.why == TimingReason::Loss && !u.edge && !u.exempt;
-        let lost = view.unjudged.iter().filter(lost).count();
-        assert_eq!(lost == 0, whole, "{what} : {:?}", view.unjudged);
+        unjudged_part(&t, s, what != "entière", what);
     }
+}
+
+/// Le contrôle vidéo et le timing de la session, finis, disent qu'une partie n'est pas dans la copie si `lacks`,
+/// et seulement alors ; le timing ne l'impute pas à une perte de paquets.
+fn unjudged_part(t: &TestEngine, s: SessionId, lacks: bool, what: &str) {
+    decided(t, s);
+    let videos = t.analyses(s).unwrap().value.videos.expect("vidéos");
+    let left = videos[0].unjudged.as_ref().expect("contrôle fini");
+    let missing = |u: &&UnjudgedRule| u.why == UnjudgedReason::SegmentUnreachable;
+    let said = left.iter().filter(missing).count();
+    assert_eq!(said, usize::from(lacks), "{what}");
+    let video = t.session().file.unwrap().video.unwrap();
+    let view = value(
+        t,
+        t.timing_view(s, video, true),
+        JobResult::into_timing_view,
+    );
+    let missing = |u: &&TimingUnjudged| u.why == TimingReason::NotCopied;
+    let said: Vec<_> = view.unjudged.iter().filter(missing).collect();
+    assert_eq!(!said.is_empty(), lacks, "{what} : {:?}", view.unjudged);
+    let gap = |u: &&TimingUnjudged| u.partial && !u.edge && !u.exempt && u.count == 0;
+    assert!(said.iter().all(gap), "{what} : {said:?}");
+}
+
+/// La variante ouverte continue dans la Period suivante : à qui il en manque un segment, ses contrôles ne
+/// jugent pas tout, même si sa première Representation est entière, qui garde son vert.
+#[covers("COPY.OPEN.01")]
+#[test]
+fn second_period_counts_for_the_session() {
+    let fx = DashFixture::build(&DashSpec::new("dash_multiperiod"));
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let last = "v2/seg-00005.m4s";
+    for lacks in [false, true] {
+        let mut made = copies::dash(&fx, &[0], 1..=6, 0, |p| server.url(p));
+        for (local, path) in (1..=5)
+            .map(|n| (format!("v2/seg-{n:05}.m4s"), format!("p1/seg-0-{n}.m4s")))
+            .chain([("v2/init.mp4".into(), "p1/init-0.m4s".into())])
+        {
+            let bytes = std::fs::read(fx.dir.path().join(&path)).unwrap();
+            made.copied(&local, server.url(&path), &bytes);
+        }
+        if lacks {
+            made.absent(last, Why::Place);
+        }
+        let t = engine();
+        let s = variant(&t, &made.done());
+        controlled(&t, s);
+        let greens = greens(&t, s);
+        let green = |id: &str| greens.iter().any(|g| g == id);
+        assert!(green("variant:0") && green("ligne variant:0"), "{greens:?}");
+        assert_eq!(green("variant:1"), !lacks, "{greens:?}");
+        unjudged_part(&t, s, lacks, "deux Period");
+    }
+    assert_eq!(server.requests(), []);
 }
 
 /// De même pour un MPD, où l'`AdaptationSet` et la Period suivent leurs Representations.
