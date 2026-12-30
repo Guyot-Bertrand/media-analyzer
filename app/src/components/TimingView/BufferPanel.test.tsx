@@ -9,6 +9,7 @@ import { FakeTransport } from "../../test/fakeTransport";
 import { FakePlot } from "../../test/fixtures/fakePlot";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
+import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import {
   TIMING_DURATION,
   TIMING_ESTIMATED,
@@ -17,6 +18,7 @@ import {
   TIMING_TSTD,
   syntheticEpisode,
   syntheticTimingSeries,
+  syntheticTimingPicture,
   syntheticTimingView,
   timingEngine,
   timingInstant,
@@ -509,6 +511,36 @@ describe("fine window", () => {
     fireEvent.click(pictures[1] as HTMLElement);
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(1001));
     expect(timingOf(store.getState(), 1, SYNTHETIC_VIDEO).window).toEqual([timingInstant(1000), timingInstant(1010)]);
+  });
+
+  test("the place given to a lost picture is never said exact", async () => {
+    covers("UI.TIMING.02");
+    const t = engine(withBuffers(TIMING_TSTD, none));
+    let release = (): void => undefined;
+    const held = new Promise<void>((ok) => (release = ok));
+    t.on("timing_picture", async (r) => {
+      await held;
+      const value = syntheticTimingPicture(r.video, r.decode_idx, { dts: null, pts: null, margin: null, margin_reason: "start_lost" });
+      delete value.at;
+      return { type: "ready", session: r.session, value };
+    });
+    t.on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 2500, items: [syntheticFrameItem(r.pres_idx, { lost: { why: "nothing", count: { type: "one" } }, dts: null, pts: null, pts_unknown: true })] },
+    }));
+    const { store } = show(t);
+    await plotOf("eb");
+    act(() => store.getState().keepTiming(1, SYNTHETIC_VIDEO, { window: [timingInstant(1000), timingInstant(1010)] }));
+    act(() => store.getState().setCurrent(1002));
+    await screen.findAllByTestId("timing-fine-picture");
+    const status = (): string => plain(screen.getByTestId("timing-status").textContent);
+    await waitFor(() => expect(status()).toContain("1 002"));
+    // Avant même que ses horodatages soient lus, puis après.
+    expect(status()).toMatch(/^≈/);
+    act(release);
+    await waitFor(() => expect(status()).toContain("marge inconnue"));
+    expect(status()).toMatch(/^≈/);
   });
 
   test("exact points that cannot be read again are said missing", async () => {

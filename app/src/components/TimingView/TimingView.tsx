@@ -2,7 +2,7 @@
 // Buffer et Défauts. La fenêtre et le défaut choisi sont dans le magasin, propres à la vidéo ; le curseur est
 // l'image courante de l'application. Les panneaux ouverts dépendent de la fenêtre tant que l'utilisateur n'a rien
 // choisi : un défaut n'est jamais enregistré comme un choix.
-import type { CurveName, EpisodeView, SessionId, StructureNode, TimingSeries } from "@contract";
+import type { CurveName, EpisodeView, PictureTiming, SessionId, StructureNode, TimingSeries } from "@contract";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { EngineClient } from "../../api/client";
 import { asFailure } from "../../api/errors";
@@ -93,8 +93,10 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   );
   const reached = view?.timing.type === "done" || (idx !== null && idx <= (knots.at(-1)?.idx ?? -1));
   const { picture: own, pending } = useTimingPicture(session, video, idx);
+  /** Sa place dans une fenêtre fine n'est pas un instant lu. */
+  const unread = item?.lost !== undefined || undated(own);
   /** Instant exact, s'il est connu ; sinon celui que donnent les tranches, à l'une d'elles près. */
-  const exact = own?.at ?? fill?.pictures?.find((p) => p.decode_idx === idx)?.t ?? null;
+  const exact = own?.at ?? (unread ? undefined : fill?.pictures?.find((p) => p.decode_idx === idx)?.t) ?? null;
   const cursor = exact ?? (idx !== null && reached ? timeOf(knots, idx, duration) : null);
 
   // Un défaut demandé par une autre vue se centre une fois connu ; sinon la fenêtre suit l'image courante, une fois
@@ -450,29 +452,51 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   );
 }
 
-/** Lectures au plus pour situer un clic. */
+/** Estimations au plus pour situer un clic. */
 const PICK_READS = 4;
+/** Images sans instant passées au plus, de chaque côté d'une estimation. */
+const PICK_SKIPS = 32;
+
+/** Image sans horodatage lu (perdue) : elle n'a pas d'instant à elle. */
+const undated = (p: PictureTiming | null): boolean => p !== null && p.at === undefined && p.dts === null;
 
 /**
  * Image la plus proche de l'instant `t` : les tranches en donnent une à quelques images près, l'instant exact de
  * celle-ci la corrige. Sans lui (analyse en cours), la première estimation. Une image perdue n'a pas d'instant à
- * elle : la suivante est essayée, dont l'instant est lu.
+ * elle : la plus proche d'un côté ou de l'autre la remplace, dont l'instant est lu.
  */
 async function nearest(client: EngineClient, of: { session: SessionId; video: number }, knots: readonly Knot[], t: number, guess: number): Promise<number> {
+  const read = (idx: number): Promise<PictureTiming | null> => client.query("timing_picture", { ...of, decode_idx: idx }).catch(() => null);
+  /** Image datée la plus proche de `idx` ; `null` : aucune à portée. */
+  const beside = async (idx: number): Promise<{ idx: number; read: PictureTiming } | null> => {
+    let sides = [1, -1];
+    for (let d = 1; d <= PICK_SKIPS && sides.length > 0; d++) {
+      const found = await Promise.all(sides.map(async (side) => ({ side, idx: idx + side * d, read: idx + side * d < 0 ? null : await read(idx + side * d) })));
+      for (const f of found) if (f.read !== null && !undated(f.read)) return { idx: f.idx, read: f.read };
+      // Bout de la vidéo : ce côté est fini.
+      sides = found.filter((f) => f.read !== null).map((f) => f.side);
+    }
+    return null;
+  };
   let best = { idx: guess, off: Infinity };
   const seen = new Set<number>();
-  for (let idx = guess; seen.size < PICK_READS && !seen.has(idx); ) {
-    seen.add(idx);
-    const read = await client.query("timing_picture", { ...of, decode_idx: idx }).catch(() => null);
-    if (read !== null && read.at === undefined && read.dts === null) {
-      idx += 1;
-      continue;
+  for (let next = guess; seen.size < PICK_READS && !seen.has(next); ) {
+    seen.add(next);
+    let own = { idx: next, read: await read(next) };
+    if (undated(own.read)) {
+      const near = await beside(next);
+      // Trop d'images perdues autour : l'estimation, déjà corrigée s'il y a lieu, reste la plus proche connue.
+      if (near === null) return next;
+      own = near;
     }
-    const period = periodAt(knots, idx);
-    if (read?.at === undefined || period === null) break;
-    const off = t - read.at;
-    if (Math.abs(off) < best.off) best = { idx, off: Math.abs(off) };
-    idx = Math.max(0, idx + Math.round(off / period));
+    const period = periodAt(knots, own.idx);
+    if (own.read?.at === undefined || period === null) {
+      if (best.off === Infinity) best.idx = own.idx;
+      break;
+    }
+    const off = t - own.read.at;
+    if (Math.abs(off) < best.off) best = { idx: own.idx, off: Math.abs(off) };
+    next = Math.max(0, own.idx + Math.round(off / period));
   }
   return best.idx;
 }

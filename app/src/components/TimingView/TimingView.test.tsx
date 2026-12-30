@@ -292,6 +292,46 @@ describe("cursor", () => {
     await waitFor(() => expect(status()).toMatch(/^00:.*marge/));
   });
 
+  /** `n` images perdues à partir de `first`, sans horodatage ; les autres ont l'instant de l'image `idx + late`. */
+  const burst = (first: number, n: number, late = 0): FakeTransport =>
+    engine().on("timing_picture", (r) => {
+      const idx = r.decode_idx;
+      if (idx >= 2500) return { type: "not_decodable", reason: "out_of_range" };
+      const value = syntheticTimingPicture(r.video, idx, { at: timingInstant(idx + late) });
+      if (idx >= first && idx < first + n) {
+        Object.assign(value, { dts: null, pts: null, margin: null, margin_reason: "start_lost" });
+        delete value.at;
+      }
+      return { type: "ready", session: r.session, value };
+    });
+
+  test("a click in a long burst of lost pictures goes to the nearest one whose time is read", async () => {
+    covers("UI.TIMING.02");
+    for (const [first, n, click, to] of [
+      [1000, 20, 1014, 1020],
+      [1000, 20, 1004, 999],
+      // Perte jusqu'à la fin : rien après.
+      [2480, 20, 2495, 2479],
+    ] as const) {
+      const { store, unmount } = show(burst(first, n));
+      const p = await drift();
+      act(() => p.click((timingInstant(click) / TIMING_DURATION) * 1000));
+      await waitFor(() => expect(store.getState().current?.presIdx).toBe(to));
+      unmount();
+      FakePlot.made = [];
+    }
+  });
+
+  test("a corrected guess that falls in a burst of lost pictures is not given up for the first one", async () => {
+    covers("UI.TIMING.02");
+    // Première estimation : 503, dont l'instant dit 20 images trop loin ; 483 est au milieu des images perdues.
+    const { store } = show(burst(475, 14, 20));
+    const p = await drift();
+    act(() => p.click((timingInstant(503) / TIMING_DURATION) * 1000));
+    await waitFor(() => expect(store.getState().current?.presIdx).not.toBe(1000));
+    expect(store.getState().current?.presIdx).toBe(489);
+  });
+
   test("a picture next to a break has no cadence nor audio offset, and says why", async () => {
     covers("UI.TIMING.02");
     const { store } = show(engine());
