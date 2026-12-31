@@ -58,6 +58,7 @@ Méthode : `cargo xtask measure` sous `xvfb-run -a`, avec les limites des comman
 - **4e campagne, même code** : 1,019 (1,008 à 1,029) contre 4ccc8386, 1,018 (1,006 à 1,029) contre 7b1e0ce9 ; 4 141 ms contre 4 065 et 4 069.
 - M8f-bis y a une part probable (1,016 contre 7b1e0ce9, l'intervalle exclut 1) ; aucun commit n'est désigné.
 - **Écart accepté par le porteur le 2026-12-31** : 1,025 (1,016 à 1,035) contre 4ccc8386, pour un seuil de 1,02. Critère échoué à cette campagne, seuil inchangé ; PERF.TIMING.01 revient à `validated`, inscrit dans `05`. Le 1,019 de la 4e campagne ne lève pas cet écart (§1).
+- **Publication décidée par le porteur le 2026-12-31** : la 0.10.0 est publiée sans que la garde de livraison (`cargo xtask ci --release`) soit verte. Elle refuse PERF.TIMING.01, qui reste `validated` à cause de cet écart accepté.
 
 ### Pas arrière : pas une régression
 
