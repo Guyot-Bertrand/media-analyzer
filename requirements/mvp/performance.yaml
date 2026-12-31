@@ -66,7 +66,10 @@
   # inchangé) ; la campagne sur l'écran réel reste à faire, avec l'accord du porteur.
   # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
   # aucun commit de la 3e partie en cause ; la mesure au calme reste à faire (statut et seuil inchangés).
-  status: validated
+  # 2026-12-31 (M8g, 28-mesures-0.10.0.md, 4e campagne, caeef1aa) : pas avant p95 77 ms (Ajusté), 82 ms
+  # (100 %), départ au calme, sous Xvfb ; tenu aussi dans les trois campagnes précédentes. Écran réel reporté
+  # (réponse du porteur, 2026-12-20) : implemented.
+  status: implemented
 
 - id: PERF.STEP.02
   title: Image précédente en moins de 100 ms, sans arrêt
@@ -92,7 +95,10 @@
   # p95 135 ms (non tenu), max 193 ms (tenu) ; reste validated (seuil inchangé) ; écran réel à refaire.
   # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
   # aucun commit de la 3e partie en cause ; PERF.STEP.02 au calme reste à mesurer (statut et seuil inchangés).
-  status: validated
+  # 2026-12-31 (M8g, 28-mesures-0.10.0.md, 4e campagne, caeef1aa) : pas arrière p95 95 ms, max 137 ms,
+  # départ au calme (règle fixée avant la mesure), sous Xvfb. Échoué dans deux des trois campagnes précédentes,
+  # sous une charge de 2,6 et 3,3. Écran réel reporté (réponse du porteur, 2026-12-20) : implemented.
+  status: implemented
 
 - id: PERF.XFER.01
   title: Transport limité à ce qui est affiché
@@ -207,7 +213,10 @@
   # logiciel (non tenu) ; annulation 125 ms ; reste validated (seuil inchangé) ; écran réel à refaire.
   # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
   # aucun commit de la 3e partie en cause ; la mesure au calme reste à faire (statut et seuil inchangés).
-  status: validated
+  # 2026-12-31 (M8g, 28-mesures-0.10.0.md, 4e campagne, caeef1aa) : réponse p95 35 et 44 ms en matériel,
+  # 45 et 46 ms en décodage logiciel (vignettes corrigées, 4cc9d0f7), annulation 128 ms, sous Xvfb. Écran réel
+  # reporté (réponse du porteur, 2026-12-20) : implemented.
+  status: implemented
 
 - id: PERF.HW.01
   title: Mode de décodage réel détecté et signalé

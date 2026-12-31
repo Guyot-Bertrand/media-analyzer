@@ -437,4 +437,6 @@
   # 2026-12-31 (M8g, 28-mesures-0.10.0.md §2) : indexation à 1,025 fois celle d'avant M8f (intervalle à 95 % :
   # 1,016 à 1,035), seuil de 1,02 non tenu, inchangé ; écart accepté par le porteur le 2026-12-31 (05,
   # « Version complète de M8 ») ; les deux autres critères sont tenus : revient à validated.
+  # 4e campagne du même jour, même code (caeef1aa) : 1,019 (1,008 à 1,029), tenu de justesse ; ne lève pas
+  # l'écart, 1,02 restant dans les deux intervalles : reste validated.
   status: validated

@@ -334,7 +334,9 @@
     - Sur le MP4 long du corpus, la 1re image s'affiche en moins de 1 s et l'indexation finit en moins de 200 ms.
   levels: [measure]
   source: spec M8 §10 ; décision du porteur du 2026-12-24 (option B)
-  status: validated
+  # 2026-12-31 (M8g, 28-mesures-0.10.0.md, 4e campagne, caeef1aa) : première image 62 ms, indexation
+  # 125 ms ; tenu dans les quatre campagnes : implemented.
+  status: implemented
 
 - id: PERF.MP4.NAV.01
   title: Navigation dans un MP4

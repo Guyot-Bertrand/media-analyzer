@@ -1,27 +1,33 @@
 # Mesures de la 0.10.0 : campagne complète de fin de M8
 
-> Plan : `docs/superpowers/plans/2026-12-29-m8g-copie-noms-surs.md` (Tâche 14). Branche `feat/m8g`, commits mesurés a4d87601, 7f7a793c (mêmes sources que le premier, documents seuls changés), puis 8c9b0993 (banc d'indexation et vignettes changés, §2).
-> Dates : 2026-12-30 (1re campagne), 2026-12-31 (2e, la nuit ; 3e, le matin).
+> Plan : `docs/superpowers/plans/2026-12-29-m8g-copie-noms-surs.md` (Tâche 14). Branche `feat/m8g`, commits mesurés a4d87601, 7f7a793c (mêmes sources que le premier, documents seuls changés), 8c9b0993 (banc d'indexation et vignettes changés, §2), puis caeef1aa (même application ; départ au calme ajouté à l'outil).
+> Dates : 2026-12-30 (1re campagne), 2026-12-31 (2e, la nuit ; 3e et 4e, le matin).
 > Machine : celle de `14-mesures-m7.md` (Intel NUC, i7-10710U, 31 Gio, Ubuntu 24.04), **machine de bureau partagée** : la charge est relevée, jamais corrigée par une reprise.
 
 ## 1. Résultat
 
-**Trois campagnes complètes, aucune entièrement tenue.** Aucun seuil n'est changé. La préparation de la version est arrêtée : ni paquets, ni statuts changés.
+**La 4e campagne (caeef1aa) tient tous les critères : 60 tenus, 11 publiés, aucun échoué, aucun manquant.** Chacune des trois premières avait au moins un critère échoué. Aucun seuil n'est changé.
 
-| Exigence | Seuil | 1re (a4d87601) | 2e (7f7a793c) | 3e (8c9b0993) |
-|---|---|---|---|---|
-| PERF.STEP.02, `uhd_big`, pas arrière p95 | < 100 ms | **151 ms** | 91 ms | **113 ms** |
-| PERF.STEP.02, `uhd_big`, pas arrière max | < 250 ms | **305 ms** | 213 ms | **271 ms** |
-| PERF.LOST.01, indexation de `mpts_long` contre 7b1e0ce9 | < 1,02 | 1,013 | **1,031** | 1,016 (nouveau banc) |
-| PERF.TIMING.01, indexation de `mpts_long` | < 1,02 | 1,013 (contre 7b1e0ce9) | **1,031** (contre 7b1e0ce9) | **1,025** (contre 4ccc8386, nouveau banc) |
-| PERF.JOB.01, réponse p95 pendant l'analyse, décodage logiciel | < 100 ms | 37 ms | **109 ms** | 81 ms |
-| Total | | 57 tenus, 9 publiés, 2 échoués, 3 manquants | 57 tenus, 11 publiés, 3 échoués | 57 tenus, 11 publiés, 3 échoués |
+| Exigence | Seuil | 1re (a4d87601) | 2e (7f7a793c) | 3e (8c9b0993) | 4e (caeef1aa) |
+|---|---|---|---|---|---|
+| PERF.STEP.02, `uhd_big`, pas arrière p95 | < 100 ms | **151 ms** | 91 ms | **113 ms** | 95 ms |
+| PERF.STEP.02, `uhd_big`, pas arrière max | < 250 ms | **305 ms** | 213 ms | **271 ms** | 137 ms |
+| PERF.LOST.01, indexation de `mpts_long` contre 7b1e0ce9 | < 1,02 | 1,013 | **1,031** | 1,016 (nouveau banc) | 1,018 |
+| PERF.TIMING.01, indexation de `mpts_long` | < 1,02 | 1,013 (contre 7b1e0ce9) | **1,031** (contre 7b1e0ce9) | **1,025** (contre 4ccc8386, nouveau banc) | 1,019 |
+| PERF.JOB.01, réponse p95 pendant l'analyse, décodage logiciel | < 100 ms | 37 ms | **109 ms** | 81 ms | 46 ms |
+| Total | | 57 tenus, 9 publiés, 2 échoués, 3 manquants | 57 tenus, 11 publiés, 3 échoués | 57 tenus, 11 publiés, 3 échoués | **60 tenus, 11 publiés** |
 
-Méthode : `cargo xtask measure` sous `xvfb-run -a`, avec les limites des commandes lourdes (`CPUQuota=900%`, `nice -n 10`), comme en M8f. `dirty` est faux dans les trois ; des archives de maquettes jamais commitées étaient masquées à git par un réglage propre à la commande. Chaque campagne a été décidée après l'étude des échecs de la précédente et ne l'efface pas. Sorties brutes hors du dépôt : `.superpowers/sdd/2026-12-29-m8g-copie-noms-surs/task-14-mesures/`.
+**À lire avec deux réserves.**
 
-- **PERF.NET.01**, 3e campagne : mesurée **sans contournement**, avec le reste. `/etc/fstab` n'autorise le montage que sous le dépôt principal : la campagne est partie de là, sur le commit détaché. Première image 735 ms, sauts p95 750 ms à 5 ms de latence (publiés) ; troncature signalée, 0 échec. Cette valeur remplace celle de la 2e campagne (1 379 et 393 ms), prise par un lien symbolique que le porteur n'a pas retenu.
+- **L'indexation passe de justesse, et son coût reste réel.** 1,019 (1,008 à 1,029) après 1,025 (1,016 à 1,035), avec le même code et le même banc : les deux intervalles se recouvrent et contiennent 1,02. Cette passe ne montre pas que le seuil est tenu. L'écart accepté par le porteur (§2) reste donc inscrit, et PERF.TIMING.01 reste `validated`.
+- **Le pas arrière tient à 5 ms près, sur un poste calme** (charge de 1,6 au départ de la série). Il a échoué dans deux campagnes sur quatre, celles dont la série partait sous une charge de 2,6 et 3,3.
+
+Méthode : `cargo xtask measure` sous `xvfb-run -a`, avec les limites des commandes lourdes (`CPUQuota=900%`, `nice -n 10`), comme en M8f. `dirty` est faux dans les quatre ; des archives de maquettes jamais commitées étaient masquées à git par un réglage propre à la commande. Chaque campagne a été décidée après l'étude des échecs de la précédente et ne l'efface pas. Sorties brutes hors du dépôt : `.superpowers/sdd/2026-12-29-m8g-copie-noms-surs/task-14-mesures/`.
+
+- **PERF.NET.01**, 3e et 4e campagnes : mesurée **sans contournement**, avec le reste. `/etc/fstab` n'autorise le montage que sous le dépôt principal : les campagnes sont parties de là, sur le commit détaché. 4e : première image 731 ms, sauts p95 512 ms à 5 ms de latence (publiés ; 3e : 735 et 750 ms) ; troncature signalée, 0 échec. Ces valeurs remplacent celles de la 2e campagne (1 379 et 393 ms), prise par un lien symbolique que le porteur n'a pas retenu.
 - **PERF.TIMING.01** : jusqu'à la 2e campagne, l'outil ne prenait qu'une référence d'indexation (7b1e0ce9) ; il compare maintenant à 4ccc8386, avant M8f, comme le demande l'exigence.
-- **PERF.MP4.OPEN.01** (indexation en moins de 200 ms) est tenue dans les trois. Les statuts des exigences ne changent pas.
+- **PERF.MP4.OPEN.01** (indexation en moins de 200 ms) est tenue dans les quatre.
+- **Statuts** : passent à `implemented` PERF.STEP.01, PERF.STEP.02, PERF.JOB.01, PERF.MP4.OPEN.01, PERF.DASH.OPEN.01 et PERF.DASH.NAV.01. Mesures sous Xvfb : la campagne sur l'écran réel reste reportée (réponse du porteur, 2026-12-20, `05`).
 
 ## 2. Les critères échoués
 
@@ -49,8 +55,9 @@ Méthode : `cargo xtask measure` sous `xvfb-run -a`, avec les limites des comman
 | Contre 4ccc8386 (PERF.TIMING.01) | **1,025**, échoué | 1,016 à 1,035 | 4 149 | 4 118 à 4 192 | 1,8 % |
 
 - **Le coût depuis M8f est réel** : l'intervalle exclut 1, et l'étude de la nuit donnait 1,019 (1,008 à 1,029) par la même méthode. Il est de l'ordre du seuil : 1,02 est dans les deux intervalles. Environ 100 ms sur 4,1 s.
+- **4e campagne, même code** : 1,019 (1,008 à 1,029) contre 4ccc8386, 1,018 (1,006 à 1,029) contre 7b1e0ce9 ; 4 141 ms contre 4 065 et 4 069.
 - M8f-bis y a une part probable (1,016 contre 7b1e0ce9, l'intervalle exclut 1) ; aucun commit n'est désigné.
-- **Écart accepté par le porteur le 2026-12-31** : 1,025 (1,016 à 1,035) contre 4ccc8386, pour un seuil de 1,02. Le critère reste **échoué** et le seuil inchangé ; PERF.TIMING.01 revient à `validated`, inscrit dans `05`.
+- **Écart accepté par le porteur le 2026-12-31** : 1,025 (1,016 à 1,035) contre 4ccc8386, pour un seuil de 1,02. Critère échoué à cette campagne, seuil inchangé ; PERF.TIMING.01 revient à `validated`, inscrit dans `05`. Le 1,019 de la 4e campagne ne lève pas cet écart (§1).
 
 ### Pas arrière : pas une régression
 
@@ -75,6 +82,8 @@ Bisection après la 1re campagne, `cargo xtask nav-bisect 38c159e4 a4d87601 38c1
 - La 3e campagne est plus lente un peu partout : indexation de `mpts_long` 4 % au-dessus de la nuit, sauts en décodage logiciel p95 1 078 ms contre 703. Ces sauts non plus ne viennent pas de la correction : 780, 778, 789 ms sans, 778, 789, 784 ms avec, en alternance.
 
 **Règle de départ (décision du porteur, 2026-12-31), fixée avant la 4e campagne.** Tout est construit d'abord, bancs du moteur et binaires d'indexation compris. L'outil attend ensuite une charge à 1 min **sous 1,5**, juste avant le banc de la fenêtre, **au plus 15 min** ; passé ce délai il mesure quand même. La charge et l'attente sont écrites au journal, et chaque série garde sa charge de départ (`launchLoad`). Une seule campagne sous cette règle, sans reprise, aucun seuil changé.
+
+**4e campagne, sous cette règle : tenu, 95 et 137 ms.** Tout était déjà en cache ; charge de 1,3 au départ du banc, sans attente, et de 1,6 au départ de la série.
 
 ### Réponse pendant l'analyse, décodage logiciel : cause trouvée et corrigée
 
@@ -103,21 +112,22 @@ Référence à suivre d'un jalon à l'autre (demande du porteur). Heures de Pari
 | 2e campagne (7f7a793c) | 0 h 02 min 31 s | 0 h 21 min 10 s | **18 min 39 s** |
 | PERF.NET.01 à part (7f7a793c) | 0 h 21 min 31 s | 0 h 24 min 25 s | 2 min 54 s |
 | 3e campagne (8c9b0993), NFS compris | 8 h 57 min 28 s | 9 h 42 min 38 s | **45 min 10 s** |
+| 4e campagne (caeef1aa), NFS compris | 10 h 51 min 52 s | 11 h 24 min 28 s | **32 min 36 s** |
 
-| Étape | 1re | 2e | 3e | Exigences |
-|---|---|---|---|---|
-| Préparation : interface, constructions, corpus OTT et DASH | environ 7 min 50 s | environ 10 s | 8 min 51 s | |
-| Partage NFS : mise en place | | | 1 min 47 s | NET |
-| Banc de la fenêtre | 15 min 34 s | 13 min 52 s | 15 min 57 s, NFS compris | STEP, SEEK, OPEN, XFER, MEM, JOB, RPT.SCALE, OTT, DASH, redessin de TIMING |
-| Banc du moteur | environ 1 min 50 s | environ 20 s | 1 min 56 s, dont 1 min 31 s de construction | MP4.OPEN, MP4.NAV |
-| Conformité | environ 1 min 50 s | environ 1 min 10 s | 1 min 54 s, dont 40 s de construction | CONF |
-| Buffers et TR 101 290 ; indexation comprise jusqu'à la 2e | environ 3 min 20 s | environ 3 min | 47 s | TIMING |
-| Indexation : construction des 24 binaires | | | 1 min 46 s | LOST, TIMING |
-| Indexation : 144 passages | | | 12 min 09 s | LOST, TIMING |
+| Étape | 1re | 2e | 3e | 4e | Exigences |
+|---|---|---|---|---|---|
+| Préparation : interface, constructions, corpus OTT et DASH | environ 7 min 50 s | environ 10 s | 8 min 51 s | 17 s, tout en cache | |
+| Partage NFS : mise en place | | | 1 min 47 s | 1 min 45 s | NET |
+| Banc de la fenêtre | 15 min 34 s | 13 min 52 s | 15 min 57 s, NFS compris | 16 min 17 s, NFS compris | STEP, SEEK, OPEN, XFER, MEM, JOB, RPT.SCALE, OTT, DASH, redessin de TIMING |
+| Banc du moteur | environ 1 min 50 s | environ 20 s | 1 min 56 s, dont 1 min 31 s de construction | 25 s | MP4.OPEN, MP4.NAV |
+| Conformité | environ 1 min 50 s | environ 1 min 10 s | 1 min 54 s, dont 40 s de construction | 1 min 12 s | CONF |
+| Buffers et TR 101 290 ; indexation comprise jusqu'à la 2e | environ 3 min 20 s | environ 3 min | 47 s | 46 s | TIMING |
+| Indexation : construction des 24 binaires | | | 1 min 46 s | en cache, comprise dans la préparation | LOST, TIMING |
+| Indexation : 144 passages | | | 12 min 09 s | 11 min 53 s | LOST, TIMING |
 
-- **Pour comparer d'un jalon à l'autre, prendre la durée du banc de la fenêtre et celle des bancs**, pas le total : la 1re campagne a tout reconstruit (6 min 22 s de constructions d'après le journal, et le corpus OTT), la 2e a trouvé tout prêt, la 3e est partie d'un dépôt sans dossier de construction. Le nouveau banc d'indexation ajoute environ 11 min. En M8f, 3 min 10 s de constructions.
+- **Pour comparer d'un jalon à l'autre, prendre la durée du banc de la fenêtre et celle des bancs**, pas le total : la 1re campagne a tout reconstruit (6 min 22 s de constructions d'après le journal, et le corpus OTT), la 2e a trouvé tout prêt, la 3e est partie d'un dépôt sans dossier de construction, la 4e a tout trouvé en cache. Le nouveau banc d'indexation ajoute environ 11 min. En M8f, 3 min 10 s de constructions.
 - La durée de la fenêtre est celle qu'imprime l'outil ; les autres viennent des heures d'écriture des sorties, à quelques secondes près.
-- **Attente de la garde de charge : 0 s** dans les trois, sur les séries de la fenêtre (champ `waitedS`). Les repos fixes du banc sont compris dans sa durée.
+- **Attente de la garde de charge : 0 s** dans les quatre, sur les séries de la fenêtre (champ `waitedS`). Les repos fixes du banc sont compris dans sa durée.
 
 Séries de la fenêtre (1re campagne), d'après l'horodatage du journal :
 
@@ -150,6 +160,7 @@ Seulement celles dont la durée est écrite ou relevée. Elles ne mesurent pas t
 | **0.10.0**, 1re (2026-12-30) | a4d87601 | **30 min 26 s**, fenêtre 15 min 34 s | commande entière, sans NFS | ce document |
 | **0.10.0**, 2e (2026-12-31) | 7f7a793c | **18 min 39 s**, fenêtre 13 min 52 s ; NFS à part, 2 min 54 s | commande entière | ce document |
 | **0.10.0**, 3e (2026-12-31) | 8c9b0993 | **45 min 10 s**, fenêtre 15 min 57 s | commande entière, NFS et indexation sur huit dispositions | ce document |
+| **0.10.0**, 4e (2026-12-31) | caeef1aa | **32 min 36 s**, fenêtre 16 min 17 s | commande entière, NFS et indexation sur huit dispositions | ce document |
 
 Durée non retrouvée pour les campagnes complètes de M8b et de M8c (`18-mesures-m8b.md` §3, `20-mesures-m8c.md` §4). M8a, M8d, M8f-bis et M8g n'ont eu que des mesures ciblées.
 
@@ -157,76 +168,76 @@ Durée non retrouvée pour les campagnes complètes de M8b et de M8c (`18-mesure
 
 1re campagne : a4d87601 ; 2e : 7f7a793c, PERF.NET.01 compris (passe à part, contournement non retenu) ; 3e : 8c9b0993, d'un seul tenant. La colonne M8f est la campagne de clôture (38c159e4). L'indexation de PERF.TIMING.01 y était comparée à 4ccc8386, sous un autre nom : elle valait 0,965.
 
-| Exigence | Critère | Seuil | M8f | 1re campagne | Verdict | 2e campagne | Verdict | 3e campagne | Verdict |
-|---|---|---|---|---|---|---|---|---|---|
-| PERF.CONF.01 | mpts_long : contrôle avec conformité / syntaxe seule | < 1,500 | 1,377 | 1,367 | tenu | 1,467 | tenu | 1,359 | tenu |
-| PERF.CONF.01 | mp4_long : contrôle avec conformité / syntaxe seule | publié | 1,102 | 1,147 | publié | 1,133 | publié | 1,198 | publié |
-| PERF.CONF.01 | mp4_long:jump p95 pendant le contrôle (PERF.SEEK.01) | < 500 ms | 29,7 ms | 30,4 ms | tenu | 30,2 ms | tenu | 32,8 ms | tenu |
-| PERF.CONF.01 | mp4_long:next p95 pendant le contrôle (PERF.STEP.01) | < 100 ms | 2,0 ms | 2,2 ms | tenu | 2,0 ms | tenu | 2,8 ms | tenu |
-| PERF.CONF.01 | mp4_long:prev p95 pendant le contrôle (PERF.STEP.02) | < 100 ms | 3,4 ms | 3,4 ms | tenu | 3,5 ms | tenu | 3,8 ms | tenu |
-| PERF.CONF.01 | mp4_long:prev max pendant le contrôle (PERF.STEP.02) | < 250 ms | 32,7 ms | 30,2 ms | tenu | 29,8 ms | tenu | 36,5 ms | tenu |
-| PERF.DASH.OPEN.01 | dash:open-number arbre max (SegmentTemplate $Number$) | < 2000 ms | 289 ms | 276 ms | tenu | 254 ms | tenu | 267 ms | tenu |
-| PERF.DASH.OPEN.01 | dash:open-number réponse de l'arbre p95 pendant le contrôle de fond | publié | 28 ms | 31 ms | publié | 32 ms | publié | 28 ms | publié |
-| PERF.DASH.OPEN.01 | dash:open-timeline arbre max (SegmentTimeline, 1 800 S) | < 2000 ms | 130 ms | 134 ms | tenu | 115 ms | tenu | 149 ms | tenu |
-| PERF.DASH.OPEN.01 | dash:open-timeline réponse de l'arbre p95 pendant le contrôle de fond | publié | 28 ms | 27 ms | publié | 28 ms | publié | 28 ms | publié |
-| PERF.DASH.OPEN.01 | dash:open-list arbre max (SegmentList, 1 800 SegmentURL) | < 2000 ms | 122 ms | 134 ms | tenu | 137 ms | tenu | 137 ms | tenu |
-| PERF.DASH.OPEN.01 | dash:open-list réponse de l'arbre p95 pendant le contrôle de fond | publié | 28 ms | 28 ms | publié | 28 ms | publié | 27 ms | publié |
-| PERF.DASH.OPEN.01 | dash:open-base arbre max (SegmentBase) | < 2000 ms | 145 ms | 136 ms | tenu | 132 ms | tenu | 151 ms | tenu |
-| PERF.DASH.OPEN.01 | dash:open-base réponse de l'arbre p95 pendant le contrôle de fond | publié | 27 ms | 27 ms | publié | 27 ms | publié | 28 ms | publié |
-| PERF.DASH.OPEN.01 | dash:open-capped arbre max (SegmentTimeline à la borne, DASH.SEG.07) | < 2000 ms | 126 ms | 135 ms | tenu | 116 ms | tenu | 131 ms | tenu |
-| PERF.DASH.OPEN.01 | dash:open-capped réponse de l'arbre p95 pendant le contrôle de fond | publié | 27 ms | 27 ms | publié | 28 ms | publié | 28 ms | publié |
-| PERF.DASH.NAV.01 | dash-number:seek-uncached saut vers un segment hors cache p95 ($Number$) | < 1000 ms | 299 ms | 288 ms | tenu | 284 ms | tenu | 302 ms | tenu |
-| PERF.DASH.NAV.01 | dash-number:seek-uncached sauts sans image | < 1 sauts | 0 sauts | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu |
-| PERF.DASH.NAV.01 | dash-number:step-cached pas suivant p95 en cache (PERF.STEP.01) | < 100 ms | 79 ms | 67 ms | tenu | 64 ms | tenu | 77 ms | tenu |
-| PERF.DASH.NAV.01 | dash-number:seek-cached saut p95 en cache (PERF.SEEK.01) | < 500 ms | 193 ms | 224 ms | tenu | 225 ms | tenu | 206 ms | tenu |
-| PERF.DASH.NAV.01 | dash-single:seek-uncached saut vers un segment hors cache p95 (SegmentBase) | < 1000 ms | 281 ms | 285 ms | tenu | 283 ms | tenu | 313 ms | tenu |
-| PERF.DASH.NAV.01 | dash-single:seek-uncached sauts sans image | < 1 sauts | 0 sauts | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu |
-| PERF.DASH.NAV.01 | dash-single:step-cached pas suivant p95 en cache (PERF.STEP.01) | < 100 ms | 77 ms | 78 ms | tenu | 77 ms | tenu | 75 ms | tenu |
-| PERF.DASH.NAV.01 | dash-single:seek-cached saut p95 en cache (PERF.SEEK.01) | < 500 ms | 193 ms | 193 ms | tenu | 192 ms | tenu | 208 ms | tenu |
-| PERF.LOST.01 | mpts_long : indexation, durée contre celle de la version de référence | < 1,020 | — | 1,013 | tenu | 1,031 | **échoué** | 1,016 | tenu |
-| PERF.MP4.OPEN.01 | mp4_long première image (médiane de 3) | < 1000 ms | 51,2 ms | 51,6 ms | tenu | 61,1 ms | tenu | 68,8 ms | tenu |
-| PERF.MP4.OPEN.01 | mp4_long indexation (médiane de 3) | < 200 ms | 92,6 ms | 84 ms | tenu | 109 ms | tenu | 103 ms | tenu |
-| PERF.MP4.NAV.01 | mp4_long:jump p95 (PERF.SEEK.01) | < 500 ms | 30,5 ms | 31,0 ms | tenu | 30,4 ms | tenu | 33,3 ms | tenu |
-| PERF.MP4.NAV.01 | mp4_long:next p95 (PERF.STEP.01) | < 100 ms | 2,2 ms | 2,1 ms | tenu | 2,0 ms | tenu | 2,8 ms | tenu |
-| PERF.MP4.NAV.01 | mp4_long:prev p95 (PERF.STEP.02) | < 100 ms | 3,4 ms | 3,4 ms | tenu | 3,4 ms | tenu | 3,5 ms | tenu |
-| PERF.MP4.NAV.01 | mp4_long:prev max (PERF.STEP.02) | < 250 ms | 29,9 ms | 28,8 ms | tenu | 31,1 ms | tenu | 34,1 ms | tenu |
-| PERF.MP4.NAV.01 | hls_cmaf:v0:jump p95, segments en cache (PERF.SEEK.01) | < 500 ms | 10,5 ms | 10,4 ms | tenu | 10,6 ms | tenu | 10,9 ms | tenu |
-| PERF.MP4.NAV.01 | hls_cmaf:v0:next p95, segments en cache (PERF.STEP.01) | < 100 ms | 0,5 ms | 0,5 ms | tenu | 0,5 ms | tenu | 0,5 ms | tenu |
-| PERF.MP4.NAV.01 | hls_cmaf:v0:prev p95, segments en cache (PERF.STEP.02) | < 100 ms | 0,7 ms | 0,7 ms | tenu | 0,6 ms | tenu | 0,8 ms | tenu |
-| PERF.MP4.NAV.01 | hls_cmaf:v0:prev max, segments en cache (PERF.STEP.02) | < 250 ms | 11,8 ms | 11,7 ms | tenu | 11,4 ms | tenu | 12,3 ms | tenu |
-| PERF.OTT.SEEK.01 | ott:seek-uncached saut vers un segment hors cache p95 (6 s à 6 Mb/s, 1 Gb/s) | < 1000 ms | 301 ms | 314 ms | tenu | 299 ms | tenu | 319 ms | tenu |
-| PERF.OTT.SEEK.01 | ott:seek-uncached sauts sans image | < 1 sauts | 0 sauts | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu |
-| PERF.OTT.SEEK.01 | ott:step-cached pas suivant p95 dans un segment en cache (PERF.STEP.01) | < 100 ms | 80 ms | 67 ms | tenu | 58 ms | tenu | 96 ms | tenu |
-| PERF.OTT.SEEK.01 | ott:seek-cached saut p95 dans un segment en cache (PERF.SEEK.01) | < 500 ms | 207 ms | 222 ms | tenu | 225 ms | tenu | 210 ms | tenu |
-| PERF.OTT.OPEN.01 | ott:open-tree arbre des variantes max (5 × 1 800 segments, 1 ms) | < 2000 ms | 268 ms | 283 ms | tenu | 270 ms | tenu | 283 ms | tenu |
-| PERF.OTT.OPEN.01 | ott:open-tree réponse de l'arbre p95 pendant le contrôle de fond | publié | 29 ms | 27 ms | publié | 28 ms | publié | 28 ms | publié |
-| PERF.TIMING.01 | mpts_long : durée par octet, buffers / TR 101 290 | < 2 | 0,155 | 0,149 | tenu | 0,146 | tenu | 0,149 | tenu |
-| PERF.TIMING.01 | mpts_long : indexation, durée contre celle de la version de référence | < 1,020 | — | 1,013 | tenu | 1,031 | **échoué** | 1,025 | **échoué** |
-| PERF.TIMING.01 | mpts_long : graphes redessinés dans la nouvelle fenêtre, p95 | < 100 ms | 62 ms | 61 ms | tenu | 61 ms | tenu | 66 ms | tenu |
-| PERF.TIMING.01 | mpts_long : détail de la fenêtre relu, p95 | publié | 172 ms | 171 ms | publié | 160 ms | publié | 195 ms | publié |
-| PERF.OPEN.01 | uhd_big:open-cold première image max (cache froid) | < 2000 ms | 527 ms | 443 ms | tenu | 371 ms | tenu | 386 ms | tenu |
-| PERF.OPEN.01 | uhd_big:jump-beyond-index échecs (attente puis image) | < 1 | 0 | 0 | tenu | 0 | tenu | 0 | tenu |
-| PERF.SEEK.01 | uhd_big:jump p95 | < 500 ms | 340 ms | 385 ms | tenu | 353 ms | tenu | 402 ms | tenu |
-| PERF.SEEK.01 | uhd_big:jump images fausses | < 1 images | 0 images | 0 images | tenu | 0 images | tenu | 0 images | tenu |
-| PERF.SEEK.01 | uhd_big:jump p95 (décodage logiciel) | publié | 691 ms | 767 ms | publié | 703 ms | publié | 1078 ms | publié |
-| PERF.STEP.01 | uhd_big:next p95 | < 100 ms | 71 ms | 88 ms | tenu | 74 ms | tenu | 78 ms | tenu |
-| PERF.STEP.01 | uhd_big:next images fausses | < 1 images | 0 images | 0 images | tenu | 0 images | tenu | 0 images | tenu |
-| PERF.STEP.01 | uhd_big:next-100pct p95 (images non contrôlées à 100 %) | < 100 ms | 75 ms | 84 ms | tenu | 77 ms | tenu | 85 ms | tenu |
-| PERF.STEP.02 | uhd_big:prev p95 | < 100 ms | 90 ms | 151 ms | **échoué** | 91 ms | tenu | 113 ms | **échoué** |
-| PERF.STEP.02 | uhd_big:prev images fausses | < 1 images | 0 images | 0 images | tenu | 0 images | tenu | 0 images | tenu |
-| PERF.STEP.02 | uhd_big:prev max | < 250 ms | 212 ms | 305 ms | **échoué** | 213 ms | tenu | 271 ms | **échoué** |
-| PERF.XFER.01 | uhd_big:xfer-fit octets par image max (zoom Ajusté) | < 4,0 Mo | 0,7 Mo | 0,7 Mo | tenu | 0,7 Mo | tenu | 0,7 Mo | tenu |
-| PERF.XFER.01 | uhd_big:xfer-fit transferts pleine résolution (décodage matériel) | < 1 transferts | 0 transferts | 0 transferts | tenu | 0 transferts | tenu | 0 transferts | tenu |
-| PERF.MEM.01 | memory-run pic RSS | < 2000 Mo | 1362 Mo | 1270 Mo | tenu | 1311 Mo | tenu | 1276 Mo | tenu |
-| PERF.NET.01 | nfs:uhd_big première image (cache froid, 5 ms) | voir l'exigence | — | — | manquant | 1379 ms | publié | 735 ms | publié |
-| PERF.NET.01 | nfs:uhd_big:jump p95 (5 ms) | voir l'exigence | — | — | manquant | 393 ms | publié | 750 ms | publié |
-| PERF.NET.01 | nfs:truncate échecs (message, application utilisable) | voir l'exigence | — | — | manquant | 0 | tenu | 0 | tenu |
-| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'indexation | < 100 ms | 50 ms | 40 ms | tenu | 37 ms | tenu | 36 ms | tenu |
-| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'analyse | < 100 ms | 69 ms | 61 ms | tenu | 64 ms | tenu | 46 ms | tenu |
-| PERF.JOB.01 | uhd_big:job-cancel max | < 500 ms | 111 ms | 114 ms | tenu | 100 ms | tenu | 127 ms | tenu |
-| PERF.JOB.01 | uhd_big:job-cancel résultats partiels illisibles | < 1 essais | 0 essais | 0 essais | tenu | 0 essais | tenu | 0 essais | tenu |
-| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'indexation (décodage logiciel) | < 100 ms | 52 ms | 79 ms | tenu | 65 ms | tenu | 48 ms | tenu |
-| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'analyse (décodage logiciel) | < 100 ms | 153 ms | 37 ms | tenu | 109 ms | **échoué** | 81 ms | tenu |
-| RPT.SCALE.01 | tr_flood_5m:report affichage max | < 1000 ms | 77 ms | 102 ms | tenu | 73 ms | tenu | 77 ms | tenu |
-| RPT.SCALE.01 | tr_flood_5m:report fin max | < 1000 ms | 57 ms | 74 ms | tenu | 48 ms | tenu | 61 ms | tenu |
-| RPT.SCALE.01 | tr_flood_5m:report hausse mémoire du moteur | < 200 Mo | 93 Mo | 122 Mo | tenu | 89 Mo | tenu | 90 Mo | tenu |
+| Exigence | Critère | Seuil | M8f | 1re campagne | Verdict | 2e campagne | Verdict | 3e campagne | Verdict | 4e campagne | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| PERF.CONF.01 | mpts_long : contrôle avec conformité / syntaxe seule | < 1,500 | 1,377 | 1,367 | tenu | 1,467 | tenu | 1,359 | tenu | 1,418 | tenu |
+| PERF.CONF.01 | mp4_long : contrôle avec conformité / syntaxe seule | publié | 1,102 | 1,147 | publié | 1,133 | publié | 1,198 | publié | 1,174 | publié |
+| PERF.CONF.01 | mp4_long:jump p95 pendant le contrôle (PERF.SEEK.01) | < 500 ms | 29,7 ms | 30,4 ms | tenu | 30,2 ms | tenu | 32,8 ms | tenu | 31,2 ms | tenu |
+| PERF.CONF.01 | mp4_long:next p95 pendant le contrôle (PERF.STEP.01) | < 100 ms | 2,0 ms | 2,2 ms | tenu | 2,0 ms | tenu | 2,8 ms | tenu | 2,2 ms | tenu |
+| PERF.CONF.01 | mp4_long:prev p95 pendant le contrôle (PERF.STEP.02) | < 100 ms | 3,4 ms | 3,4 ms | tenu | 3,5 ms | tenu | 3,8 ms | tenu | 3,5 ms | tenu |
+| PERF.CONF.01 | mp4_long:prev max pendant le contrôle (PERF.STEP.02) | < 250 ms | 32,7 ms | 30,2 ms | tenu | 29,8 ms | tenu | 36,5 ms | tenu | 33,3 ms | tenu |
+| PERF.DASH.OPEN.01 | dash:open-number arbre max (SegmentTemplate $Number$) | < 2000 ms | 289 ms | 276 ms | tenu | 254 ms | tenu | 267 ms | tenu | 264 ms | tenu |
+| PERF.DASH.OPEN.01 | dash:open-number réponse de l'arbre p95 pendant le contrôle de fond | publié | 28 ms | 31 ms | publié | 32 ms | publié | 28 ms | publié | 28 ms | publié |
+| PERF.DASH.OPEN.01 | dash:open-timeline arbre max (SegmentTimeline, 1 800 S) | < 2000 ms | 130 ms | 134 ms | tenu | 115 ms | tenu | 149 ms | tenu | 144 ms | tenu |
+| PERF.DASH.OPEN.01 | dash:open-timeline réponse de l'arbre p95 pendant le contrôle de fond | publié | 28 ms | 27 ms | publié | 28 ms | publié | 28 ms | publié | 27 ms | publié |
+| PERF.DASH.OPEN.01 | dash:open-list arbre max (SegmentList, 1 800 SegmentURL) | < 2000 ms | 122 ms | 134 ms | tenu | 137 ms | tenu | 137 ms | tenu | 126 ms | tenu |
+| PERF.DASH.OPEN.01 | dash:open-list réponse de l'arbre p95 pendant le contrôle de fond | publié | 28 ms | 28 ms | publié | 28 ms | publié | 27 ms | publié | 27 ms | publié |
+| PERF.DASH.OPEN.01 | dash:open-base arbre max (SegmentBase) | < 2000 ms | 145 ms | 136 ms | tenu | 132 ms | tenu | 151 ms | tenu | 166 ms | tenu |
+| PERF.DASH.OPEN.01 | dash:open-base réponse de l'arbre p95 pendant le contrôle de fond | publié | 27 ms | 27 ms | publié | 27 ms | publié | 28 ms | publié | 28 ms | publié |
+| PERF.DASH.OPEN.01 | dash:open-capped arbre max (SegmentTimeline à la borne, DASH.SEG.07) | < 2000 ms | 126 ms | 135 ms | tenu | 116 ms | tenu | 131 ms | tenu | 162 ms | tenu |
+| PERF.DASH.OPEN.01 | dash:open-capped réponse de l'arbre p95 pendant le contrôle de fond | publié | 27 ms | 27 ms | publié | 28 ms | publié | 28 ms | publié | 27 ms | publié |
+| PERF.DASH.NAV.01 | dash-number:seek-uncached saut vers un segment hors cache p95 ($Number$) | < 1000 ms | 299 ms | 288 ms | tenu | 284 ms | tenu | 302 ms | tenu | 301 ms | tenu |
+| PERF.DASH.NAV.01 | dash-number:seek-uncached sauts sans image | < 1 sauts | 0 sauts | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu |
+| PERF.DASH.NAV.01 | dash-number:step-cached pas suivant p95 en cache (PERF.STEP.01) | < 100 ms | 79 ms | 67 ms | tenu | 64 ms | tenu | 77 ms | tenu | 72 ms | tenu |
+| PERF.DASH.NAV.01 | dash-number:seek-cached saut p95 en cache (PERF.SEEK.01) | < 500 ms | 193 ms | 224 ms | tenu | 225 ms | tenu | 206 ms | tenu | 225 ms | tenu |
+| PERF.DASH.NAV.01 | dash-single:seek-uncached saut vers un segment hors cache p95 (SegmentBase) | < 1000 ms | 281 ms | 285 ms | tenu | 283 ms | tenu | 313 ms | tenu | 301 ms | tenu |
+| PERF.DASH.NAV.01 | dash-single:seek-uncached sauts sans image | < 1 sauts | 0 sauts | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu |
+| PERF.DASH.NAV.01 | dash-single:step-cached pas suivant p95 en cache (PERF.STEP.01) | < 100 ms | 77 ms | 78 ms | tenu | 77 ms | tenu | 75 ms | tenu | 65 ms | tenu |
+| PERF.DASH.NAV.01 | dash-single:seek-cached saut p95 en cache (PERF.SEEK.01) | < 500 ms | 193 ms | 193 ms | tenu | 192 ms | tenu | 208 ms | tenu | 208 ms | tenu |
+| PERF.LOST.01 | mpts_long : indexation, durée contre celle de la version de référence | < 1,020 | — | 1,013 | tenu | 1,031 | **échoué** | 1,016 | tenu | 1,018 | tenu |
+| PERF.MP4.OPEN.01 | mp4_long première image (médiane de 3) | < 1000 ms | 51,2 ms | 51,6 ms | tenu | 61,1 ms | tenu | 68,8 ms | tenu | 61,5 ms | tenu |
+| PERF.MP4.OPEN.01 | mp4_long indexation (médiane de 3) | < 200 ms | 92,6 ms | 84 ms | tenu | 109 ms | tenu | 103 ms | tenu | 125 ms | tenu |
+| PERF.MP4.NAV.01 | mp4_long:jump p95 (PERF.SEEK.01) | < 500 ms | 30,5 ms | 31,0 ms | tenu | 30,4 ms | tenu | 33,3 ms | tenu | 31,8 ms | tenu |
+| PERF.MP4.NAV.01 | mp4_long:next p95 (PERF.STEP.01) | < 100 ms | 2,2 ms | 2,1 ms | tenu | 2,0 ms | tenu | 2,8 ms | tenu | 2,4 ms | tenu |
+| PERF.MP4.NAV.01 | mp4_long:prev p95 (PERF.STEP.02) | < 100 ms | 3,4 ms | 3,4 ms | tenu | 3,4 ms | tenu | 3,5 ms | tenu | 3,6 ms | tenu |
+| PERF.MP4.NAV.01 | mp4_long:prev max (PERF.STEP.02) | < 250 ms | 29,9 ms | 28,8 ms | tenu | 31,1 ms | tenu | 34,1 ms | tenu | 31,6 ms | tenu |
+| PERF.MP4.NAV.01 | hls_cmaf:v0:jump p95, segments en cache (PERF.SEEK.01) | < 500 ms | 10,5 ms | 10,4 ms | tenu | 10,6 ms | tenu | 10,9 ms | tenu | 10,9 ms | tenu |
+| PERF.MP4.NAV.01 | hls_cmaf:v0:next p95, segments en cache (PERF.STEP.01) | < 100 ms | 0,5 ms | 0,5 ms | tenu | 0,5 ms | tenu | 0,5 ms | tenu | 0,5 ms | tenu |
+| PERF.MP4.NAV.01 | hls_cmaf:v0:prev p95, segments en cache (PERF.STEP.02) | < 100 ms | 0,7 ms | 0,7 ms | tenu | 0,6 ms | tenu | 0,8 ms | tenu | 0,7 ms | tenu |
+| PERF.MP4.NAV.01 | hls_cmaf:v0:prev max, segments en cache (PERF.STEP.02) | < 250 ms | 11,8 ms | 11,7 ms | tenu | 11,4 ms | tenu | 12,3 ms | tenu | 12,2 ms | tenu |
+| PERF.OTT.SEEK.01 | ott:seek-uncached saut vers un segment hors cache p95 (6 s à 6 Mb/s, 1 Gb/s) | < 1000 ms | 301 ms | 314 ms | tenu | 299 ms | tenu | 319 ms | tenu | 315 ms | tenu |
+| PERF.OTT.SEEK.01 | ott:seek-uncached sauts sans image | < 1 sauts | 0 sauts | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu | 0 sauts | tenu |
+| PERF.OTT.SEEK.01 | ott:step-cached pas suivant p95 dans un segment en cache (PERF.STEP.01) | < 100 ms | 80 ms | 67 ms | tenu | 58 ms | tenu | 96 ms | tenu | 67 ms | tenu |
+| PERF.OTT.SEEK.01 | ott:seek-cached saut p95 dans un segment en cache (PERF.SEEK.01) | < 500 ms | 207 ms | 222 ms | tenu | 225 ms | tenu | 210 ms | tenu | 224 ms | tenu |
+| PERF.OTT.OPEN.01 | ott:open-tree arbre des variantes max (5 × 1 800 segments, 1 ms) | < 2000 ms | 268 ms | 283 ms | tenu | 270 ms | tenu | 283 ms | tenu | 267 ms | tenu |
+| PERF.OTT.OPEN.01 | ott:open-tree réponse de l'arbre p95 pendant le contrôle de fond | publié | 29 ms | 27 ms | publié | 28 ms | publié | 28 ms | publié | 32 ms | publié |
+| PERF.TIMING.01 | mpts_long : durée par octet, buffers / TR 101 290 | < 2 | 0,155 | 0,149 | tenu | 0,146 | tenu | 0,149 | tenu | 0,147 | tenu |
+| PERF.TIMING.01 | mpts_long : indexation, durée contre celle de la version de référence | < 1,020 | — | 1,013 | tenu | 1,031 | **échoué** | 1,025 | **échoué** | 1,019 | tenu |
+| PERF.TIMING.01 | mpts_long : graphes redessinés dans la nouvelle fenêtre, p95 | < 100 ms | 62 ms | 61 ms | tenu | 61 ms | tenu | 66 ms | tenu | 63 ms | tenu |
+| PERF.TIMING.01 | mpts_long : détail de la fenêtre relu, p95 | publié | 172 ms | 171 ms | publié | 160 ms | publié | 195 ms | publié | 185 ms | publié |
+| PERF.OPEN.01 | uhd_big:open-cold première image max (cache froid) | < 2000 ms | 527 ms | 443 ms | tenu | 371 ms | tenu | 386 ms | tenu | 397 ms | tenu |
+| PERF.OPEN.01 | uhd_big:jump-beyond-index échecs (attente puis image) | < 1 | 0 | 0 | tenu | 0 | tenu | 0 | tenu | 0 | tenu |
+| PERF.SEEK.01 | uhd_big:jump p95 | < 500 ms | 340 ms | 385 ms | tenu | 353 ms | tenu | 402 ms | tenu | 372 ms | tenu |
+| PERF.SEEK.01 | uhd_big:jump images fausses | < 1 images | 0 images | 0 images | tenu | 0 images | tenu | 0 images | tenu | 0 images | tenu |
+| PERF.SEEK.01 | uhd_big:jump p95 (décodage logiciel) | publié | 691 ms | 767 ms | publié | 703 ms | publié | 1078 ms | publié | 779 ms | publié |
+| PERF.STEP.01 | uhd_big:next p95 | < 100 ms | 71 ms | 88 ms | tenu | 74 ms | tenu | 78 ms | tenu | 77 ms | tenu |
+| PERF.STEP.01 | uhd_big:next images fausses | < 1 images | 0 images | 0 images | tenu | 0 images | tenu | 0 images | tenu | 0 images | tenu |
+| PERF.STEP.01 | uhd_big:next-100pct p95 (images non contrôlées à 100 %) | < 100 ms | 75 ms | 84 ms | tenu | 77 ms | tenu | 85 ms | tenu | 82 ms | tenu |
+| PERF.STEP.02 | uhd_big:prev p95 | < 100 ms | 90 ms | 151 ms | **échoué** | 91 ms | tenu | 113 ms | **échoué** | 95 ms | tenu |
+| PERF.STEP.02 | uhd_big:prev images fausses | < 1 images | 0 images | 0 images | tenu | 0 images | tenu | 0 images | tenu | 0 images | tenu |
+| PERF.STEP.02 | uhd_big:prev max | < 250 ms | 212 ms | 305 ms | **échoué** | 213 ms | tenu | 271 ms | **échoué** | 137 ms | tenu |
+| PERF.XFER.01 | uhd_big:xfer-fit octets par image max (zoom Ajusté) | < 4,0 Mo | 0,7 Mo | 0,7 Mo | tenu | 0,7 Mo | tenu | 0,7 Mo | tenu | 0,7 Mo | tenu |
+| PERF.XFER.01 | uhd_big:xfer-fit transferts pleine résolution (décodage matériel) | < 1 transferts | 0 transferts | 0 transferts | tenu | 0 transferts | tenu | 0 transferts | tenu | 0 transferts | tenu |
+| PERF.MEM.01 | memory-run pic RSS | < 2000 Mo | 1362 Mo | 1270 Mo | tenu | 1311 Mo | tenu | 1276 Mo | tenu | 1286 Mo | tenu |
+| PERF.NET.01 | nfs:uhd_big première image (cache froid, 5 ms) | voir l'exigence | — | — | manquant | 1379 ms | publié | 735 ms | publié | 731 ms | publié |
+| PERF.NET.01 | nfs:uhd_big:jump p95 (5 ms) | voir l'exigence | — | — | manquant | 393 ms | publié | 750 ms | publié | 512 ms | publié |
+| PERF.NET.01 | nfs:truncate échecs (message, application utilisable) | voir l'exigence | — | — | manquant | 0 | tenu | 0 | tenu | 0 | tenu |
+| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'indexation | < 100 ms | 50 ms | 40 ms | tenu | 37 ms | tenu | 36 ms | tenu | 35 ms | tenu |
+| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'analyse | < 100 ms | 69 ms | 61 ms | tenu | 64 ms | tenu | 46 ms | tenu | 44 ms | tenu |
+| PERF.JOB.01 | uhd_big:job-cancel max | < 500 ms | 111 ms | 114 ms | tenu | 100 ms | tenu | 127 ms | tenu | 128 ms | tenu |
+| PERF.JOB.01 | uhd_big:job-cancel résultats partiels illisibles | < 1 essais | 0 essais | 0 essais | tenu | 0 essais | tenu | 0 essais | tenu | 0 essais | tenu |
+| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'indexation (décodage logiciel) | < 100 ms | 52 ms | 79 ms | tenu | 65 ms | tenu | 48 ms | tenu | 45 ms | tenu |
+| PERF.JOB.01 | uhd_big:job-respond p95 pendant l'analyse (décodage logiciel) | < 100 ms | 153 ms | 37 ms | tenu | 109 ms | **échoué** | 81 ms | tenu | 46 ms | tenu |
+| RPT.SCALE.01 | tr_flood_5m:report affichage max | < 1000 ms | 77 ms | 102 ms | tenu | 73 ms | tenu | 77 ms | tenu | 66 ms | tenu |
+| RPT.SCALE.01 | tr_flood_5m:report fin max | < 1000 ms | 57 ms | 74 ms | tenu | 48 ms | tenu | 61 ms | tenu | 57 ms | tenu |
+| RPT.SCALE.01 | tr_flood_5m:report hausse mémoire du moteur | < 200 Mo | 93 Mo | 122 Mo | tenu | 89 Mo | tenu | 90 Mo | tenu | 127 Mo | tenu |
