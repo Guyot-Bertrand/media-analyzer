@@ -561,8 +561,7 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     let conf = wanted.iter().any(|r| needs_conf(r));
     let conf = conf.then(|| conf_bench::run(root)).transpose()?;
     let joined = join_series(joined.as_ref(), conf.as_ref());
-    let timing = wanted.iter().any(|r| needs_timing(r));
-    let timing = timing.then(|| timing_bench::run(root)).transpose()?;
+    let timing = timing_bench::run(root, &wanted)?;
     let joined = join_series(joined.as_ref(), timing.as_ref());
     let after = git_state(root)?;
     let (commit, dirty, why) = final_state(&before, &after);
@@ -776,11 +775,6 @@ fn needs_window(req: &str) -> bool {
 /// L'exigence a des critères du banc du moteur ([`run_engine`]).
 fn needs_engine(req: &str) -> bool {
     !mp4_values(req).is_empty()
-}
-
-/// L'exigence a des critères du banc des passes de timing ([`timing_bench::run`]).
-fn needs_timing(req: &str) -> bool {
-    !timing_bench::engine_values(req).is_empty()
 }
 
 /// L'exigence a des critères du banc de la conformité ([`conf_bench::run`]).
