@@ -4,11 +4,12 @@
 import type { FrameItem, SessionId } from "@contract";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EngineFailure, TransportFailure, asFailure } from "../../api/errors";
-import { useClient } from "../../store/context";
+import { useAppStore, useClient } from "../../store/context";
+import { isPainted, whenPainted } from "../../store/painted";
 import { FrameFeed, type FrameResult } from "../../video/feed";
 import type { ContextEvents, SharedRenderer } from "../../video/gl";
 import type { ThumbResult } from "./ThumbCard";
-import { NAV_IDLE_MS, thumbnailOut } from "./thumbnails";
+import { NAV_IDLE_MS, NAV_PAINT_MAX_MS, thumbnailOut } from "./thumbnails";
 
 /** Options du rendu des vignettes : image entière, toutes les composantes. */
 const THUMB_OPTIONS = { zoom: "fit", show: { y: true, u: true, v: true } } as const;
@@ -41,8 +42,14 @@ export function useSettled<T>(key: string | null, req: T, defer: boolean, hold: 
  * nulle) relance l'attente. Le compte des crans remis à zéro (autre mode, autre portée) ou gardé
  * (« Recentrer ») ne la relance pas : un changement de mode est demandé aussitôt, qu'un cran l'ait
  * précédé ou non.
+ *
+ * Les `NAV_IDLE_MS` courent une fois l'image courante peinte par la vue (au plus `NAV_PAINT_MAX_MS`
+ * après la navigation). Sinon, en décodage logiciel, un pas de plus de 150 ms lançait un lot de
+ * vignettes avant sa propre image ; le lot prenait tous les processeurs, le pas suivant dépassait
+ * 150 ms à son tour, et la navigation restait lente jusqu'à la fin (docs/28).
  */
-function useNavigating(navToken: object | null, notch: number): boolean {
+function useNavigating(navToken: object | null, notch: number, session: SessionId | null, video: number | null, presIdx: number | null): boolean {
+  const store = useAppStore();
   const [seen, setSeen] = useState({ navToken, notch });
   const [busy, setBusy] = useState(true);
   // Ajustement pendant le rendu : l'attente est déjà relancée au rendu de la navigation.
@@ -52,9 +59,23 @@ function useNavigating(navToken: object | null, notch: number): boolean {
   }
   useEffect(() => {
     if (!busy) return;
-    const id = setTimeout(() => setBusy(false), NAV_IDLE_MS);
-    return () => clearTimeout(id);
-  }, [busy, seen]);
+    let id: ReturnType<typeof setTimeout>;
+    const idle = (): void => {
+      clearTimeout(id);
+      id = setTimeout(() => setBusy(false), NAV_IDLE_MS);
+    };
+    const frame = session === null || video === null || presIdx === null ? null : { session, video, presIdx };
+    if (frame === null || isPainted(store, frame)) {
+      idle();
+      return () => clearTimeout(id);
+    }
+    id = setTimeout(idle, NAV_PAINT_MAX_MS);
+    const abandon = whenPainted(store, frame, idle);
+    return () => {
+      abandon();
+      clearTimeout(id);
+    };
+  }, [busy, seen, store, session, video, presIdx]);
   return busy;
 }
 
@@ -70,6 +91,8 @@ export interface ThumbnailRequestsInput {
   newWindow: boolean;
   /** Image courante du magasin (objet remplacé à chaque navigation). */
   navToken: object | null;
+  /** Rang de l'image courante : ses vignettes attendent qu'elle soit peinte. */
+  presIdx: number | null;
   /** Nombre de crans de molette de la portée courante. */
   notch: number;
 }
@@ -90,9 +113,9 @@ export interface ThumbnailRequests {
 }
 
 export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailRequests {
-  const { createRenderer, session, video, items, imgH, newWindow, navToken, notch } = o;
+  const { createRenderer, session, video, items, imgH, newWindow, navToken, presIdx, notch } = o;
   const client = useClient();
-  const navigating = useNavigating(navToken, notch);
+  const navigating = useNavigating(navToken, notch, session, video, presIdx);
 
   // Vignettes : un ensemble par fenêtre (images décodables), à la taille de l'image de la vignette.
   const owner = session === null || video === null ? null : `${session}:${video}`;

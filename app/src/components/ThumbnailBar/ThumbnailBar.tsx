@@ -11,8 +11,8 @@
 //
 // Les cibles des boutons viennent du moteur (`nav_targets`) ; l'image courante est celle du store
 // (UI.SYNC.01). Les vignettes sont demandées par `request_thumbnails` (`useThumbnailRequests`), qui
-// remplace l'ensemble précédent (jamais par `request_frame`, réservé à la vue), 150 ms après la
-// dernière navigation, et dessinées par un seul contexte WebGL2 partagé (`createSharedRenderer`),
+// remplace l'ensemble précédent (jamais par `request_frame`, réservé à la vue), 150 ms après que la
+// vue a peint l'image de la dernière navigation, et dessinées par un seul contexte WebGL2 partagé (`createSharedRenderer`),
 // recopié dans le canevas 2D de chaque vignette. Le focus dans la liste : `useThumbFocus`.
 import type { FrameItem, NavMode, NavTarget, ReportRow } from "@contract";
 import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
@@ -159,6 +159,7 @@ export function ThumbnailBar({
     imgH,
     newWindow,
     navToken: current,
+    presIdx,
     notch: scroll.notch,
   });
 

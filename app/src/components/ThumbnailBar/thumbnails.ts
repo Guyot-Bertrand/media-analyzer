@@ -8,6 +8,9 @@ import { NARROW_WIDTH } from "../AppShell/layout";
  * partagée de NAV.THUMB.04 (spec 2026-12-15 §2).
  */
 export const NAV_IDLE_MS = 150;
+
+/** Attente la plus longue de l'image courante avant de compter `NAV_IDLE_MS` : jamais peinte ni refusée. */
+export const NAV_PAINT_MAX_MS = 2_000;
 /** Vignettes au plus (NAV.THUMB.01 : 7 à 11 autour de l'image courante). */
 export const MAX_THUMBNAILS_SHOWN = 11;
 /** Largeur minimale d'une vignette et écart entre deux (maquette : `flex: 1 1 0`, écart 6 px). */

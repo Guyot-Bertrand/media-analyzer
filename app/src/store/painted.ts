@@ -14,6 +14,8 @@ export interface PaintedFrame {
 
 interface Painters {
   views: number;
+  /** Dernière image peinte (ou renoncée) par la vue montée. */
+  last: PaintedFrame | null;
   waiters: Set<Waiter>;
 }
 
@@ -27,10 +29,14 @@ const painters = new WeakMap<StoreApi<AppState>, Painters>();
 function of(store: StoreApi<AppState>): Painters {
   let p = painters.get(store);
   if (p === undefined) {
-    p = { views: 0, waiters: new Set() };
+    p = { views: 0, last: null, waiters: new Set() };
     painters.set(store, p);
   }
   return p;
+}
+
+function same(a: PaintedFrame, b: PaintedFrame): boolean {
+  return a.session === b.session && a.video === b.video && a.presIdx === b.presIdx;
 }
 
 function release(p: Painters, which: (w: Waiter) => boolean): void {
@@ -50,13 +56,23 @@ export function attachVideoView(store: StoreApi<AppState>): () => void {
     if (!attached) return;
     attached = false;
     p.views -= 1;
-    if (p.views === 0) release(p, () => true);
+    if (p.views > 0) return;
+    p.last = null;
+    release(p, () => true);
   };
 }
 
 /** La vue a peint `frame` (ou renoncé à la peindre, après un échec). */
 export function notePainted(store: StoreApi<AppState>, frame: PaintedFrame): void {
-  release(of(store), (w) => w.frame.session === frame.session && w.frame.video === frame.video && w.frame.presIdx === frame.presIdx);
+  const p = of(store);
+  p.last = frame;
+  release(p, (w) => same(w.frame, frame));
+}
+
+/** `frame` est la dernière image peinte (ou renoncée) ; vrai aussi sans vue Vidéo montée : rien à attendre. */
+export function isPainted(store: StoreApi<AppState>, frame: PaintedFrame): boolean {
+  const p = of(store);
+  return p.views === 0 || (p.last !== null && same(p.last, frame));
 }
 
 /**

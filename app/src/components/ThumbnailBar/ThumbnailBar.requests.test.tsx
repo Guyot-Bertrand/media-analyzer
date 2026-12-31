@@ -1,6 +1,7 @@
 import type { FrameItem } from "@contract";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { attachVideoView, notePainted } from "../../store/painted";
 import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO } from "../../test/fixtures/syntheticEngine";
 import { syntheticFrameItem, syntheticIssueRow, syntheticNavEngine } from "../../test/fixtures/syntheticNav";
@@ -144,6 +145,45 @@ describe("thumbnail requests", () => {
       await flushTimers(1);
       expect(nav.thumbnailRequests).toHaveLength(3);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // En décodage logiciel, un lot demandé avant l'image du pas lui prend les processeurs : le pas suivant
+  // dépasse à son tour 150 ms, un autre lot part, et la navigation reste lente (PERF.JOB.01).
+  test("thumbnails wait for the current image to be painted", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    vi.useFakeTimers();
+    const detach = attachVideoView(store);
+    const paint = (presIdx: number): void => act(() => notePainted(store, { session: 1, video: SYNTHETIC_VIDEO, presIdx }));
+    try {
+      act(() => store.getState().setCurrent(13));
+      await flushTimers(1_000);
+      expect(nav.thumbnailRequests).toHaveLength(1);
+      // L'image d'avant, peinte en retard, ne compte pas ; celle du pas fait courir les 150 ms.
+      paint(12);
+      await flushTimers(300);
+      expect(nav.thumbnailRequests).toHaveLength(1);
+      paint(13);
+      await flushTimers(149);
+      expect(nav.thumbnailRequests).toHaveLength(1);
+      await flushTimers(1);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      // Molette : l'image courante est déjà peinte, l'attente reste de 150 ms.
+      wheel(100);
+      await flushTimers(150);
+      expect(nav.thumbnailRequests).toHaveLength(3);
+      // Image jamais peinte ni refusée : les vignettes ne l'attendent pas sans fin.
+      act(() => store.getState().setCurrent(20));
+      await flushTimers(2_149);
+      expect(nav.thumbnailRequests).toHaveLength(3);
+      await flushTimers(1);
+      expect(nav.thumbnailRequests).toHaveLength(4);
+    } finally {
+      detach();
       vi.useRealTimers();
     }
   });
