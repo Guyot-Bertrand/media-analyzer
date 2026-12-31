@@ -546,6 +546,7 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     };
     crate::proc::install_stop_handler()?;
     let before = git_state(root)?;
+    let layouts = prebuild(root, &wanted)?;
     let (window, software) = if wanted.iter().any(|r| needs_window(r)) {
         run_window(root, args.screen, &wanted)?
     } else {
@@ -561,7 +562,7 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     let conf = wanted.iter().any(|r| needs_conf(r));
     let conf = conf.then(|| conf_bench::run(root)).transpose()?;
     let joined = join_series(joined.as_ref(), conf.as_ref());
-    let timing = timing_bench::run(root, &wanted)?;
+    let timing = timing_bench::run(root, &wanted, &layouts)?;
     let joined = join_series(joined.as_ref(), timing.as_ref());
     let after = git_state(root)?;
     let (commit, dirty, why) = final_state(&before, &after);
@@ -724,6 +725,9 @@ fn run_window(
         Some(Ok(share)) => share.as_ref(),
         _ => None,
     };
+    if !matches!(nfs, Some(Err(_))) {
+        wait_calm_start();
+    }
     let cmd = bench_cmd(root, screen, &corpus, grep, share);
     println!(
         "==> banc de la fenêtre ({screen:?}, tests {grep}), limite {} s",
@@ -890,6 +894,58 @@ fn load_1min() -> f64 {
         .ok()
         .and_then(|t| t.split_whitespace().next()?.parse().ok())
         .unwrap_or(f64::NAN)
+}
+
+/// Départ au calme du banc de la fenêtre : charge à 1 min sous ce nombre…
+const CALM_LOAD: f64 = 1.5;
+/// … attendue au plus ce temps ; passé ce délai, le banc part quand même.
+const CALM_WAIT: Duration = Duration::from_mins(15);
+/// Pas de l'attente.
+const CALM_STEP: Duration = Duration::from_secs(5);
+
+/// Attend que `load` passe sous [`CALM_LOAD`], au plus [`CALM_WAIT`], ou que `stop` soit vrai. Rend la dernière
+/// charge lue et l'attente. Une charge illisible (`NaN`) n'est pas attendue.
+fn calm_start(
+    mut load: impl FnMut() -> f64,
+    stop: impl Fn() -> bool,
+    mut sleep: impl FnMut(Duration),
+) -> (f64, Duration) {
+    let mut waited = Duration::ZERO;
+    loop {
+        let now = load();
+        if now < CALM_LOAD || now.is_nan() || waited >= CALM_WAIT || stop() {
+            return (now, waited);
+        }
+        sleep(CALM_STEP);
+        waited += CALM_STEP;
+    }
+}
+
+/// [`calm_start`] sur ce poste, dit dans le journal.
+fn wait_calm_start() {
+    println!(
+        "==> attente d'une charge sous {CALM_LOAD} (limite {} s)",
+        CALM_WAIT.as_secs()
+    );
+    let (load, waited) = calm_start(load_1min, crate::proc::stop_requested, std::thread::sleep);
+    println!(
+        "départ du banc de la fenêtre : charge à 1 min {load}, après {} s d'attente",
+        waited.as_secs()
+    );
+}
+
+/// Construit les bancs du moteur demandés par `wanted` avant le banc de la fenêtre : aucune construction n'a
+/// lieu entre deux mesures. Rend les binaires de l'indexation.
+fn prebuild(root: &Path, wanted: &[String]) -> anyhow::Result<timing_bench::Binaries> {
+    let layouts = timing_bench::build(root, wanted)?;
+    let conf = wanted.iter().any(|r| needs_conf(r));
+    if conf || !layouts.is_empty() || wanted.iter().any(|r| needs_engine(r)) {
+        build_bench(root, "ma-engine", "session_bench")?;
+    }
+    if conf {
+        build_bench(root, "ma-open", "syntax_bench")?;
+    }
+    Ok(layouts)
 }
 
 /// Construit l'exemple `example` de `package` (release, [`TARGET`]) ; rend son binaire.
@@ -2233,6 +2289,37 @@ fn iso_utc(at: std::time::SystemTime) -> String {
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, HashMap};
+
+    /// Départ au calme avec ces charges successives (la dernière se répète) : charge et attente en s.
+    fn calm(loads: &[f64], stop: bool) -> (f64, u64) {
+        let mut slept = Duration::ZERO;
+        let mut it = loads.iter().copied();
+        let mut last = f64::NAN;
+        let load = || {
+            last = it.next().unwrap_or(last);
+            last
+        };
+        let (load, waited) = calm_start(load, || stop, |d| slept += d);
+        assert_eq!(slept, waited);
+        (load, waited.as_secs())
+    }
+
+    #[test]
+    fn window_bench_waits_for_a_calm_machine() {
+        assert_eq!(calm(&[1.49], false), (1.49, 0));
+        assert_eq!(calm(&[3.0, 1.5, 1.4], false), (1.4, 10));
+    }
+
+    #[test]
+    fn window_bench_starts_anyway_after_fifteen_minutes() {
+        assert_eq!(calm(&[4.0], false), (4.0, 900));
+    }
+
+    #[test]
+    fn calm_wait_ends_on_stop_or_unreadable_load() {
+        assert_eq!(calm(&[4.0], true), (4.0, 0));
+        assert_eq!(calm(&[f64::NAN], false).1, 0);
+    }
 
     const REQ_OLD: &str =
         "- id: A.01\n  acceptance:\n    - p95 < 500 ms\n  levels: [measure]\n  status: validated\n";

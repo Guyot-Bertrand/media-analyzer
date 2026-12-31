@@ -253,18 +253,20 @@ fn build_layouts(dir: &Path, version: &str, src: &Path) -> anyhow::Result<Vec<Pa
     Ok(out)
 }
 
-/// Comparaisons de l'indexation demandées par `wanted` : tout est construit, puis mesuré. Sorties brutes dans `raw`.
-fn index_rounds(
-    root: &Path,
-    file: &Path,
-    raw: &Path,
-    work: &Path,
-    wanted: &[String],
-) -> anyhow::Result<Vec<serde_json::Value>> {
-    let references: Vec<&Reference> = REFERENCES
+/// Binaires de l'indexation : une version (« now » en tête, puis les références), un par disposition.
+pub(super) type Binaries = Vec<(&'static str, Vec<PathBuf>)>;
+
+/// Références de l'indexation demandées par `wanted`.
+fn references(wanted: &[String]) -> Vec<&'static Reference> {
+    REFERENCES
         .iter()
         .filter(|r| wanted.iter().any(|w| w == r.req))
-        .collect();
+        .collect()
+}
+
+/// Construit les binaires de l'indexation demandés par `wanted` ; vide : aucun.
+pub(super) fn build(root: &Path, wanted: &[String]) -> anyhow::Result<Binaries> {
+    let references = references(wanted);
     if references.is_empty() {
         return Ok(Vec::new());
     }
@@ -274,6 +276,23 @@ fn index_rounds(
     for r in &references {
         let src = reference_sources(root, &dir, r.commit)?;
         bins.push((r.commit, build_layouts(&dir, r.commit, &src)?));
+    }
+    Ok(bins)
+}
+
+/// Comparaisons de l'indexation demandées par `wanted`, entre les binaires `bins` de [`build`]. Sorties brutes
+/// dans `raw`.
+fn index_rounds(
+    root: &Path,
+    file: &Path,
+    raw: &Path,
+    work: &Path,
+    wanted: &[String],
+    bins: &Binaries,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let references = references(wanted);
+    if references.is_empty() {
+        return Ok(Vec::new());
     }
     let mut seen = vec![vec![Vec::new(); LAYOUTS.len()]; bins.len()];
     let mut loads = Vec::new();
@@ -319,9 +338,13 @@ fn series(runs: &[serde_json::Value], loads: &[f64]) -> serde_json::Value {
 }
 
 /// [`ENGINE_RUNS`] tours de `session_bench --timing` sur `mpts_long`, puis l'indexation contre les versions de
-/// référence des exigences `wanted`. Sorties brutes : `raw/timing/`.
+/// référence des exigences `wanted` (binaires `bins` de [`build`]). Sorties brutes : `raw/timing/`.
 /// `None` : aucune n'a de critère ici.
-pub(super) fn run(root: &Path, wanted: &[String]) -> anyhow::Result<Option<serde_json::Value>> {
+pub(super) fn run(
+    root: &Path,
+    wanted: &[String],
+    bins: &Binaries,
+) -> anyhow::Result<Option<serde_json::Value>> {
     if wanted.iter().all(|r| engine_values(r).is_empty()) {
         return Ok(None);
     }
@@ -360,7 +383,7 @@ pub(super) fn run(root: &Path, wanted: &[String]) -> anyhow::Result<Option<serde
         )?);
     }
     let mut all = vec![series(&runs, &loads)];
-    let index = index_rounds(root, &file, &raw, &work, wanted);
+    let index = index_rounds(root, &file, &raw, &work, wanted, bins);
     let _ = std::fs::remove_dir_all(&work);
     all.extend(index?);
     let series = serde_json::json!({ "series": all });
