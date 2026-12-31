@@ -50,6 +50,7 @@ Méthode : `cargo xtask measure` sous `xvfb-run -a`, avec les limites des comman
 
 - **Le coût depuis M8f est réel** : l'intervalle exclut 1, et l'étude de la nuit donnait 1,019 (1,008 à 1,029) par la même méthode. Il est de l'ordre du seuil : 1,02 est dans les deux intervalles. Environ 100 ms sur 4,1 s.
 - M8f-bis y a une part probable (1,016 contre 7b1e0ce9, l'intervalle exclut 1) ; aucun commit n'est désigné.
+- **Écart accepté par le porteur le 2026-12-31** : 1,025 (1,016 à 1,035) contre 4ccc8386, pour un seuil de 1,02. Le critère reste **échoué** et le seuil inchangé ; PERF.TIMING.01 revient à `validated`, inscrit dans `05`.
 
 ### Pas arrière : pas une régression
 
@@ -72,6 +73,8 @@ Bisection après la 1re campagne, `cargo xtask nav-bisect 38c159e4 a4d87601 38c1
 
 - **Les deux dépassent 100 ms ce matin, alors que le code sans la correction donnait 83 à 87 ms la nuit.** Même application : c'est l'état du poste qui change (le relevé des fils, actif pendant ces passages, y ajoute environ 12 % d'un cœur). La charge au départ de la série était de 2,6 dans la 3e campagne, 3,3 dans la 1re, 1,6 dans la 2e, seule tenue : les deux campagnes échouées partaient juste après une dizaine de minutes de constructions. Cause précise non établie.
 - La 3e campagne est plus lente un peu partout : indexation de `mpts_long` 4 % au-dessus de la nuit, sauts en décodage logiciel p95 1 078 ms contre 703. Ces sauts non plus ne viennent pas de la correction : 780, 778, 789 ms sans, 778, 789, 784 ms avec, en alternance.
+
+**Règle de départ (décision du porteur, 2026-12-31), fixée avant la 4e campagne.** Tout est construit d'abord, bancs du moteur et binaires d'indexation compris. L'outil attend ensuite une charge à 1 min **sous 1,5**, juste avant le banc de la fenêtre, **au plus 15 min** ; passé ce délai il mesure quand même. La charge et l'attente sont écrites au journal, et chaque série garde sa charge de départ (`launchLoad`). Une seule campagne sous cette règle, sans reprise, aucun seuil changé.
 
 ### Réponse pendant l'analyse, décodage logiciel : cause trouvée et corrigée
 
