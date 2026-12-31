@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { createAppStore } from "./app";
-import { attachVideoView, notePainted, whenPainted } from "./painted";
+import { attachVideoView, isPainted, notePainted, whenPainted } from "./painted";
 import { EngineClient } from "../api/client";
 import { FakeTransport } from "../test/fakeTransport";
 import { DEFAULT_PREFS, memoryPrefs } from "./prefs";
@@ -41,5 +41,22 @@ describe("painted frames", () => {
     whenPainted(s, frame, done)();
     await Promise.resolve();
     expect(done).not.toHaveBeenCalled();
+  });
+
+  test("the last painted frame is known until the view goes", () => {
+    const s = store();
+    // Sans vue montée, aucune image n'est à attendre.
+    expect(isPainted(s, frame)).toBe(true);
+    const detach = attachVideoView(s);
+    expect(isPainted(s, frame)).toBe(false);
+    notePainted(s, frame);
+    expect(isPainted(s, frame)).toBe(true);
+    expect(isPainted(s, { ...frame, presIdx: 41 })).toBe(false);
+    notePainted(s, { ...frame, presIdx: 41 });
+    expect(isPainted(s, frame)).toBe(false);
+    detach();
+    const again = attachVideoView(s);
+    expect(isPainted(s, { ...frame, presIdx: 41 })).toBe(false);
+    again();
   });
 });

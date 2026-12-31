@@ -596,7 +596,9 @@
     - "Le sondage et la lecture des sidx ne bloquent pas l'interface."
   levels: [measure]
   source: "spec M8 §10 ; plan M8d, Tâche 18"
-  status: validated
+  # 2026-12-31 (M8g, 28-mesures-0.10.0.md, 4e campagne, caeef1aa) : arbre en 126 à 264 ms selon
+  # l'adressage ; tenu dans les quatre campagnes : implemented.
+  status: implemented
 
 - id: PERF.DASH.NAV.01
   title: Navigation dans une Representation DASH
@@ -607,7 +609,9 @@
     - "Sur des MPD du banc construits comme dash_template_number et dash_single_file (segments de 6 s à 6 Mb/s), le saut vers un segment pas en cache prend moins de 1 s au p95, et les seuils PERF.STEP et PERF.SEEK tiennent en cache."
   levels: [measure]
   source: "spec M8 §10 ; plan M8d, Tâche 18"
-  status: validated
+  # 2026-12-31 (M8g, 28-mesures-0.10.0.md, 4e campagne, caeef1aa) : saut hors cache p95 301 ms, en cache
+  # 208 et 225 ms, pas 65 et 72 ms ; tenu dans les quatre campagnes : implemented.
+  status: implemented
 
 - id: DASH.CORPUS.01
   title: Corpus DASH local

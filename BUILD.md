@@ -411,10 +411,18 @@ froid) ; `@nfs`, jamais exécuté jusqu'ici, en ajoute (estimé 5 à 10 min). Pr
 0,8 Go, plus 0,8 Go pour `ts_cbr25_loop`, sa source) et les outils des tests de la fenêtre (§4).
 Limite : 6 h (`timeout`).
 
-PERF.LOST.01 et PERF.TIMING.01 comparent l'indexation de `mpts_long` à celle d'une version de référence, en
-14 tours alternés : `MA_MEASURE_INDEX_REF` donne le chemin de son `index_bench` (release), construit
-comme le dit l'en-tête de `xtask/src/measure/timing_bench.rs`. Sans cette variable, le critère manque
-et l'exigence n'est pas tenue.
+**Départ au calme** (décision du porteur, 2026-12-31) : tout est construit avant le banc de la fenêtre, bancs du
+moteur compris, puis l'outil attend une charge à 1 min sous 1,5, au plus 15 min ; passé ce délai il mesure quand même.
+La charge et l'attente sont imprimées ; chaque série garde aussi sa charge de départ.
+
+PERF.LOST.01 et PERF.TIMING.01 comparent l'indexation de `mpts_long` à celle d'une version de référence :
+7b1e0ce9 pour la première, 4ccc8386 pour la seconde. L'outil extrait les sources de ces commits (l'historique git
+doit les contenir), construit chaque version de la même façon et la relie dans huit ordres de sections
+(`mold --shuffle-sections`, graines 1 à 8) : la seule place des fonctions dans le binaire change la durée de
+plusieurs %, plus que le seuil de 2 %. Six tours alternés, chaque disposition de chaque version une fois par tour ;
+le rapport est celui des moyennes, sur les huit dispositions, de leurs médianes. L'intervalle à 95 % et l'écart entre
+dispositions sont imprimés et gardés dans `target/measure/raw/timing/timing.json`. Environ 11 min pour les deux
+exigences, sans les constructions. Dossier de construction : `target/measure/index-layouts`.
 
 PERF.NET.01 se mesure sur un partage NFS à 5 ms de latence monté par
 `packaging/ci/nfs-latency.sh` (`up`, puis `down` même en échec : démontage, conteneur arrêté) :

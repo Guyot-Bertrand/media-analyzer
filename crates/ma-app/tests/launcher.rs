@@ -201,7 +201,7 @@ fn version_flag_prints_version_and_ffmpeg_feature() {
             ma_ffmpeg::FFMPEG_FEATURE
         )
     );
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.9.1");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.10.0");
 }
 
 /// Reports de la 0.6 : erreurs d'usage et aide de clap en français ; usage invalide : code 2,
