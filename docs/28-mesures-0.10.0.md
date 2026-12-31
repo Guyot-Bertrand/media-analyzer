@@ -25,7 +25,7 @@ Méthode : `cargo xtask measure` sous `xvfb-run -a`, avec les limites des comman
 
 ## 2. Les critères échoués
 
-### Indexation : un ralentissement d'environ 3 %, sans doute réel
+### Indexation : 1,031, surtout dû à la disposition du code dans le binaire
 
 `mpts_long.ts`, 14 tours alternés par campagne contre 7b1e0ce9 :
 
@@ -37,6 +37,8 @@ Méthode : `cargo xtask measure` sous `xvfb-run -a`, avec les limites des comman
 
 - La 1re campagne passait sous le seuil, mais ses tours vont dans le même sens que ceux de la 2e.
 - À la fin de M8f-bis (b9be278e), le même banc donnait 0,989 (`25-mesures-m8f-bis.md` §1). L'indexeur a changé depuis : `git log b9be278e..a4d87601 -- crates/ma-ts/src crates/ma-es/src crates/ma-io/src`. Ces commits sont les premiers à examiner ; **aucun n'est mis en cause par une mesure**.
+
+**Recherche menée ensuite (2026-12-31, rien de changé dans le code).** Bisection en alternance, un binaire par commit : l'écart semble apparaître à 8abc805c (1,032), mais le code ajouté n'en explique que 0,2 % des instructions. Les mêmes versions reliées avec huit dispositions de sections chacune (192 passages) : le saut disparaît, les sources actuelles donnent **1,006** contre 7b1e0ce9 (intervalle à 95 % : 0,994 à 1,018), et un même code varie de 3 953 à 4 140 ms selon la disposition (4,7 %, plus que le seuil). Une passe `--only PERF.LOST.01` sans changement a donné **1,017**, pas plus probante que 1,031. Contre 4ccc8386 (PERF.TIMING.01), un petit coût semble réel : 1,019 sur huit dispositions (1,008 à 1,029). Le banc compare un seul binaire par version : il ne sait pas juger un seuil de 2 %. Données : fichiers `indexation-*` de l'espace de travail de l'étape.
 
 ### Pas arrière : pas une régression
 
